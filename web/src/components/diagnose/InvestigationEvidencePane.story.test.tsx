@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -124,6 +124,87 @@ describe("InvestigationEvidencePane under a story", () => {
     expect(html).toMatch(
       /aria-expanded="false"[^>]*aria-controls="investigation-captured-results"/,
     );
+  });
+
+  it("opens the finding a link names when its call returned several", () => {
+    const several = projectInvestigationEvidence(
+      [
+        {
+          timeline: [
+            tool(
+              "issues",
+              "issues",
+              {
+                issues: [
+                  { ...crashIssue, cause: "Exit code 1 after startup." },
+                  {
+                    ...crashIssue,
+                    cause: "GET /ready returned 503.",
+                    id: "issue-api-probe",
+                    severity: "warning",
+                    category: "readiness",
+                    reason: "ReadinessFailing",
+                    message: "The readiness probe is failing.",
+                  },
+                ],
+                total: 2,
+                total_matched: 2,
+              },
+              { evidenceRef: ref },
+            ),
+          ],
+        },
+      ],
+      target,
+    );
+    const placed = resolveInvestigationCase(several, { evidence }, 0);
+    const source = several.sources[0];
+    const other = several.groups.find(
+      (group) => group.id !== source.primaryGroupId,
+    )!;
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const shown: string[] = [];
+    vi.useFakeTimers();
+    const reveal = (requestId: number, groupId?: string) => {
+      act(() =>
+        root.render(
+          <InvestigationEvidencePane
+            projection={several}
+            investigationCase={placed}
+            story={{ report: "Nothing placed.", evidence }}
+            collecting={false}
+            animateGroupIds={new Set()}
+            onViewSource={() => {}}
+            onViewActivity={() => {}}
+            revealRequest={{ sourceId: source.id, groupId, requestId }}
+            onRevealReady={(domId) => shown.push(domId)}
+          />,
+        ),
+      );
+      act(() => vi.runAllTimers());
+    };
+    const expanded = () =>
+      several.groups
+        .filter((group) =>
+          document
+            .getElementById(group.id)
+            ?.querySelector('[aria-expanded="true"]'),
+        )
+        .map((group) => group.id);
+
+    reveal(1, other.id);
+    expect(shown).toEqual([other.id]);
+    expect(expanded()).toEqual([other.id]);
+
+    reveal(2);
+    expect(
+      document.getElementById(shown[1])?.closest("[data-evidence-card]")?.id,
+    ).toBe(source.primaryGroupId);
+    vi.useRealTimers();
+    act(() => root.unmount());
+    container.remove();
   });
 
   it("shows lost support at the sentence and opens the inventory when nothing was placed", () => {

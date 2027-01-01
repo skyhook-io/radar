@@ -16,7 +16,10 @@ import {
 import type { DiagnosisEvidenceItem } from "../../api/diagnose";
 import { metricsChangeCoverage } from "./investigationMetrics";
 import { groupEvidenceCoverage } from "./investigationEvidencePresentation";
-import { investigationResultLabel } from "./investigationEvidence";
+import {
+  investigationEvidenceSourceDomId,
+  investigationResultLabel,
+} from "./investigationEvidence";
 import type {
   InvestigationEvidenceProjection,
   InvestigationRootCauseEvidenceResolution,
@@ -33,6 +36,7 @@ import {
 } from "./useDisclosureReveal";
 import {
   EvidenceNavigationContext,
+  type InvestigationRevealRequest,
   type InvestigationTimelineScope,
 } from "./investigationEvidence/navigation";
 import {
@@ -56,7 +60,10 @@ export {
   investigationDisclosureScrollTop,
 } from "./useDisclosureReveal";
 
-export type { InvestigationTimelineScope } from "./investigationEvidence/navigation";
+export type {
+  InvestigationRevealRequest,
+  InvestigationTimelineScope,
+} from "./investigationEvidence/navigation";
 
 export function InvestigationEvidencePane({
   projection,
@@ -116,8 +123,9 @@ export function InvestigationEvidencePane({
   /** Coverage lines already visible in the current assessment's Still open list. */
   summarizedLimits?: readonly string[];
   /** Explicit Activity → Findings navigation, including repeat clicks. */
-  revealRequest?: { sourceId: string; requestId: number };
-  onRevealReady?: (sourceId: string) => void;
+  revealRequest?: InvestigationRevealRequest;
+  /** Receives the DOM id to bring into view once its collection is open. */
+  onRevealReady?: (domId: string) => void;
   /** A question with no resource: every result is "about another resource",
    *  so withheld ones are counted as uncited instead. */
   withoutTarget?: boolean;
@@ -206,18 +214,20 @@ export function InvestigationEvidencePane({
     },
     [onGroupOpenChange, collectionByGroup, storyMode, resultsOpen],
   );
-  const revealPrimaryGroupId = revealRequest
-    ? projection.sources.find((item) => item.id === revealRequest.sourceId)
-        ?.primaryGroupId
+  const revealGroupId = revealRequest
+    ? (revealRequest.groupId ??
+      projection.sources.find((item) => item.id === revealRequest.sourceId)
+        ?.primaryGroupId)
     : undefined;
   const revealInMain =
-    revealPrimaryGroupId !== undefined &&
-    collectionByGroup.get(revealPrimaryGroupId) === "main";
+    revealGroupId !== undefined &&
+    collectionByGroup.get(revealGroupId) === "main";
   const revealCollection = revealRequest
     ? investigationEvidenceRevealCollection(
         projection,
         revealRequest.sourceId,
         partition,
+        revealRequest.groupId,
       )
     : undefined;
 
@@ -231,7 +241,7 @@ export function InvestigationEvidencePane({
     ) {
       return;
     }
-    const { sourceId, requestId } = revealRequest;
+    const { sourceId, groupId, requestId } = revealRequest;
     if (
       (revealCollection === "workload" || revealCollection === "earlier") &&
       !workloadOpen
@@ -246,8 +256,8 @@ export function InvestigationEvidencePane({
       return;
     }
     const placedStoryCard =
-      storyMode && revealInMain && revealPrimaryGroupId
-        ? document.getElementById(`story-${revealPrimaryGroupId}`)
+      storyMode && revealInMain && revealGroupId
+        ? document.getElementById(`story-${revealGroupId}`)
         : null;
     const needsCapturedResults =
       Boolean(revealCollection) ||
@@ -267,7 +277,13 @@ export function InvestigationEvidencePane({
       if (handledRevealRequestRef.current === requestId) return;
       handledRevealRequestRef.current = requestId;
       openingForRevealRequestRef.current = undefined;
-      onRevealReady?.(sourceId);
+      onRevealReady?.(
+        groupId
+          ? needsCapturedResults
+            ? groupId
+            : `story-${groupId}`
+          : investigationEvidenceSourceDomId(sourceId),
+      );
     };
     if (openingForRevealRequestRef.current !== requestId) {
       finishReveal();
@@ -289,7 +305,7 @@ export function InvestigationEvidencePane({
     revealRequest,
     revealCollection,
     revealInMain,
-    revealPrimaryGroupId,
+    revealGroupId,
     onRevealReady,
     earlierOpen,
     coverageOpen,
@@ -770,7 +786,10 @@ export function InvestigationEvidencePane({
         onOpenTimeline,
         expandedGroupIds,
         onGroupOpenChange,
-        revealSourceId: caseReveal?.sourceId ?? revealRequest?.sourceId,
+        revealSourceId:
+          caseReveal?.sourceId ??
+          (revealRequest?.groupId ? undefined : revealRequest?.sourceId),
+        revealGroupId: caseReveal ? undefined : revealRequest?.groupId,
         revealRequestId: caseReveal?.requestId ?? revealRequest?.requestId,
         storyReveal,
         caseByGroup: investigationCaseByGroup(investigationCase),

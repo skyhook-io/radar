@@ -110,13 +110,13 @@ import { NextStepJump, recommendedStepHeadline } from "./NextStepJump";
 import {
   investigationActivitySourceDomId,
   investigationEvidenceStepIdsByTurn,
-  investigationEvidenceSourceDomId,
   projectInvestigationEvidence,
   resolveInvestigationRootCauseEvidence,
 } from "./investigationEvidence";
 import { resolveInvestigationCase } from "./investigationCase";
 import {
   InvestigationEvidencePane,
+  type InvestigationRevealRequest,
   type InvestigationTimelineScope,
 } from "./InvestigationEvidencePane";
 import { partitionInvestigationEvidence } from "./investigationEvidencePartition";
@@ -459,10 +459,8 @@ export function InvestigationView({
   );
   const [unreadEvidence, setUnreadEvidence] = useState(false);
   const [evidenceUpdateAvailable, setEvidenceUpdateAvailable] = useState(false);
-  const [evidenceRevealRequest, setEvidenceRevealRequest] = useState<{
-    sourceId: string;
-    requestId: number;
-  }>();
+  const [evidenceRevealRequest, setEvidenceRevealRequest] =
+    useState<InvestigationRevealRequest>();
   const [activityRevealRequest, setActivityRevealRequest] = useState<{
     sourceId: string;
     requestId: number;
@@ -1661,7 +1659,7 @@ export function InvestigationView({
     },
     [],
   );
-  const viewEvidenceSource = useCallback((sourceId: string) => {
+  const viewEvidenceSource = useCallback((sourceId: string, groupId?: string) => {
     paneSelectionTouchedRef.current = true;
     setNarrowPane("evidence");
     setUnreadEvidence(false);
@@ -1672,12 +1670,13 @@ export function InvestigationView({
     evidenceRevealRequestIdRef.current += 1;
     setEvidenceRevealRequest({
       sourceId,
+      groupId,
       requestId: evidenceRevealRequestIdRef.current,
     });
   }, []);
-  const revealEvidenceSource = useCallback(
-    (sourceId: string) => {
-      focusAfterPaneSwitch(investigationEvidenceSourceDomId(sourceId), true);
+  const revealEvidence = useCallback(
+    (domId: string) => {
+      focusAfterPaneSwitch(domId, true);
     },
     [focusAfterPaneSwitch],
   );
@@ -3026,7 +3025,7 @@ export function InvestigationView({
                     onOpenResource={stale ? undefined : onOpenResource}
                     onOpenTimeline={stale ? undefined : onOpenTimeline}
                     revealRequest={evidenceRevealRequest}
-                    onRevealReady={revealEvidenceSource}
+                    onRevealReady={revealEvidence}
                     afterEvidence={nextStepsSection}
                     recordNotes={recordNotes}
                   />

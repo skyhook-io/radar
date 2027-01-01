@@ -99,7 +99,7 @@ export function ResultCard({
   assessmentRoutineLimits?: string[];
   assessmentCopy?: Pick<AssessmentCopyRadar, "context" | "receipts">;
   healthSignals?: InvestigationHealthSignal[];
-  onRevealSource?: (sourceId: string) => void;
+  onRevealSource?: (sourceId: string, groupId?: string) => void;
   onCheckStatus?: () => void;
   animate?: boolean;
   /** Additional navigation placed in the assessment action row. */
@@ -1367,7 +1367,7 @@ export function AllClearCard({
   assessmentCopy?: Pick<AssessmentCopyRadar, "context" | "receipts">;
   /** Adverse Radar cards with the agent's position on each (story shape). */
   healthSignals?: InvestigationHealthSignal[];
-  onRevealSource?: (sourceId: string) => void;
+  onRevealSource?: (sourceId: string, groupId?: string) => void;
 }) {
   const storyShape = diagnosisHasStoryShape(diagnosis);
   const report =
@@ -1415,7 +1415,7 @@ export function AllClearCard({
             {" "}
             <button
               type="button"
-              onClick={() => onRevealSource(flag.sourceId!)}
+              onClick={() => onRevealSource(flag.sourceId!, flag.groupId)}
               className="font-medium text-accent-text hover:underline"
             >
               View the card
@@ -1436,7 +1436,7 @@ export function AllClearCard({
           : `Radar flagged ${signal.title} · the agent reads it as related, but not what matters here: ${signal.claim}`,
       onReveal:
         signal.sourceId && onRevealSource
-          ? () => onRevealSource(signal.sourceId!)
+          ? () => onRevealSource(signal.sourceId!, signal.groupId)
           : undefined,
     }));
   // The analysis disclosure (Activity's read-only copy of an earlier healthy
