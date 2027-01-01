@@ -1908,16 +1908,22 @@ func handleGetChanges(ctx context.Context, req *mcp.CallToolRequest, input getCh
 		hints = append(hints, guidance+" limit changes how many rows are returned, not the fetch bound."+
 			" Shorten since= only if the shorter window still covers the incident.")
 	} else if recentResult.OutputCapped || totalMatched > len(changes) {
+		guidance := "The output limit omitted lower-ranked matches."
 		if query.IncludeOwnedChanges {
-			guidance := "Only the highest-ranked changes are shown."
-			if limit < 50 {
-				guidance += " Raise limit up to 50."
+			guidance = "Only the highest-ranked changes are shown."
+		} else if len(recentResult.Changes) > 0 {
+			scope := "this query"
+			if input.Namespace != "" {
+				scope = "this namespace query"
 			}
-			hints = append(hints, guidance+" Shorten since= only if the shorter window still covers the incident.")
-		} else {
-			hints = append(hints, "Radar fetched every recorded change in this window but returned only the highest-ranked; lower-ranked changes were omitted."+
-				" Narrow with namespace=, kind=, name=, shorten since= (e.g. 15m), or raise limit (cap 50).")
+			guidance = "Radar finished scanning the visible timeline for " + scope + ". " + guidance
 		}
+		if limit < 50 {
+			guidance += " Raise limit up to 50."
+		} else if input.Name == "" {
+			guidance += " Filter by name= if known."
+		}
+		hints = append(hints, guidance+" Shorten since= only if the shorter window still covers the incident.")
 	}
 	if resp.HistoryCoverage != nil {
 		hints = append(hints, meaningfulchanges.HistoryCoverageGuidance(*resp.HistoryCoverage))

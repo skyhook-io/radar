@@ -70,8 +70,7 @@ func TestGetChangesListsInstallCreatesCompactly(t *testing.T) {
 	if got := response.Created[0].APIVersions; got["Deployment"] != "apps/v1" || got["Service"] != "v1" {
 		t.Fatalf("apiVersions = %+v", got)
 	}
-	// Moving rows into created must not read as "lower-ranked changes were
-	// omitted": every matched change was returned.
+	// Compaction returns every match, so it should not trigger the output limit hint.
 	if response.NarrowHint != "" {
 		t.Fatalf("narrowHint = %q, want none for a complete, uncapped window", response.NarrowHint)
 	}
@@ -97,7 +96,7 @@ func TestGetChangesLimitCountsCreatedObjects(t *testing.T) {
 	if total := len(response.Changes) + response.Created[0].Count; total != 8 {
 		t.Fatalf("rows + created objects = %d, want limit 8", total)
 	}
-	if !strings.Contains(response.NarrowHint, "lower-ranked changes were omitted") {
+	if !strings.Contains(response.NarrowHint, "output limit omitted lower-ranked matches") {
 		t.Fatalf("narrowHint = %q, want the capped-output hint", response.NarrowHint)
 	}
 }

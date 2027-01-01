@@ -119,41 +119,41 @@ func TestGetChangesDistinguishesOutputCappingFromFetchSaturation(t *testing.T) {
 			}
 		}
 	}
-	getHint := func(t *testing.T) string {
-		t.Helper()
-		result, _, err := handleGetChanges(context.Background(), nil, getChangesInput{
-			Namespace: "shop",
-			Limit:     5,
-		})
-		if err != nil {
-			t.Fatalf("handleGetChanges: %v", err)
-		}
-		var response getChangesResponseMCP
-		if err := json.Unmarshal([]byte(extractText(t, result)), &response); err != nil {
-			t.Fatalf("decode response: %v", err)
-		}
-		return response.NarrowHint
-	}
 
 	t.Run("output capped after complete fetch", func(t *testing.T) {
-		appendChanges(t, 6)
-		hint := getHint(t)
-		if !strings.Contains(hint, "fetched every recorded change in this window") ||
-			!strings.Contains(hint, "lower-ranked changes were omitted") {
-			t.Fatalf("output-cap hint = %q, want complete-window semantics", hint)
-		}
-		if strings.Contains(hint, "fetch bound") || strings.Contains(hint, "may be missing") {
-			t.Fatalf("output-cap hint falsely claims fetch saturation: %q", hint)
+		appendChanges(t, 51)
+		for _, tc := range []struct {
+			input getChangesInput
+			rows  int
+			scope string
+		}{
+			{getChangesInput{Namespace: "shop"}, 20, "this namespace query"},
+			{getChangesInput{Since: "5m", Limit: 49}, 49, "this query"},
+			{getChangesInput{Namespace: "shop", Since: "5m", Limit: 50}, 50, "this namespace query"},
+			{getChangesInput{Kind: "Deployment", Limit: 100}, 50, "this query"},
+		} {
+			resp, _ := getChangesForTest(t, t.Context(), tc.input)
+			want := "Radar finished scanning the visible timeline for " + tc.scope + ". The output limit omitted lower-ranked matches."
+			if tc.rows < 50 {
+				want += " Raise limit up to 50."
+			} else {
+				want += " Filter by name= if known."
+			}
+			want += " Shorten since= only if the shorter window still covers the incident."
+			if len(resp.Changes) != tc.rows || resp.NarrowHint != want {
+				t.Errorf("%+v: got %d changes and %q, want %d and %q", tc.input, len(resp.Changes), resp.NarrowHint, tc.rows, want)
+			}
 		}
 	})
 
 	t.Run("candidate fetch saturated", func(t *testing.T) {
 		appendChanges(t, meaningfulchanges.FetchBound+1)
-		hint := getHint(t)
+		resp, _ := getChangesForTest(t, t.Context(), getChangesInput{Namespace: "shop", Limit: 5})
+		hint := resp.NarrowHint
 		if !strings.Contains(hint, meaningfulchanges.FetchSaturatedGuidance) {
 			t.Fatalf("fetch-saturation hint = %q, want %q", hint, meaningfulchanges.FetchSaturatedGuidance)
 		}
-		if strings.Contains(hint, "fetched every recorded change") {
+		if strings.Contains(hint, "finished scanning") || strings.Contains(hint, "Raise limit") {
 			t.Fatalf("fetch-saturation hint falsely claims complete observation: %q", hint)
 		}
 	})
@@ -423,5 +423,22 @@ func TestIssuesResponseUnlinkedChangesNeverOverlapCorrelatedChanges(t *testing.T
 	}
 	if strings.Contains(completeResponse.RecentChangesGuidance, "severity-filtered") {
 		t.Fatalf("complete explicit severity set got filtered guidance: %q", completeResponse.RecentChangesGuidance)
+	}
+}
+
+func TestGetChangesHelmOnlyOutputCap(t *testing.T) {
+	initCorrelationStore(t)
+	storage, rel := setupHelmUninstallPreflight(t, nil)
+	rel.Info.LastDeployed.Time = time.Now().Add(-time.Minute)
+	for _, name := range []string{"cart", "catalog"} {
+		rel.Name = name
+		if err := storage.Create("sh.helm.release.v1."+name+".v1", rel); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resp, raw := getChangesForTest(t, t.Context(), getChangesInput{Namespace: "team-a", Kind: "HelmRelease", Limit: 1})
+	if len(resp.Changes) != 1 || resp.Changes[0].Source != "helm" ||
+		!strings.Contains(resp.NarrowHint, "output limit omitted") || strings.Contains(resp.NarrowHint, "timeline") {
+		t.Fatalf("want a capped Helm result without a timeline claim: %s", raw)
 	}
 }
