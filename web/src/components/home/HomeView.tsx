@@ -272,7 +272,7 @@ export function ProblemsPanel({
 }: ProblemsPanelProps) {
   const overdue = returned.filter(issue => issue.category === 'secret_refresh_overdue').length
   const issues = useMemo(() => overdue > 1 ? returned.filter(issue => issue.category !== 'secret_refresh_overdue') : returned, [returned, overdue])
-  const { lines: uncheckedLines, loadingKinds, onlyLoading, protection } = uncheckedNotice
+  const { lines: uncheckedLines, loadingKinds, onlyLoading } = uncheckedNotice
   const unchecked = uncheckedLines.length > 0
   const uncheckedHelp = (
     <UncheckedSourceHelp onRetry={onRetryIssues} isRefreshing={isRefreshing} loadingKinds={loadingKinds} />
@@ -639,7 +639,7 @@ export function ProblemsPanel({
                       ? <AlertTriangle className="h-5 w-5 text-amber-500" />
                       : <CheckCircle className="h-5 w-5 text-green-500" />
                 }
-                title={hasLimitedVisibility ? 'No visible active issues' : onlyLoading ? 'No issues found yet' : unchecked ? 'No issues found' : protection ? 'No visible active issues' : 'No active issues'}
+                title={hasLimitedVisibility ? 'No visible active issues' : onlyLoading ? 'No issues found yet' : unchecked ? 'No issues found' : 'No active issues'}
                 body={
                   hasLimitedVisibility
                     ? 'Radar could not read every workload source in this scope.'
@@ -647,7 +647,7 @@ export function ProblemsPanel({
                       ? <UncheckedLoadingLine kinds={loadingKinds} />
                       : unchecked
                         ? uncheckedLines.join(' ')
-                        : protection ? `No critical or warning issues in the checks Radar ran. ${protection.note}` : 'No critical or warning issues across the selected scope.'
+                        : 'No critical or warning issues across the selected scope.'
                 }
                 action={unchecked && !onlyLoading && !hasLimitedVisibility ? uncheckedHelp : undefined}
               />

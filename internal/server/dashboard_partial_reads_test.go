@@ -192,6 +192,62 @@ func TestDashboardCertificateHealthPartialReads(t *testing.T) {
 		}
 	})
 
+	t.Run("tells Radar's own protected namespace from a real gap", func(t *testing.T) {
+		installDashboardCache(t, func() error {
+			return k8s.InitTestResourceCache(fake.NewClientset(testNamespaces("alpha", "beta", "radar")...))
+		})
+		t.Cleanup(k8s.SetTestProtectedNamespace("", "radar"))
+		env := newAuthTestServer(t)
+		admin := &auth.UserPermissions{}
+		admin.SetCanI("list", "", "secrets", "", true)
+		admin.SetCanI("list", "", "secrets", "alpha", true)
+		env.srv.seedUserPerms("admin", nil, admin)
+		noSecrets := &auth.UserPermissions{}
+		noSecrets.SetCanI("list", "", "secrets", "", false)
+		env.srv.seedUserPerms("no-secrets", nil, noSecrets)
+		limited := &auth.UserPermissions{AllowedNamespaces: []string{"alpha", "beta", "radar"}}
+		limited.SetCanI("list", "", "secrets", "alpha", true)
+		limited.SetCanI("list", "", "secrets", "beta", false)
+		env.srv.seedUserPerms("limited", nil, limited)
+		for _, tc := range []struct {
+			user, query  string
+			onlyOwn, gap bool
+		}{
+			{"admin", "", true, true},
+			{"admin", "?namespaces=alpha,radar", true, true},
+			{"admin", "?namespaces=radar", true, true},
+			{"admin", "?namespaces=alpha", false, false},
+			{"no-secrets", "", false, true},
+			{"limited", "", false, true},
+			{"limited", "?namespaces=alpha,radar", true, true},
+		} {
+			got := decodeDashboard(t, env.authGet(t, "/api/dashboard"+tc.query, tc.user, "")).CertificateHealth
+			if (got != nil) != tc.gap || got != nil && (!got.Partial || got.OnlyProtectedUnread != tc.onlyOwn) {
+				t.Errorf("%s %q: certificateHealth = %+v, want partial %v, only the protected namespace unread %v", tc.user, tc.query, got, tc.gap, tc.onlyOwn)
+			}
+		}
+	})
+
+	t.Run("a Secret collection limited to some namespaces is a real gap", func(t *testing.T) {
+		installDashboardCache(t, func() error {
+			return k8s.InitScopedTestResourceCacheNamespaces(fake.NewClientset(), map[string]k8score.ResourceScope{
+				k8score.Secrets: {Enabled: true, Namespace: "alpha"},
+			}, map[string][]string{k8score.Secrets: {"alpha", "radar"}})
+		})
+		t.Cleanup(k8s.SetTestProtectedNamespace("", "radar"))
+		env := newAuthTestServer(t)
+		admin := &auth.UserPermissions{}
+		admin.SetCanI("list", "", "secrets", "", true)
+		admin.SetCanI("list", "", "secrets", "alpha", true)
+		env.srv.seedUserPerms("admin", nil, admin)
+		for query, want := range map[string]bool{"": false, "?namespaces=alpha,radar": true} {
+			got := decodeDashboard(t, env.authGet(t, "/api/dashboard"+query, "admin", "")).CertificateHealth
+			if got == nil || !got.Partial || got.OnlyProtectedUnread != want {
+				t.Errorf("%q: certificateHealth = %+v, want only the protected namespace unread %v", query, got, want)
+			}
+		}
+	})
+
 	t.Run("Radar collects secrets in one namespace", func(t *testing.T) {
 		installDashboardCache(t, func() error {
 			return k8s.InitScopedTestResourceCache(fake.NewClientset(), map[string]k8score.ResourceScope{

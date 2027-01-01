@@ -738,6 +738,9 @@ export interface DashboardCertificateHealth {
   partial?: boolean;
   // No Secret and no cert-manager Certificate was read, so nothing was checked.
   unread?: boolean;
+  // Every Secret left unread is in the namespace Radar protects from everyone.
+  // An older Radar doesn't send it.
+  onlyProtectedUnread?: boolean;
   // Certificates counted from cert-manager where TLS Secrets weren't read;
   // other TLS Secrets there stay unknown.
   certManager?: number;

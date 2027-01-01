@@ -272,7 +272,7 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   // Only once every readable object was searched for Helm's labels does "none" mean none here.
   // No namespace's records were read: refused everywhere in scope, or the picked
   // namespaces all named among the refused. A partial gap keeps its names.
-  const unreadEverywhere = !!inventory?.storageReadNowhere || storageUnread?.extent === 'all' || (namespaces.length > 0 && namespaces.every((ns) => inventory?.storageDenied?.names?.includes(ns)))
+  const unreadEverywhere = !onlyProtectedUnread && (!!inventory?.storageReadNowhere || storageUnread?.extent === 'all' || (namespaces.length > 0 && namespaces.every((ns) => inventory?.storageDenied?.names?.includes(ns))))
   const denied = noneFound && unreadEverywhere && !inventoryFailed && inventory.objectCoverage?.status === 'complete'
   // Still running only while a kind is loading or Radar is connecting; any other gap is a reason to name.
   const gaps = inventory?.objectCoverage?.gaps ?? []
@@ -282,7 +282,7 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   const searchGaps = [...new Set(gaps.filter((gap) => !loading(gap.code)).map((gap) => gapReasonText(gap.code)))].join('; ')
   const unfinished = searchGaps ? 'some objects weren’t read' : searching ? 'the label search isn’t finished' : undefined
   // Radar's own Secret collection is off: no one's access is at fault.
-  const recordsWhy = onlyProtectedUnread ? 'Radar protects its own namespace, so it doesn’t read Helm’s release records there' : inventory?.storageNotCollected ? 'Radar doesn’t collect Secrets here, so Helm’s release records aren’t read' : 'Helm keeps its release records in Secrets, which can’t be read here'
+  const recordsWhy = inventory?.storageNotCollected ? 'Radar doesn’t collect Secrets here, so Helm’s release records aren’t read' : 'Helm keeps its release records in Secrets, which can’t be read here'
   // Any failed read, including an older Radar's 403, which can't tell the
   // caller's refusal from Radar's own, keeps a card with its reason.
   const inLine = useUnreadArea(denied ? { title: 'Helm', why: `${recordsWhy}, and no object Radar searched carries Helm’s release labels.` } : undefined)
@@ -297,7 +297,7 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   if (noneFound && (unreadEverywhere || (onlyProtectedUnread && gaps.length > 0))) {
     return (
       <HomeCard title="Helm" art="helm" tone="quiet" status="Couldn't check" partial={searching ? 'the label search isn’t finished' : 'some objects weren’t searched'} onNavigate={onNavigate}>
-        <div className="text-xs text-theme-text-secondary">{recordsWhy}. {searching ? 'Radar is still searching the objects you can read for Helm’s labels' : 'Radar couldn’t search every object you can read for Helm’s labels'}{searching && searchGaps ? `, and couldn’t search some of them (${searchGaps})` : !searching && searchGaps ? ` (${searchGaps})` : ''}, so this isn’t a health verdict.</div>
+        <div className="text-xs text-theme-text-secondary">{onlyProtectedUnread ? '' : `${recordsWhy}. `}{searching ? 'Radar is still searching the objects you can read for Helm’s labels' : 'Radar couldn’t search every object you can read for Helm’s labels'}{searching && searchGaps ? `, and couldn’t search some of them (${searchGaps})` : !searching && searchGaps ? ` (${searchGaps})` : ''}, so this isn’t a health verdict.</div>
       </HomeCard>
     )
   }
@@ -1059,7 +1059,8 @@ export function VulnerabilitiesCard({ row }: { row?: AuditCardVulnerabilities })
 }
 
 export function CertificatesCard({ data, onNavigate }: { data: DashboardResponse; onNavigate: () => void }) {
-  const c = data.certificateHealth
+  const health = data.certificateHealth
+  const c = health?.onlyProtectedUnread ? { ...health, partial: false, unread: false } : health
   const secretsUnchecked = (data.resourceCounts?.accessUnchecked ?? []).includes('secrets')
   // Unread here means no TLS Secret and no cert-manager Certificate was readable.
   const inLine = useUnreadArea(c?.unread && !secretsUnchecked ? { title: 'Certificates', why: 'TLS Secrets can’t be read here, and Radar found no cert-manager Certificate with an expiry to stand in for them.' } : undefined)
