@@ -11,6 +11,7 @@ import { useToast } from '../ui/Toast'
 import { buildBlockingTree, cnpgConnectionFigure, cnpgNoMetricsReadings, countVictims, type BlockingNode } from './blocking'
 import { RefreshFailedNotice } from '../workspace/layout'
 import { Denied } from './runtimeParts'
+import { DialogPresence } from '@skyhook-io/k8s-ui/components/ui/DialogPresence'
 
 function age(s?: number): string {
   if (s === undefined || s === null) return '—'
@@ -249,7 +250,7 @@ function SessionRow({ node, depth, namespace, cluster, data }: { node: BlockingN
           {s.queryTruncated ? ' …' : ''}
         </pre>
       )}
-      {signal && <SignalDialog kind={signal} session={s} namespace={namespace} cluster={cluster} data={data} onClose={() => setSignal(null)} />}
+      <DialogPresence>{signal && <SignalDialog kind={signal} session={s} namespace={namespace} cluster={cluster} data={data} onClose={() => setSignal(null)} />}</DialogPresence>
     </div>
   )
 }

@@ -16,6 +16,7 @@ import { useVeleroSchedulePause, useVeleroScheduleActivity } from '../../api/vel
 import { useGitOpsWriteGuard } from '../../hooks/useGitOpsWriteGuard'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { VELERO_GROUP } from './routes'
+import { DialogPresence } from '@skyhook-io/k8s-ui/components/ui/DialogPresence'
 
 const BUTTON = objectActionClass('write')
 
@@ -54,16 +55,18 @@ export function VeleroSchedulePause({ schedule }: { schedule: any }) {
       ) : (
         button
       )}
-      {reviewed && (
-        <SchedulePauseDialog
-          namespace={namespace}
-          name={name}
-          pause={reviewed.pause}
-          reviewedVersion={reviewed.resourceVersion}
-          changed={resourceVersion !== reviewed.resourceVersion}
-          onClose={() => setReviewed(null)}
-        />
-      )}
+      <DialogPresence>
+        {reviewed && (
+          <SchedulePauseDialog
+            namespace={namespace}
+            name={name}
+            pause={reviewed.pause}
+            reviewedVersion={reviewed.resourceVersion}
+            changed={resourceVersion !== reviewed.resourceVersion}
+            onClose={() => setReviewed(null)}
+          />
+        )}
+      </DialogPresence>
     </>
   )
 }

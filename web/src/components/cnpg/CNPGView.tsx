@@ -17,6 +17,7 @@ import { useCNPGScreenParams } from './useCNPGScreenParams'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { WorkspaceFrame } from '../workspace/WorkspaceFrame'
 import { useWorkspaceDrawer } from '../workspace/useWorkspaceDrawer'
+import { DialogPresence } from '@skyhook-io/k8s-ui/components/ui/DialogPresence'
 
 interface CNPGViewProps {
   namespaces: string[]
@@ -85,9 +86,11 @@ export function CNPGView({ namespaces, selectedResource, onOpenResource, onClose
         }}
       </CNPGScreenGate>
       )}
-      {creating && (
-        <CNPGCreateClusterDialog namespaces={namespaces} onClose={() => setCreating(false)} onCreated={inspect} />
-      )}
+      <DialogPresence>
+        {creating && (
+          <CNPGCreateClusterDialog namespaces={namespaces} onClose={() => setCreating(false)} onCreated={inspect} />
+        )}
+      </DialogPresence>
     </WorkspaceFrame>
   )
 }
