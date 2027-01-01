@@ -46,13 +46,13 @@ describe('compare picker empty state', () => {
   it('shows a collection-narrowed list as scope, not as a warning', () => {
     const scope = 'Radar collects this kind only in 1 namespace: read-a.'
     const text = render({ scopeNote: scope })
-    expect(text).toContain('No other configmaps found in the collected namespaces.')
+    expect(text).toContain('No other configmaps found in what Radar could read.')
     expect(note(scope)?.className).not.toContain('text-warning-text')
   })
 
-  it('lets the warning win when both notes are set', () => {
-    const text = render({ coverageNote: 'Partial results.', scopeNote: 'Radar collects this kind only in 1 namespace: read-a.' })
+  it('keeps the scope note beside a warning', () => {
+    const text = render({ coverageNote: 'Partial results.', scopeNote: "Secrets in radar aren't listed: Radar protects its own namespace." })
     expect(text).toContain('Partial results.')
-    expect(text).not.toContain('Radar collects this kind')
+    expect(text).toContain("Secrets in radar aren't listed")
   })
 })
