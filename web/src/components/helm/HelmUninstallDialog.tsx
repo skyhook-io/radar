@@ -7,13 +7,15 @@ import { ConfirmDialog } from '../ui/ConfirmDialog'
 interface HelmUninstallDialogProps {
   release: SelectedHelmRelease
   storageNamespace: string
+  /** False once Radar can no longer read the release as this user. */
+  canUninstall: boolean
   open: boolean
   onClose: () => void
   onUninstalled: () => void
 }
 
 /** Key it by release: an uninstall still running must not report on another one. */
-export function HelmUninstallDialog({ release, storageNamespace, open, onClose, onUninstalled }: HelmUninstallDialogProps) {
+export function HelmUninstallDialog({ release, storageNamespace, canUninstall, open, onClose, onUninstalled }: HelmUninstallDialogProps) {
   const { mutate, reset, error, isPending } = useHelmUninstall()
   const shown = useRef(false)
   useEffect(() => {
@@ -38,7 +40,7 @@ export function HelmUninstallDialog({ release, storageNamespace, open, onClose, 
       confirmLabel="Uninstall"
       variant="danger"
       isLoading={isPending}
-      confirmDisabled={error instanceof UninstallUnconfirmedError}
+      confirmDisabled={!canUninstall || error instanceof UninstallUnconfirmedError}
       className="flex max-h-[85vh] max-w-md flex-col"
     >
       {error && (

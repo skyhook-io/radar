@@ -197,6 +197,15 @@ func TestUninstallIncompleteErrorCapsReasons(t *testing.T) {
 	}
 }
 
+// A post-delete hook can be refused after Helm removed everything else.
+func TestUninstallKeepsWhatHelmDidBeforeABlockedHook(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeUninstallError(rec, errors.New(`uninstall failed: uninstallation completed with 1 error(s): hook failed: Blocked in Radar: you can't change anything, open a shell or forward a port in namespace "radar" here. Use Helm or kubectl, or ask a cluster admin.`))
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "uninstallation completed") || strings.Contains(rec.Body.String(), "insufficient permissions") {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}
+
 func TestRefusedHelmWriteNamesTheResource(t *testing.T) {
 	rec := httptest.NewRecorder()
 	writeHelmForbidden(rec, "apply Helm values", errors.New(`upgrade failed: services "web" is forbidden: User "dev" cannot patch resource "services"`))

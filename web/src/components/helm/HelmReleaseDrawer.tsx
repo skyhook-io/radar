@@ -177,6 +177,7 @@ export function HelmReleaseDrawer({ release, onClose, onNavigateToResource, isOp
         key={releaseKey}
         release={release}
         storageNamespace={storageNamespace}
+        canUninstall={!observed}
         open={isOpen && uninstalling === releaseKey}
         onClose={() => setUninstalling(null)}
         onUninstalled={() => {

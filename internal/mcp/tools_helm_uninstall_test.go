@@ -16,8 +16,18 @@ import (
 	"github.com/skyhook-io/radar/internal/helm/helmtest"
 )
 
+// wantCaller fails t if Radar reads a release or deletes anything as itself.
+func wantCaller(t *testing.T, api *helmtest.API) {
+	api.OnRequest = func(r *http.Request) {
+		if got := r.Header.Get("Impersonate-User"); got != helmtest.User {
+			t.Errorf("%s %s as %q, want the caller", r.Method, r.URL.Path, got)
+		}
+	}
+}
+
 func TestManageHelmUninstallWithADeniedResource(t *testing.T) {
 	api := helmtest.New(t, helmtest.ConfigMap("settings")+helmtest.ConfigMap("flags")+helmtest.Route("web"))
+	wantCaller(t, api)
 	api.Deny["httproutes"] = true
 	helm.Initialize(nil)
 	t.Cleanup(helm.ResetTestClient)
@@ -68,11 +78,7 @@ func TestManageHelmTellsNothingAboutAnUnreadableRelease(t *testing.T) {
 	api := helmtest.New(t, helmtest.ConfigMap("private-settings")+helmtest.Route("private-web"))
 	api.DenySecrets = true
 	api.Deny["httproutes"] = true
-	api.OnRequest = func(r *http.Request) {
-		if got := r.Header.Get("Impersonate-User"); got != helmtest.User {
-			t.Errorf("%s %s as %q, want the caller", r.Method, r.URL.Path, got)
-		}
-	}
+	wantCaller(t, api)
 	helm.Initialize(nil)
 	t.Cleanup(helm.ResetTestClient)
 	ctx := auth.ContextWithUser(t.Context(), &auth.User{Username: helmtest.User})

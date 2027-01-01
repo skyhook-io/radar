@@ -196,8 +196,8 @@ func writeUninstallError(w http.ResponseWriter, err error) {
 	var incomplete *UninstallIncompleteError
 	if errors.As(err, &incomplete) {
 		writeErrorCode(w, incomplete.status(), UninstallIncompleteCode, incomplete.browserMessage())
-	} else if msg, ok := k8s.BlockedRefusalIn(err.Error()); ok {
-		writeError(w, http.StatusForbidden, msg)
+	} else if k8s.IsBlockedRefusal(err.Error()) {
+		writeError(w, http.StatusForbidden, redaction.RedactKnownSecrets(err.Error()))
 	} else if IsForbiddenError(err) {
 		writeHelmForbidden(w, "uninstall Helm release", err)
 	} else {
