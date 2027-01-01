@@ -195,9 +195,9 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 		return len(gaps) > 0 && !slices.ContainsFunc(gaps, func(g resourceapi.Gap) bool { return g.Code != readreason.RadarNamespaceProtected })
 	}
 	onlyProtectedSecretsUnread := false
-	// Without a namespace list, each kind's target below is the namespaces
-	// Radar has seen so far, which can miss some while Secrets load.
-	secretsLoaded := cache.IsKindReady(k8score.Secrets)
+	// Without named namespaces, a narrowed target holds the ones Radar knows of,
+	// which is all of them only once it has listed the cluster's.
+	namespacesKnown := namespaces != nil || cache.IsKindReady(k8score.Namespaces) && cache.IsKindClusterWide(k8score.Namespaces)
 
 	permissions := cache.PermissionResult()
 	for _, kl := range k8score.AllKindListers() {
@@ -263,8 +263,7 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 		markCounted(kl.CountKey(), n)
 		coverage := target.coverage(plan.read, plan.gaps)
 		countCoverage[kl.CountKey()] = coverage
-		// Nor does that target include namespaces Radar doesn't collect.
-		if secretsLoaded && onlyProtected(coverage.Gaps) && !slices.Contains(coverage.NarrowedBy, resourceapi.NarrowedByNamespaceCollection) && (namespaces != nil || cache.KindNamespaces(key) == nil) {
+		if namespacesKnown && onlyProtected(coverage.Gaps) && !slices.Contains(coverage.NarrowedBy, resourceapi.NarrowedByNamespaceCollection) {
 			onlyProtectedSecretsUnread = true
 		}
 	}

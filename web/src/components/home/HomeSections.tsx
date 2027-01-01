@@ -279,7 +279,7 @@ export function ApplicationsCard({ namespaces, onNavigate }: { namespaces: strin
   )
 }
 
-// The Resources sidebar's own categories and counts, so the card and the sidebar agree.
+// The Resources sidebar's own categories and counts, so the card's numbers match the sidebar's.
 const RESOURCE_GROUPS = ['Workloads', 'Networking', 'Configuration', 'Storage', 'Access Control']
 
 export function AllResourcesCard({ namespaces, apiResources, onNavigate }: {

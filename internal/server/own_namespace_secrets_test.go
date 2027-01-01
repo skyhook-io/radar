@@ -98,11 +98,29 @@ func TestOnlyProtectedSecretsUnread(t *testing.T) {
 			{"alpha-only", "namespaces=alpha,radar", true, all},
 			// Same scan as the line above, but beta was asked for and never read.
 			{"alpha-only", "namespaces=alpha,beta,radar", true, none},
+			{"alpha-only", "namespaces=alpha,radar", true, all},
 			{"alpha-only", "namespaces=beta,radar", true, none},
 		} {
 			if got := ownSecretFlags(t, env, tc.query, tc.user, tc.missing); got != tc.want {
 				t.Errorf("%s %q = %+v, want %+v", tc.user, tc.query, got, tc.want)
 			}
+		}
+
+		for _, tc := range []struct {
+			name, user string
+			namespaces []string
+		}{
+			{"access to beta ended before the scan", "alpha-only", []string{"alpha", "beta", "radar"}},
+			{"Radar is pinned to its own namespace", "admin", []string{"radar"}},
+		} {
+			r := requestWithUser("GET", "/api/audit?namespaces=alpha,beta,radar", &auth.User{Username: tc.user})
+			if env.srv.auditResults(r, k8s.GetResourceCache(), tc.namespaces).OnlyProtectedSecretsUnread {
+				t.Errorf("%s: only Radar's own namespace is reported unread", tc.name)
+			}
+		}
+		// Nothing is protected from a caller without a signed-in user.
+		if got := getDashboardNoAuth(t, "").Audit; got.OnlyProtectedSecretsUnread || slices.Contains(got.MissingInputs, "secrets") {
+			t.Errorf("without sign-in: audit = %+v, want every Secret read", got)
 		}
 	})
 
@@ -117,14 +135,14 @@ func TestOnlyProtectedSecretsUnread(t *testing.T) {
 
 	t.Run("a scan from while Secrets loaded keeps its answer once they are in", func(t *testing.T) {
 		env := install(t, func() error {
-			return k8s.InitTestPromotedSyncingCache(fake.NewClientset(testNamespaces("alpha", "radar")...), 5*time.Second, time.Hour, map[string]time.Duration{"secrets": 400 * time.Millisecond})
+			return k8s.InitTestPromotedSyncingCache(fake.NewClientset(testNamespaces("alpha", "radar")...), 5*time.Second, time.Hour, map[string]time.Duration{"secrets": 2 * time.Second})
 		})
 		env.srv.seedUserPerms("admin", nil, secretPerms(nil, map[string]bool{"": true, "alpha": true}))
 		r := requestWithUser("GET", "/api/audit", &auth.User{Username: "admin"})
 		cache := k8s.GetResourceCache()
 		during := getCachedResults(cache, nil, env.srv.auditOptions(r))
 		if cache.IsKindReady(k8score.Secrets) {
-			t.Skip("Secrets loaded before the scan")
+			t.Fatal("Secrets loaded before the scan")
 		}
 		waitForReadiness(t, k8score.Secrets, k8score.KindReady)
 		after := env.srv.auditResults(r, cache, nil)
@@ -139,8 +157,21 @@ func TestOnlyProtectedSecretsUnread(t *testing.T) {
 		})
 		// Access to "new" is never asked about, so its Secrets are dropped.
 		env.srv.seedUserPerms("viewer", nil, secretPerms(nil, map[string]bool{"": false, "alpha": true, "new": true}))
-		if got := ownSecretFlags(t, env, "", "viewer", true); got.audit || got.home {
+		if got := ownSecretFlags(t, env, "", "viewer", true); got.audit || got.raw || got.home {
 			t.Errorf("= %+v, want the audit to keep its warning", got)
+		}
+	})
+
+	t.Run("Namespaces Radar can't list", func(t *testing.T) {
+		env := install(t, func() error {
+			return k8s.InitScopedTestResourceCache(fake.NewClientset(secretsIn("alpha", "radar")...), map[string]k8score.ResourceScope{k8score.Secrets: {Enabled: true}})
+		})
+		env.srv.seedUserPerms("admin", nil, secretPerms(nil, map[string]bool{"": true, "alpha": true}))
+		if got := ownSecretFlags(t, env, "", "admin", true); got != none {
+			t.Errorf("all namespaces = %+v, want %+v", got, none)
+		}
+		if got := ownSecretFlags(t, env, "namespaces=alpha,radar", "admin", true); got != all {
+			t.Errorf("named namespaces = %+v, want %+v", got, all)
 		}
 	})
 
