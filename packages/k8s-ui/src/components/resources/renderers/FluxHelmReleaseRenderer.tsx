@@ -138,6 +138,7 @@ export function FluxHelmReleaseRenderer({ data, onNavigate, renderValuesReferenc
 
       <FluxIgnoreRules
         title="Drift Ignore Rules"
+        emptyPath="Entire object"
         note={['enabled', 'warn'].includes(spec.driftDetection?.mode)
           ? 'Flux leaves these fields out when it checks live objects for drift.'
           : 'Drift detection is off, so these rules have no effect.'}

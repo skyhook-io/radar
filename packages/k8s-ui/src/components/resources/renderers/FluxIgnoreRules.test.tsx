@@ -34,6 +34,12 @@ describe('Kustomization ignore rules', () => {
     expect(render([{ paths: ['/data'], target: {} }])).toContain('All objects')
   })
 
+  it("doesn't call the root path the entire object, which kustomize-controller can't ignore", () => {
+    const html = render([{ paths: [''] }])
+    expect(html).toContain('>&quot;&quot;<')
+    expect(html).not.toContain('Entire object')
+  })
+
   it('shows no section without rules', () => {
     expect(render()).not.toContain('Ignore Rules')
     expect(render([])).not.toContain('Ignore Rules')
