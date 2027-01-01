@@ -89,7 +89,7 @@ func FluxDeployedRelease(root *unstructured.Unstructured) *FluxDeployedSnapshot 
 // FluxReleasedChart names the Helm chart of the deployed release, or of the
 // newest attempt when none is deployed. The spec doesn't always name it: with
 // spec.chartRef only the source knows it, and spec.chart can hold a path.
-func FluxReleasedChart(root *unstructured.Unstructured) (name, version string) {
+func FluxReleasedChart(root *unstructured.Unstructured) string {
 	var selected FluxDeployedSnapshot
 	for _, snapshot := range FluxReleaseSnapshots(root) {
 		if snapshot.ChartName == "" {
@@ -100,7 +100,7 @@ func FluxReleasedChart(root *unstructured.Unstructured) (name, version string) {
 			selected = snapshot
 		}
 	}
-	return selected.ChartName, selected.ChartVersion
+	return selected.ChartName
 }
 
 func fluxReleaseVersion(entry map[string]any) int64 {

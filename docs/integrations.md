@@ -1030,9 +1030,9 @@ observed Flux sources in both directions within Radar's namespace scope.
 Kustomizations use `spec.sourceRef`; HelmReleases use `spec.chart.spec.sourceRef`
 or `spec.chartRef`. Inline releases also link the generated HelmChart named by
 `status.helmChart`; an observed HelmChart links its source in its own namespace.
-With `spec.chartRef` the spec names only the source, so the drawer, table, MCP and
-Packages take the chart's name from `status.history`; it is empty until Flux first
-installs the release.
+With `spec.chartRef` the spec names only the source, so the drawer, table and MCP
+take the chart's name from `status.history`; it is empty until Flux first installs the
+release.
 An ExternalArtifact links the ArtifactGenerator named by its `spec.sourceRef`, and a
 generator links the GitRepository / OCIRepository / Bucket / HelmChart /
 ExternalArtifact in its `spec.sources` (with their aliases). Its artifact count

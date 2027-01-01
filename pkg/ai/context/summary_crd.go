@@ -501,7 +501,7 @@ func summarizeFluxHelmRelease(obj *unstructured.Unstructured) *ResourceSummary {
 
 	// Reuse Image field for chart name. The recorded one goes with Version; the
 	// spec may already name another chart, or a path.
-	s.Image, _ = gitops.FluxReleasedChart(obj)
+	s.Image = gitops.FluxReleasedChart(obj)
 	if s.Image == "" {
 		s.Image, _, _ = unstructured.NestedString(obj.Object, "spec", "chart", "spec", "chart")
 	}
