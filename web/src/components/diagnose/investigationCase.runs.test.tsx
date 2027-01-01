@@ -53,6 +53,18 @@ function renderPane(run: RecordedRun) {
   );
 }
 
+// The folded story mounts only its preview, so a citation lost further down is
+// checked on the resolved case instead of the markup.
+function citationsWithoutCard(run: RecordedRun) {
+  const { items } = resolve(run).investigationCase;
+  return [...run.diagnosis.report.matchAll(/\[\[radar:evidence=(\d+)/g)]
+    .map((match) => Number(match[1]))
+    .filter((index) => {
+      const item = items.find((candidate) => candidate.index === index);
+      return !item?.groupId && !item?.source.primaryGroupId;
+    });
+}
+
 describe("a Pod cited for the agent's own Prometheus query", () => {
   // Both runs cite their restart-count query as evidence 2, naming the one
   // Pod the query selects (`pod=~"^(<pod>)$"`) rather than the Deployment.
@@ -80,8 +92,8 @@ describe("a Pod cited for the agent's own Prometheus query", () => {
   });
 
   it.each(cases)("%s loses no cited result in the story", (id) => {
+    expect(citationsWithoutCard(recorded[id])).toEqual([]);
     const html = renderPane(recorded[id]);
-    expect(html).not.toContain("could not be shown here");
     expect(html).not.toContain("data-story-lost-support");
   });
 
@@ -313,16 +325,16 @@ describe("a healthy verdict's Pod citations (run-40c65bb5ed)", () => {
   });
 
   it("loses no cited result in the story", () => {
+    expect(citationsWithoutCard(run)).toEqual([]);
     const html = renderPane(run);
-    expect(html).not.toContain("could not be shown here");
     expect(html).not.toContain("data-story-lost-support");
   });
 });
 
 describe("run-8b924c437a", () => {
   it("places every story citation", () => {
+    expect(citationsWithoutCard(recorded["run-8b924c437a"])).toEqual([]);
     const html = renderPane(recorded["run-8b924c437a"]);
-    expect(html).not.toContain("could not be shown here");
     expect(html).not.toContain("data-story-lost-support");
   });
 });

@@ -43,7 +43,6 @@ describe("resolveStoryPlacements", () => {
     expect(story.byIndex.get(0)?.kind).toBe("placed");
     expect(story.byIndex.get(1)?.kind).toBe("reference");
     expect(story.placedCount).toBe(1);
-    expect(story.lostItems).toBe(0);
   });
 
   it("renders one card for a repeated block marker and keeps the paragraph when nothing places", () => {
@@ -241,7 +240,7 @@ describe("resolveStoryPlacements", () => {
     expect(ownLine).not.toContain('data-story-ref-direction="up"');
   });
 
-  it("caps placed cards and reports every distinct lost item once", () => {
+  it("caps placed cards and says why each lost item is lost", () => {
     const markers = Array.from(
       { length: 8 },
       (_, i) => `[[radar:evidence=${i}]]`,
@@ -256,8 +255,8 @@ describe("resolveStoryPlacements", () => {
       "[[radar:evidence=3]]\n\nx [[radar:evidence=3]] [[radar:evidence=4]]",
       resolver({ 3: "unlinked", 4: "unplaced" }),
     );
-    expect(lost.lostItems).toBe(2);
     expect(lost.byIndex.get(3)).toEqual({ kind: "lost", reason: "unlinked" });
+    expect(lost.byIndex.get(4)).toEqual({ kind: "lost", reason: "unplaced" });
   });
 });
 
@@ -329,8 +328,15 @@ describe("AnalysisStory", () => {
     expect(html).toContain('data-compact="0"');
     expect(html).toContain("Show Card crash");
     expect(html).toContain('data-story-lost-support="unlinked"');
-    expect(html).toContain("1 cited result could not be shown here.");
     expect(html).toContain("Collapse");
+  });
+
+  it("marks a failed citation in the faded paragraph too", () => {
+    const html = render(
+      "Intro.\n\n[[radar:evidence=0]]\n\nIt is safe [[radar:evidence=2]].\n\nMore.",
+    );
+    expect(html).toContain("data-story-teaser");
+    expect(html).toContain('data-story-lost-support="unlinked"');
   });
 
   it("keeps trailing content behind the fold and folds for it alone", () => {

@@ -17,15 +17,14 @@ import {
 
 /**
  * Why a placement could not render. Each is shown at the sentence it belongs
- * to — a vanished marker would leave the assertion standing with no sign that
- * its support failed — and counted once per evidence item, however many
- * markers point at it.
+ * to: a vanished marker would leave the assertion standing with no sign that
+ * its support failed.
  */
 export type StoryPlacementLoss =
   | "invalid" // no such index, or not a number Radar recognises
   | "unlinked" // the server could not bind the item's ref
   | "unplaced" // bound, but resolves to no single observation
-  | { kind: "nocard"; sourceId: string }; // bound, but Radar renders no card for that call
+  | { kind: "nocard"; sourceId: string; label: string }; // bound, but Radar renders no card for that call
 
 export interface StoryPlacementTarget {
   item: InvestigationCaseItem;
@@ -56,7 +55,6 @@ export interface StoryPlacements {
   byIndex: Map<number, StoryPlacementResolution>;
   placedAt: Map<number, number>;
   placedCount: number;
-  lostItems: number;
 }
 
 export function resolveStoryPlacements(
@@ -69,7 +67,6 @@ export function resolveStoryPlacements(
   // The segment position that renders each placed index's card; a repeated
   // marker for the same index is a reference back to it, not a second card.
   const placedAt = new Map<number, number>();
-  const lostIndexes = new Set<number>();
   let placedCount = 0;
   // A marker on its own line places its card there. A marker inside a
   // sentence places the card under that paragraph when nothing else does:
@@ -88,7 +85,6 @@ export function resolveStoryPlacements(
     const resolved = resolveItem(index);
     if (isLoss(resolved)) {
       byIndex.set(index, { kind: "lost", reason: resolved });
-      lostIndexes.add(index);
       return undefined;
     }
     byIndex.set(index, { kind: "reference", target: resolved });
@@ -182,7 +178,6 @@ export function resolveStoryPlacements(
     byIndex,
     placedAt,
     placedCount,
-    lostItems: lostIndexes.size,
   };
 }
 
@@ -242,6 +237,7 @@ function LostSupport({
   onViewSource?: (sourceId: string) => void;
 }) {
   if (typeof reason !== "string") {
+    const text = `${reason.label} in Activity`;
     return (
       // A result with no card is not a loss the reader must weigh; the
       // sentence above already makes its claim. One quiet link to the raw
@@ -258,10 +254,10 @@ function LostSupport({
             onClick={() => onViewSource(reason.sourceId)}
             className="hover:text-accent-text hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
           >
-            Result in Activity
+            {text}
           </button>
         ) : (
-          "Result in Activity"
+          text
         )}
       </span>
     );
@@ -502,11 +498,11 @@ export function AnalysisStory({
                   const index = storyReferenceIndex(href);
                   const resolution =
                     index === undefined ? undefined : story.byIndex.get(index);
+                  if (resolution?.kind === "lost")
+                    return <LostSupport reason={resolution.reason} />;
                   return (
                     <span>
-                      {resolution && resolution.kind !== "lost"
-                        ? (resolution.target.item.observation?.title ?? "")
-                        : ""}
+                      {resolution?.target.item.observation?.title ?? ""}
                     </span>
                   );
                 }}
@@ -526,13 +522,6 @@ export function AnalysisStory({
           </Collapse>
         ) : null}
       </div>
-      {story.lostItems > 0 ? (
-        <p className="text-[11px] text-theme-text-tertiary">
-          {story.lostItems === 1
-            ? "1 cited result could not be shown here."
-            : `${story.lostItems} cited results could not be shown here.`}
-        </p>
-      ) : null}
       {foldable ? (
         <button
           type="button"

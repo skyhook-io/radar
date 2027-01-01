@@ -16,6 +16,7 @@ import {
 import type { DiagnosisEvidenceItem } from "../../api/diagnose";
 import { metricsChangeCoverage } from "./investigationMetrics";
 import { groupEvidenceCoverage } from "./investigationEvidencePresentation";
+import { investigationResultLabel } from "./investigationEvidence";
 import type {
   InvestigationEvidenceProjection,
   InvestigationRootCauseEvidenceResolution,
@@ -371,7 +372,11 @@ export function InvestigationEvidencePane({
       );
       return hasCard
         ? "unplaced"
-        : { kind: "nocard", sourceId: item.source.id };
+        : {
+            kind: "nocard",
+            sourceId: item.source.id,
+            label: investigationResultLabel(item.source),
+          };
     },
     [story?.evidence, investigationCase, projection.groups],
   );
