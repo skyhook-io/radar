@@ -34,6 +34,12 @@ function unwrap(node) {
   return node
 }
 
+// 'smooth' itself, or either side of a ternary that picks it.
+function canBeSmooth(value) {
+  if (ts.isConditionalExpression(value)) return canBeSmooth(value.whenTrue) || canBeSmooth(value.whenFalse)
+  return ts.isStringLiteralLike(value) && value.text === 'smooth'
+}
+
 function scan(file) {
   const followsPointer = FOLLOWS_POINTER.some((f) => file.endsWith(f))
   const src = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
@@ -56,7 +62,7 @@ function scan(file) {
   }
   const visit = (node) => {
     if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && node.tagName.getText(src) === 'details') details.push(at(node))
-    if (ts.isPropertyAssignment(node) && node.name.getText(src) === 'behavior' && /['"]smooth['"]/.test(node.initializer.getText(src))) smoothScrolls.push(at(node))
+    if (ts.isPropertyAssignment(node) && node.name.text === 'behavior' && canBeSmooth(node.initializer)) smoothScrolls.push(at(node))
     if (!followsPointer && ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) check(node.left, node.right)
     if (!followsPointer && ts.isConditionalExpression(node)) { check(node.condition, node.whenTrue); check(node.condition, node.whenFalse) }
     ts.forEachChild(node, visit)
