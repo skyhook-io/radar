@@ -339,6 +339,22 @@ describe("AnalysisStory", () => {
     expect(html).toContain('data-story-lost-support="unlinked"');
   });
 
+  it("says on the fold how many results and failed citations it hides", () => {
+    const report =
+      "Intro.\n\n[[radar:evidence=0]]\n\nSecond.\n\n[[radar:evidence=1]]\n\nIt is safe [[radar:evidence=2]].";
+    const folded = render(report);
+    expect(folded).toContain("· 1 result<");
+    expect(folded).toContain('data-story-hidden-unverified="1"');
+    const open = render(report, true);
+    expect(open).not.toContain("data-story-hidden-unverified");
+    expect(open).not.toContain("· 1 result<");
+    const nothingHidden = render(
+      "Intro [[radar:evidence=2]].\n\n[[radar:evidence=0]]\n\nSecond.",
+    );
+    expect(nothingHidden).not.toContain("data-story-hidden-unverified");
+    expect(nothingHidden).toContain("Expand</button>");
+  });
+
   it("keeps trailing content behind the fold and folds for it alone", () => {
     const collapsed = render("One paragraph only.");
     expect(collapsed).not.toContain("Expand");
