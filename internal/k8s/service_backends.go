@@ -952,6 +952,10 @@ func (l ServiceBackendLookup) ServiceBackedByIdleDaemonSet(svc *corev1.Service) 
 	return ServiceBackedByIdleDaemonSet(l.Cache, svc)
 }
 
+func (l ServiceBackendLookup) ServiceOfRestingFlaggerCanary(svc *corev1.Service) bool {
+	return ServiceOfRestingFlaggerCanary(l.Cache, svc)
+}
+
 func (l ServiceBackendLookup) GroupServiceBackends(svc *corev1.Service, pods []*corev1.Pod) resourcecontext.ServiceBackendGrouping {
 	backends := AnalyzeServiceBackends(l.Cache, svc, pods)
 	out := resourcecontext.ServiceBackendGrouping{}

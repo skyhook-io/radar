@@ -771,8 +771,12 @@ type ServiceSummary struct {
 	// DaemonSetHasNoMatchingNodes: the Service selects no Pods because no node
 	// currently matches the DaemonSet behind it, so there is no no_selected_pods
 	// warning. Set only when true.
-	DaemonSetHasNoMatchingNodes bool             `json:"daemonSetHasNoMatchingNodes,omitempty"`
-	Warnings                    []ServiceWarning `json:"warnings,omitempty"`
+	DaemonSetHasNoMatchingNodes bool `json:"daemonSetHasNoMatchingNodes,omitempty"`
+	// FlaggerCanaryAtRest: the Service selects no Pods because Flagger keeps its
+	// canary at 0 between releases, so there is no no_selected_pods warning. Set
+	// only when true.
+	FlaggerCanaryAtRest bool             `json:"flaggerCanaryAtRest,omitempty"`
+	Warnings            []ServiceWarning `json:"warnings,omitempty"`
 }
 
 type ServiceBackendWorkload struct {

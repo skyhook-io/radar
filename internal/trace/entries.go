@@ -106,7 +106,7 @@ func traceServiceEntry(ctx context.Context, deps Deps, t *Trace) {
 
 	pods, unreadable := selectedPods(deps, svc)
 	appendTargetPortAdvisory(&svcHop, svc, pods)
-	appendIdleDaemonSet(deps, &svcHop, svc, len(pods) == 0 && !unreadable)
+	appendExpectedNoPods(deps, &svcHop, svc, len(pods) == 0 && !unreadable)
 	podsHop := buildPodsHop(deps, svc, pods, unreadable)
 	linkNoReadyToCulprit(&svcHop, &podsHop)
 
@@ -331,21 +331,31 @@ func appendTargetPortAdvisory(hop *Hop, svc *corev1.Service, pods []*corev1.Pod)
 
 const codeDaemonSetNoNodes = "svc:daemonset-no-nodes"
 
-// appendIdleDaemonSet keeps a path through a Service with no pods from reading
-// healthy when Issues leaves it out because no node matches its DaemonSet. The
-// scan behind hop.Findings can complete the Rollout read this check waits for,
-// so the warning may already be there.
-func appendIdleDaemonSet(deps Deps, hop *Hop, svc *corev1.Service, noPods bool) {
-	warned := slices.ContainsFunc(hop.Findings, func(f Finding) bool { return strings.HasSuffix(f.Code, k8s.SelectorMatchesNoPodsReason) })
-	if !noPods || warned || !k8s.ServiceBackedByIdleDaemonSet(deps.Cache, svc) {
+// appendExpectedNoPods keeps a path through a Service with no pods from reading
+// healthy when Issues leaves it out because no node matches its DaemonSet or
+// Flagger keeps its canary at 0 between releases. The scan behind hop.Findings
+// can complete the reads these checks wait for, so the warning may already be
+// there.
+func appendExpectedNoPods(deps Deps, hop *Hop, svc *corev1.Service, noPods bool) {
+	warned := slices.ContainsFunc(hop.Findings, func(f Finding) bool {
+		return strings.HasSuffix(f.Code, k8s.SelectorMatchesNoPodsReason) || isScaleZeroFinding(f)
+	})
+	if !noPods || warned {
 		return
 	}
-	hop.Findings = append(hop.Findings, Finding{
-		Code:     codeDaemonSetNoNodes,
-		Severity: SeverityWarning,
-		Message:  "No pods, and no node matches its DaemonSets",
-		Action:   "If pods should run here, check the DaemonSets' node selectors, affinity and tolerations",
-	})
+	finding := Finding{Severity: SeverityWarning}
+	switch {
+	case k8s.ServiceBackedByIdleDaemonSet(deps.Cache, svc):
+		finding.Code = codeDaemonSetNoNodes
+		finding.Message = "No pods, and no node matches its DaemonSets"
+		finding.Action = "If pods should run here, check the DaemonSets' node selectors, affinity and tolerations"
+	case k8s.ServiceOfRestingFlaggerCanary(deps.Cache, svc):
+		finding.Code = k8s.ScaledToZeroFingerprint
+		finding.Message = "No pods: Flagger keeps the canary at 0 until the next release"
+	default:
+		return
+	}
+	hop.Findings = append(hop.Findings, finding)
 	sortFindingsBySeverity(hop.Findings)
 }
 
@@ -1443,7 +1453,7 @@ func traceIngressEntry(ctx context.Context, deps Deps, t *Trace) {
 		if hasPods {
 			selPods, unreadable = selectedPods(deps, svc)
 			appendTargetPortAdvisory(&svcHop, svc, selPods)
-			appendIdleDaemonSet(deps, &svcHop, svc, len(selPods) == 0 && !unreadable)
+			appendExpectedNoPods(deps, &svcHop, svc, len(selPods) == 0 && !unreadable)
 		}
 		hops = append(hops, svcHop)
 		if hasPods {
@@ -1719,7 +1729,7 @@ func traceRouteEntry(ctx context.Context, deps Deps, t *Trace, kind string) {
 		if hasPods {
 			selPods, unreadable = selectedPods(deps, svc)
 			appendTargetPortAdvisory(&svcHop, svc, selPods)
-			appendIdleDaemonSet(deps, &svcHop, svc, len(selPods) == 0 && !unreadable)
+			appendExpectedNoPods(deps, &svcHop, svc, len(selPods) == 0 && !unreadable)
 		}
 		hops = append(hops, svcHop)
 		if hasPods {

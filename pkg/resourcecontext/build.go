@@ -170,6 +170,13 @@ type IdleDaemonSetLookup interface {
 	ServiceBackedByIdleDaemonSet(svc *corev1.Service) bool
 }
 
+// RestingFlaggerCanaryLookup is optional on a ServiceBackendLookup: it reports a
+// Service that selects no Pods only because Flagger keeps its canary at 0 between
+// releases. Without it the Service gets the no_selected_pods warning.
+type RestingFlaggerCanaryLookup interface {
+	ServiceOfRestingFlaggerCanary(svc *corev1.Service) bool
+}
+
 type ServiceBackendGrouping struct {
 	Workloads []ServiceBackendWorkload
 	// MixedBackends is set when the workloads don't all serve the Service,
@@ -751,7 +758,10 @@ func buildServiceSummary(ctx context.Context, svc *corev1.Service, lookup Servic
 		if idle, ok := lookup.(IdleDaemonSetLookup); ok && len(pods) == 0 {
 			out.DaemonSetHasNoMatchingNodes = idle.ServiceBackedByIdleDaemonSet(svc)
 		}
-		if !out.DaemonSetHasNoMatchingNodes {
+		if resting, ok := lookup.(RestingFlaggerCanaryLookup); ok && len(pods) == 0 {
+			out.FlaggerCanaryAtRest = resting.ServiceOfRestingFlaggerCanary(svc)
+		}
+		if !out.DaemonSetHasNoMatchingNodes && !out.FlaggerCanaryAtRest {
 			out.Warnings = append(out.Warnings, ServiceWarningNoSelectedPods)
 		}
 	} else if sel.Ready == 0 {

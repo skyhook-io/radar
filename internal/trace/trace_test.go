@@ -2024,3 +2024,44 @@ func TestBuildTrace_DaemonSetWithNoMatchingNodes(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildTrace_FlaggerCanaryBetweenReleases(t *testing.T) {
+	defer k8s.ResetTestState()
+	zero, yes := int32(0), true
+	selector := map[string]string{"app": "web"}
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "web-canary", Namespace: "prod", OwnerReferences: []metav1.OwnerReference{{APIVersion: "flagger.app/v1beta1", Kind: "Canary", Name: "web", UID: "c", Controller: &yes}}},
+		Spec:       corev1.ServiceSpec{Selector: selector, Ports: []corev1.ServicePort{{Port: 80}}},
+	}
+	target := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "prod"},
+		Spec:       appsv1.DeploymentSpec{Replicas: &zero, Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: selector}}},
+	}
+	if err := k8s.InitTestResourceCache(fake.NewClientset(svc, target)); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.InitTestWatchedResources([]k8s.APIResource{{Group: "flagger.app", Version: "v1beta1", Kind: "Canary", Name: "canaries", Namespaced: true, Verbs: []string{"list", "watch"}}},
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "flagger.app/v1beta1", "kind": "Canary",
+			"metadata": map[string]any{"name": "web", "namespace": "prod", "uid": "c"},
+			"spec":     map[string]any{"targetRef": map[string]any{"kind": "Deployment", "name": "web"}},
+			"status":   map[string]any{"phase": "Succeeded", "canaryWeight": int64(0)},
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := BuildTraceWithOptions(context.Background(), Deps{
+		Cache: k8s.GetResourceCache(), Dynamic: k8s.GetDynamicResourceCache(), Discovery: k8s.GetResourceDiscovery(),
+		Issues: issues.NewCacheProviderFor(k8s.Current()),
+	}, "Service", "prod", "web-canary", Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	findings := tr.Downstream[0].Findings
+	if tr.Verdict == VerdictHealthy || len(findings) != 1 || !isScaleZeroFinding(findings[0]) || !strings.Contains(findings[0].Message, "Flagger") {
+		t.Errorf("verdict %q, findings = %+v, want one that names Flagger and keeps the path dormant, not broken", tr.Verdict, findings)
+	}
+	warned := Hop{Findings: []Finding{{Code: k8s.ScaledToZeroFingerprint, Severity: SeverityWarning}}}
+	if appendExpectedNoPods(Deps{Cache: k8s.GetResourceCache()}, &warned, svc, true); len(warned.Findings) != 1 {
+		t.Errorf("findings = %+v, want the earlier warning alone", warned.Findings)
+	}
+}

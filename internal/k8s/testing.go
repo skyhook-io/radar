@@ -359,6 +359,27 @@ func InitTestStreamingDynamicResourceCache(dynClient dynamic.Interface, resource
 	return InitDynamicResourceCache(GetResourceCache().ChangesRaw())
 }
 
+// InitTestWatchedResources is InitTestDynamicResourceCache over objects, with
+// every kind in resources already watched and synced.
+func InitTestWatchedResources(resources []APIResource, objects ...runtime.Object) error {
+	listKinds := map[schema.GroupVersionResource]string{}
+	for _, r := range resources {
+		listKinds[schema.GroupVersionResource{Group: r.Group, Version: r.Version, Resource: r.Name}] = r.Kind + "List"
+	}
+	if err := InitTestDynamicResourceCache(dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, objects...), resources); err != nil {
+		return err
+	}
+	for gvr := range listKinds {
+		if err := GetDynamicResourceCache().EnsureWatching(gvr); err != nil {
+			return err
+		}
+		if !GetDynamicResourceCache().WaitForSync(gvr, 2*time.Second) {
+			return fmt.Errorf("%s did not sync", gvr.Resource)
+		}
+	}
+	return nil
+}
+
 func installTestDynamicClient(dynClient dynamic.Interface, resources []APIResource) error {
 	// Bootstrap discovery from a fake clientset so NewResourceDiscovery has a
 	// non-nil discovery client; AddAPIResource then registers the test-only

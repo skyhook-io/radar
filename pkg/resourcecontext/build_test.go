@@ -2606,6 +2606,31 @@ type idleServiceBackends struct{ mockServiceBackends }
 
 func (idleServiceBackends) ServiceBackedByIdleDaemonSet(*corev1.Service) bool { return true }
 
+type restingCanaryBackends struct{ mockServiceBackends }
+
+func (restingCanaryBackends) ServiceOfRestingFlaggerCanary(*corev1.Service) bool { return true }
+
+func TestBuild_Service_FlaggerCanaryAtRest(t *testing.T) {
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "api-canary", Namespace: "prod"},
+		Spec:       corev1.ServiceSpec{Selector: map[string]string{"app": "api"}},
+	}
+	for _, tc := range []struct {
+		name    string
+		checker RefAccessChecker
+		pods    mockServiceBackends
+		atRest  bool
+	}{
+		{"explains the empty Service", allowAllChecker{}, nil, true},
+		{"pods the caller can't read", denyChecker{kind: "Pod", namespace: "prod"}, mockServiceBackends{readyPod("api-1", "prod", map[string]string{"app": "api"}, true)}, false},
+	} {
+		s := fixtureContext(context.Background(), svc, nil, Options{Tier: TierBasic, AccessChecker: tc.checker, ServiceBackends: restingCanaryBackends{tc.pods}}).ServiceSummary
+		if s.FlaggerCanaryAtRest != tc.atRest || slices.Contains(s.Warnings, ServiceWarningNoSelectedPods) == tc.atRest || s.SelectedPods == nil || s.SelectedPods.Total != 0 {
+			t.Errorf("%s: ServiceSummary = %+v, want at rest %v", tc.name, s, tc.atRest)
+		}
+	}
+}
+
 func TestBuild_Service_DaemonSetWithNoMatchingNodes(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

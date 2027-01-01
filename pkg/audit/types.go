@@ -137,6 +137,10 @@ type CheckInput struct {
 	// ServiceBackedByIdleDaemonSet, when set, reports a Service that selects no
 	// Pods while no node matches the DaemonSet behind it: not a finding.
 	ServiceBackedByIdleDaemonSet func(*corev1.Service) bool
+
+	// ServiceOfRestingFlaggerCanary, when set, reports a Service that selects no
+	// Pods while Flagger keeps its canary at 0 between releases: not a finding.
+	ServiceOfRestingFlaggerCanary func(*corev1.Service) bool
 }
 
 // ConfigObjectRef identifies a ConfigMap or Secret dependency.
