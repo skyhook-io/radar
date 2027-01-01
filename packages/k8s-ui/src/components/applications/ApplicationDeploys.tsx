@@ -111,7 +111,7 @@ export function DeliveryRecord({ record, source, onOpenSource, codeNote }: {
       <div className="space-y-2 bg-theme-elevated px-5 py-3 text-sm text-theme-text-secondary">
         {git ? (
           <>
-            {syncDetails.shouldRender && SyncDetails && <SyncDetails source={source} revision={revision} git={git} />}
+            {(open || syncDetails.shouldRender) && SyncDetails && <SyncDetails source={source} revision={revision} git={git} />}
             {git.previousRevision && git.previousRevision !== revision && <p>
               Previous sync <code title={git.previousRevision}>{shortRevisionForCommit(git.previousRevision)}</code>
               {" → "}<code title={revision}>{shortRevisionForCommit(revision)}</code>

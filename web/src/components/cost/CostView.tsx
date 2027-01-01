@@ -42,7 +42,7 @@ import { CostViewTabs } from './CostViewTabs'
 import { useIsFeatureDisabled, useNavCustomization } from '../../context/NavCustomization'
 import { FeatureUnavailableState } from '../ui/FeatureUnavailableState'
 import { CostConnectionAction } from './CostConnectionAction'
-import { Collapse, CollapseChevron } from '@skyhook-io/k8s-ui/components/ui/Collapse'
+import { Collapse, CollapseChevron, useDisclosure } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import { ClusterScopeNote } from '@skyhook-io/k8s-ui/components/ui/ClusterScopeNote'
 import {
   costFreshnessLabel,
@@ -471,6 +471,7 @@ function NamespaceCostRow({
   onOpenResource?: (resource: SelectedResource) => void
 }) {
   const [expanded, setExpanded] = useState(false)
+  const workloads = useDisclosure(expanded)
   const allocTotal = ns.cpuCost + ns.memoryCost + (ns.storageCost ?? 0)
   const cpuPct = allocTotal > 0 ? (ns.cpuCost / allocTotal) * 100 : 50
   const memPct = allocTotal > 0 ? (ns.memoryCost / allocTotal) * 100 : 50
@@ -478,7 +479,7 @@ function NamespaceCostRow({
   return (
     <div>
       <button
-        aria-expanded={expanded}
+        {...workloads.buttonProps}
         onClick={() => setExpanded(!expanded)}
         className="w-full grid grid-cols-[minmax(180px,1fr)_110px_90px_minmax(160px,1fr)_150px] gap-2 px-4 py-2.5 text-left hover:bg-theme-hover/50 transition-colors group"
       >
@@ -534,7 +535,7 @@ function NamespaceCostRow({
       </button>
 
       {/* Expanded workload rows */}
-      <Collapse open={expanded} unmountOnExit>
+      <Collapse open={expanded} id={workloads.panelId} unmountOnExit>
         {isSystemCostNamespace(ns.name) && <SystemNamespaceCostNote namespace={ns.name} />}
         <WorkloadRows
           namespace={ns.name}

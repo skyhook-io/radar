@@ -286,7 +286,7 @@ describe('Workload metrics interpretation', () => {
     expect(html).toContain('About these metrics')
     expect(html).not.toContain('Matched CPU identity')
     expect(html).toContain('Resource totals include reporting containers and sidecars.')
-    expect(html).not.toMatch(/<details[^>]*\bopen[=> ]/)
+    expect(html).not.toContain('aria-expanded="true"')
   })
   it('deduplicates stale RED notices without losing individual reasons', () => {
     for (const key of ['requests', 'errors', 'p50', 'p95'] as const) {

@@ -1608,6 +1608,7 @@ export function TimelineSwimlanes({ events, isLoading, onResourceClick, viewMode
                   <button
                     onClick={() => toggleLane(lane.id)}
                     aria-label={isExpanded ? 'Collapse' : 'Expand'}
+                    aria-expanded={isExpanded}
                     className="p-1 -m-0.5 text-theme-text-tertiary hover:text-theme-text-primary hover:bg-theme-elevated rounded"
                   >
                     <CollapseChevron open={isExpanded} inheritColor className="w-4 h-4" />
@@ -2280,6 +2281,7 @@ function ChildLaneLabel({ kind, group, showGroupChip, kindTitle, name, labelWidt
           className="absolute top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 rounded bg-theme-surface p-1 text-theme-text-tertiary hover:bg-theme-elevated hover:text-theme-text-primary"
           style={{ left: selfRailPx }}
           aria-label={expanded ? 'Collapse' : 'Expand'}
+          aria-expanded={!!expanded}
         >
           <CollapseChevron open={!!expanded} inheritColor className="w-4 h-4" />
         </button>

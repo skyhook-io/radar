@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, useId } from 'react'
 import { clsx } from 'clsx'
 import {
   Activity,
@@ -21,7 +21,7 @@ import {
   TruncatedText,
   toneTextClass,
 } from '@skyhook-io/k8s-ui'
-import { Collapse, CollapseChevron } from '@skyhook-io/k8s-ui/components/ui/Collapse'
+import { Collapse, CollapseChevron, disclosurePanelId } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import { COMMUNITY_SLACK_URL } from '../../community'
 import { openExternal } from '../../../utils/navigation'
 import { formatRelativeAge } from '../architectureModel'
@@ -700,6 +700,7 @@ export function ArchBottomOverlays({
 }) {
   const [drawerQuery, setDrawerQuery] = useState('')
   const [groupExpansionOverrides, setGroupExpansionOverrides] = useState<Record<string, boolean>>({})
+  const panelIds = useId()
 
   // Reset filter & manual collapse overrides when closing the drawer so reopening starts fresh.
   useEffect(() => {
@@ -981,6 +982,7 @@ export function ArchBottomOverlays({
                             <button
                               type="button"
                               aria-expanded={isExpanded}
+                              aria-controls={disclosurePanelId(panelIds, g.name)}
                               onClick={() => {
                                 setGroupExpansionOverrides((prev) => ({
                                   ...prev,
@@ -1025,7 +1027,7 @@ export function ArchBottomOverlays({
                             )}
                           </div>
 
-                          <Collapse open={isExpanded} unmountOnExit>
+                          <Collapse open={isExpanded} id={disclosurePanelId(panelIds, g.name)} unmountOnExit>
                             <div className="px-2 pb-2 pt-0.5 space-y-1 border-t border-theme-border-subtle/70">
                               {g.nodes.map((n) => {
                                 const isEnabled = revealedPlatformIds.has(n.id)

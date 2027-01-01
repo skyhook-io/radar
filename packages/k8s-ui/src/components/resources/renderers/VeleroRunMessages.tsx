@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { AlertTriangle, XCircle, Loader2 } from 'lucide-react'
-import { Collapse } from '../../ui/Collapse'
+import { Collapse, useDisclosure } from '../../ui/Collapse'
 import type { VeleroMessage } from '../../../types/policy'
 
 /**
@@ -201,6 +201,7 @@ function scopeTitle(scope: string) {
 
 function MessageRow({ row }: { row: VeleroMessageRow }) {
   const [open, setOpen] = useState(false)
+  const names = useDisclosure(open)
   const repeated = row.variants.length > 1
   // The same message several times has nothing to list.
   const named = new Set(row.variants).size > 1
@@ -214,17 +215,18 @@ function MessageRow({ row }: { row: VeleroMessageRow }) {
       {/* The icon and its colour were the only thing separating an error from
           a warning, which is the distinction that decides whether anyone acts. */}
       <span className="sr-only">{row.severity === 'error' ? 'Error: ' : 'Warning: '}</span>
-      <div className="min-w-0 space-y-0.5">
+      <div className="min-w-0">
         <span className="text-theme-text-secondary break-words">{row.text}</span>
         {repeated && !named && <span className="whitespace-nowrap text-theme-text-tertiary"> × {row.variants.length}</span>}
         {named && (
           <>
             {' '}
-            <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="whitespace-nowrap text-accent-text hover:underline">
+            <button type="button" {...names.buttonProps} onClick={() => setOpen((v) => !v)} className="whitespace-nowrap text-accent-text hover:underline">
               × {row.variants.length}
             </button>
-            <Collapse open={open}>
-              <div className="break-words font-mono text-theme-text-tertiary">{row.variants.join(', ')}</div>
+            {/* Mounted on open, so the live region above announces the names. */}
+            <Collapse open={open} id={names.panelId} unmountOnExit>
+              <div className="break-words pt-0.5 font-mono text-theme-text-tertiary">{row.variants.join(', ')}</div>
             </Collapse>
           </>
         )}
