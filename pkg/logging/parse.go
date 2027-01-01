@@ -110,7 +110,8 @@ func LoggingFrom(u *unstructured.Unstructured) Logging {
 // watches its namespace or, for a ClusterFlow, that takes cluster resources from
 // it. Several Loggings may share a loggingRef. nil: none does, so the operator
 // ignores the flow. certain is false when only a namespace selector, which Radar
-// doesn't evaluate, could admit it.
+// doesn't evaluate, could admit it, or when several Loggings do: each renders it
+// with its own outputs. owner is then the first of them.
 func Owner(flow Flow, loggings []Logging) (owner *Logging, certain bool) {
 	for i := range loggings {
 		l := &loggings[i]
@@ -121,14 +122,15 @@ func Owner(flow Flow, loggings []Logging) (owner *Logging, certain bool) {
 		if !flow.Cluster {
 			watched, known = l.watches(flow.Namespace)
 		}
-		if watched {
-			return l, true
+		if !watched && known {
+			continue
 		}
-		if !known && owner == nil {
-			owner = l
+		if owner != nil {
+			return owner, false
 		}
+		owner, certain = l, watched
 	}
-	return owner, owner == nil
+	return owner, certain || owner == nil
 }
 
 // watches prefers status.watchNamespaces, what the operator resolved, to

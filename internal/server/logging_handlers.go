@@ -211,9 +211,12 @@ func (s *Server) handleLoggingPod(w http.ResponseWriter, r *http.Request) {
 	}
 
 	type candidate struct {
-		row      logRoute
-		owner    string // the Logging's name; empty when unread or none
-		relevant bool   // selects, may select or excludes the pod, or would if valid
+		row   logRoute
+		owner string // the Logging's name; empty when unread or none
+		// shared: which Logging with loggingRef processes the Flow isn't known.
+		shared     bool
+		loggingRef string
+		relevant   bool // selects, may select or excludes the pod, or would if valid
 	}
 	var candidates []candidate
 	for _, u := range flows {
@@ -240,7 +243,7 @@ func (s *Server) handleLoggingPod(w http.ResponseWriter, r *http.Request) {
 		if !outputsEverywhere && f.Namespace != ns {
 			unread = map[string]bool{"ClusterOutput": outputsUnread["ClusterOutput"], "Output": true}
 		}
-		if reason := missingOutput(row.Destinations, unread, f.Cluster); row.Invalid == "" && !uncounted && reason != "" {
+		if reason := missingOutput(row.Destinations, unread, f.Cluster); row.Invalid == "" && owner != nil && ownerKnown && reason != "" {
 			row.Invalid, row.Ignored = reason, true
 		}
 		if row.Invalid != "" && owner != nil && !skipInvalid[ownerName] {
@@ -262,7 +265,7 @@ func (s *Server) handleLoggingPod(w http.ResponseWriter, r *http.Request) {
 			row.Active = &active
 		}
 		row.Excluded = !row.Ignored && d.Rule >= 0 && !d.Selected && !d.Uncertain
-		candidates = append(candidates, candidate{row, ownerName, d.Selected || d.Uncertain || row.Excluded})
+		candidates = append(candidates, candidate{row, ownerName, !ownerKnown, f.LoggingRef, d.Selected || d.Uncertain || row.Excluded})
 	}
 	for i := range candidates {
 		row, owner := &candidates[i].row, candidates[i].owner
@@ -278,6 +281,11 @@ func (s *Server) handleLoggingPod(w http.ResponseWriter, r *http.Request) {
 		if !row.Ignored {
 			selectedBy[owner] = selectedBy[owner] || row.Selected
 			maybeBy[owner] = maybeBy[owner] || row.Uncertain
+			if candidates[i].shared { // any Logging with its ref may take it
+				for _, l := range loggings {
+					maybeBy[l.Name] = maybeBy[l.Name] || l.LoggingRef == candidates[i].loggingRef && row.Uncertain
+				}
+			}
 		}
 	}
 	// The defaultFlow receives what no Flow of its Logging selects. Unread Flows
@@ -300,7 +308,7 @@ func (s *Server) handleLoggingPod(w http.ResponseWriter, r *http.Request) {
 		if row.Selected {
 			row.Delivers = loggingDelivers(row, outputsUnread)
 		}
-		candidates = append(candidates, candidate{row, l.Name, true})
+		candidates = append(candidates, candidate{row, l.Name, false, l.LoggingRef, true})
 	}
 	for _, c := range candidates {
 		if row := c.row; !row.Ignored {
@@ -421,23 +429,28 @@ func missingOutput(dests []logDestination, unread map[string]bool, cluster bool)
 
 // loggingDelivers decides whether a selecting Flow's logs reach an output:
 // false when the operator reports the Flow inactive or no named output is
-// found and active; nil when an output's state is unknown or its kind wasn't
-// read, so "missing" can't be told from "unread".
+// found and active; nil when an output's state is unknown, or when one wasn't
+// found and its kind wasn't read: were it missing, the whole Flow is invalid.
 func loggingDelivers(row logRoute, outputsUnread map[string]bool) *bool {
 	yes, no := true, false
 	if row.Active != nil && !*row.Active {
 		return &no
 	}
-	unknown := false
+	unknown, active := false, false
 	for _, o := range row.Destinations {
 		switch {
-		case o.Found && o.Active != nil && *o.Active:
-			return &yes
-		case o.Found && o.Active == nil, !o.Found && outputsUnread[o.Kind]:
+		case !o.Found && outputsUnread[o.Kind]:
+			return nil
+		case o.Found && o.Active == nil:
 			unknown = true
+		case o.Found && *o.Active:
+			active = true
 		}
 	}
-	if unknown {
+	switch {
+	case active:
+		return &yes
+	case unknown:
 		return nil
 	}
 	return &no

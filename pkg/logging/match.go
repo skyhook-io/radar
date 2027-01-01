@@ -101,7 +101,7 @@ func Selects(flow Flow, pod PodFacts) Decision {
 		return Decision{Selected: len(missing) == 0, Rule: -1, Unmet: missing}
 	}
 	firstRule, uncertainRule := -1, -1
-	for ci, container := range pod.Containers {
+	for _, container := range pod.Containers {
 		// An unevaluated rule leaves the answer open only when the rules after it
 		// would answer differently.
 		maybeSelect, maybeExclude := -1, -1
@@ -122,7 +122,7 @@ func Selects(flow Flow, pod PodFacts) Decision {
 			}
 			if !r.Exclude {
 				maybeSelect = maybeExclude
-			} else if ci == 0 && firstRule < 0 {
+			} else if firstRule < 0 {
 				firstRule = ri
 			}
 			break

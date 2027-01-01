@@ -133,9 +133,9 @@ func TestOutputFrom(t *testing.T) {
 
 func TestOwnerWatches(t *testing.T) {
 	loggings := []Logging{
-		LoggingFrom(obj("Logging", "", "listed", map[string]any{"controlNamespace": "logging", "watchNamespaces": []any{"team"}}, nil)),
+		LoggingFrom(obj("Logging", "", "listed", map[string]any{"controlNamespace": "logging", "watchNamespaces": []any{"team", "both"}}, nil)),
 		LoggingFrom(obj("Logging", "", "selected", map[string]any{"loggingRef": "sel", "controlNamespace": "logging2", "watchNamespaceSelector": map[string]any{"matchLabels": map[string]any{"logs": "on"}}}, nil)),
-		LoggingFrom(obj("Logging", "", "listed-too", map[string]any{"controlNamespace": "logging3", "watchNamespaces": []any{"team2"}}, nil)),
+		LoggingFrom(obj("Logging", "", "listed-too", map[string]any{"controlNamespace": "logging3", "watchNamespaces": []any{"team2", "both"}}, nil)),
 	}
 	for _, c := range []struct {
 		name    string
@@ -145,6 +145,7 @@ func TestOwnerWatches(t *testing.T) {
 	}{
 		{"flow in a watched namespace", Flow{Namespace: "team"}, "listed", true},
 		{"a second Logging with the same ref", Flow{Namespace: "team2"}, "listed-too", true},
+		{"two Loggings watch the namespace", Flow{Namespace: "both"}, "listed", false},
 		{"flow outside watchNamespaces", Flow{Namespace: "other"}, "", true},
 		{"cluster flow by control namespace", Flow{Namespace: "logging", Cluster: true}, "listed", true},
 		{"cluster flow of the second Logging", Flow{Namespace: "logging3", Cluster: true}, "listed-too", true},

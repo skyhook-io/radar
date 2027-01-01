@@ -55,7 +55,11 @@ export function missingOutputRefs(flow: any, clusterOutputs: any[] | undefined, 
 export function protectedOutputRefs(flow: any, clusterOutputs: any[] | undefined, controlNamespaces?: string[]): string[] {
   if (flow?.kind !== 'Flow' || !clusterOutputs) return []
   const own = ownClusterOutputs(flow, clusterOutputs, controlNamespaces)
-  return (flow?.spec?.globalOutputRefs ?? []).filter((name: string) => own.some((o) => o?.metadata?.name === name && o?.spec?.protected === true))
+  // Several Loggings may share the ref, each with an output of that name.
+  return (flow?.spec?.globalOutputRefs ?? []).filter((name: string) => {
+    const named = own.filter((o) => o?.metadata?.name === name)
+    return named.length > 0 && named.every((o) => o?.spec?.protected === true)
+  })
 }
 
 /** Host wrapper: tells Flow and ClusterFlow drawers where the Loggings' control namespaces are, and which output refs don't resolve. */

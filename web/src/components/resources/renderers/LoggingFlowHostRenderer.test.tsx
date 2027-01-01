@@ -38,6 +38,8 @@ describe('missingOutputRefs', () => {
     const outs = [{ metadata: { name: 'loki', namespace: 'logging' }, spec: { protected: true } }]
     expect(protectedOutputRefs(flow, outs, ['logging'])).toEqual(['loki'])
     expect(protectedOutputRefs({ ...flow, kind: 'ClusterFlow' }, outs, ['logging'])).toEqual([])
+    const other = { metadata: { name: 'loki', namespace: 'logging-b' }, spec: {} }
+    expect(protectedOutputRefs(flow, [...outs, other], ['logging', 'logging-b'])).toEqual([])
   })
   it('names nothing when no Logging has the flow\'s loggingRef', () => {
     expect(missingOutputRefs(flow, [], [], [])).toEqual([])

@@ -93,6 +93,7 @@ func TestSelects(t *testing.T) {
 		{"legacy selector unmet", Flow{Namespace: "a", LegacySelector: map[string]string{"app": "x"}}, pod{ns: "a"}, Decision{Rule: -1, Unmet: []string{"label app=x"}}},
 		{"legacy ignored when match present", Flow{Namespace: "a", LegacySelector: map[string]string{"app": "x"}, Match: []Rule{sel(labels{"app": "y"})}}, pod{ns: "a", labels: labels{"app": "x"}}, Decision{Rule: -1, Unmet: []string{"label app=y"}}},
 		{"nearest select rule is the one with fewest unmet", rules(sel(labels{"a": "1", "b": "2"}), sel(labels{"c": "3", "d": "4"})), pod{labels: labels{"a": "1"}}, Decision{Rule: -1, Unmet: []string{"label b=2"}}},
+		{"an exclude for a later container decides too", rules(excl(containers{"sidecar"})), pod{containers: []string{"app", "sidecar"}}, Decision{Rule: 0}},
 		{"container-scoped exclude leaves other containers selected", rules(excl(containers{"istio-proxy"}), sel()), pod{containers: []string{"app", "istio-proxy"}}, Decision{Selected: true, Rule: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
