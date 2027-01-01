@@ -57,7 +57,7 @@ function scan(file) {
     const animated = /TRANSITION_|animate-/.test(attrs)
     // `{open && <PopoverSurface open={open}>}` takes the popover away before its exit.
     const open = /\bopen=\{([^}]*)\}/.exec(attrs)?.[1]
-    const cutShort = name === 'PopoverSurface' && open === condition.getText(src)
+    const cutShort = name === 'PopoverSurface' && condition.getText(src).split(/\s*&&\s*/).includes(open)
     if ((floats && !animated) || cutShort) {
       offenders.push(`${at(tag)}  {${condition.getText(src).slice(0, 50)} && <${name}>}`)
     }
