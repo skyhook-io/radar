@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -10,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"k8s.io/apimachinery/pkg/version"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
@@ -149,16 +151,22 @@ func RegisterTimelineInit(reinit TimelineReinitFunc) {
 // per-request context cancellation, so Do(ctx) alone can block indefinitely
 // while the plugin retries expired credentials.
 func TestClusterConnection(ctx context.Context) error {
-	config := GetConfig()
+	conn := Current()
+	config := conn.Config()
 	if config == nil {
 		return fmt.Errorf("K8s config not initialized")
 	}
-	return testConnection(ctx, config, UsesExecAuth())
+	info, err := testConnection(ctx, config, UsesExecAuth())
+	if err == nil {
+		conn.clients.keepCheckedVersion(info)
+	}
+	return err
 }
 
 // testConnection runs TestClusterConnection's probe against any config, so a
-// context can be checked before it becomes the active one.
-func testConnection(ctx context.Context, config *rest.Config, usesExec bool) error {
+// context can be checked before it becomes the active one. It returns the
+// server's version, or nil when the cluster answered without a readable one.
+func testConnection(ctx context.Context, config *rest.Config, usesExec bool) (*version.Info, error) {
 	// Create a copy of the config with a short timeout
 	// rest.CopyConfig properly copies all fields including TLS settings
 	testConfig := rest.CopyConfig(config)
@@ -167,29 +175,37 @@ func testConnection(ctx context.Context, config *rest.Config, usesExec bool) err
 	// Create a temporary client with the short-timeout config
 	testClient, err := kubernetes.NewForConfig(testConfig)
 	if err != nil {
-		return fmt.Errorf("failed to create test client: %w", err)
+		return nil, fmt.Errorf("failed to create test client: %w", err)
 	}
 
 	// Run the API call in a goroutine so we can select on ctx.Done().
 	// This guarantees we return when the context expires even if the exec
 	// credential plugin is blocking (it doesn't respect request context).
-	resultCh := make(chan error, 1)
+	type answer struct {
+		body []byte
+		err  error
+	}
+	resultCh := make(chan answer, 1)
 	go func() {
-		_, err := testClient.Discovery().RESTClient().Get().AbsPath("/version").Do(ctx).Raw()
-		resultCh <- err
+		body, err := testClient.Discovery().RESTClient().Get().AbsPath("/version").Do(ctx).Raw()
+		resultCh <- answer{body, err}
 	}()
 
 	select {
-	case err := <-resultCh:
-		if err != nil {
-			return fmt.Errorf("cluster unreachable: %w", err)
+	case result := <-resultCh:
+		if result.err != nil {
+			return nil, fmt.Errorf("cluster unreachable: %w", result.err)
 		}
-		return nil
+		var info version.Info
+		if json.Unmarshal(result.body, &info) != nil || info.GitVersion == "" {
+			return nil, nil
+		}
+		return &info, nil
 	case <-ctx.Done():
 		if !usesExec {
-			return fmt.Errorf("cluster unreachable: %w", ctx.Err())
+			return nil, fmt.Errorf("cluster unreachable: %w", ctx.Err())
 		}
-		return fmt.Errorf("auth plugin timeout: %w", ctx.Err())
+		return nil, fmt.Errorf("auth plugin timeout: %w", ctx.Err())
 	}
 }
 
@@ -359,7 +375,7 @@ func performCheckedContextSwitch(ctx context.Context, newContext string, tracker
 		tracker.recordProbeTimeout(ctx, timeout)
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, timeout)
-	probeErr := testConnection(probeCtx, prepared.config, prepared.usesExec)
+	info, probeErr := testConnection(probeCtx, prepared.config, prepared.usesExec)
 	cancel()
 	if probeErr != nil {
 		log.Printf("[ops] Context switch to %q refused before teardown: %v", newContext, probeErr)
@@ -371,6 +387,7 @@ func performCheckedContextSwitch(ctx context.Context, newContext string, tracker
 			PluginStuck: credentialPluginStuck(ctx, prepared, probeErr),
 		})
 	}
+	prepared.clients.keepCheckedVersion(info)
 	checked.prepared = prepared
 	return performContextSwitch(newContext, observedOperationGen, true, checked)
 }

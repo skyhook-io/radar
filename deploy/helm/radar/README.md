@@ -683,7 +683,7 @@ refuses to render.
 | `remoteCluster.kubeconfigSecret.name` | Radar Cloud only. Secret in Radar's namespace holding a kubeconfig for another cluster. See [Reading another cluster](#reading-another-cluster) | `""` |
 | `remoteCluster.kubeconfigSecret.key` | Key in that Secret holding the kubeconfig | `config` |
 | `debug.image` | Image for ephemeral debug containers and node debug pods. In built-in restricted PodSecurity namespaces, pod debug containers may retry as the target/pod non-root UID, or UID `65532` by default; point at a compatible mirror for air-gapped / private-registry clusters. | `""` (busybox:latest) |
-| `listPageSize` | Paginate the initial LIST of high-cardinality kinds (Pods, ReplicaSets) on very large clusters; `0` = off, try `2000`. Only used when the apiserver lacks WatchList streaming. | `0` |
+| `listPageSize` | Paginate the initial LIST of high-cardinality kinds (Pods, ReplicaSets) on very large clusters; `0` = off, except when `remoteCluster` reads a Kubernetes 1.34 to 1.36 cluster, which uses pages of `2000`. Try `2000` if a large cluster fails to sync. No effect where the first load is streamed. | `0` |
 | `ingress.enabled` | Enable ingress | `false` |
 | `ingress.className` | Ingress class name | `""` |
 | `networkPolicy.enabled` | Create a NetworkPolicy so only the pods in `networkPolicy.from` can connect to Radar; see [Limiting who can reach Radar](#limiting-who-can-reach-radar) | `false` |
@@ -1120,7 +1120,7 @@ Some custom resources can hold a password, token or key in their own spec, so ch
 
 | Collection | Kinds that need `secrets` | Kinds `edit` covers in the same API group |
 |---|---|---|
-| `metallb` | `bgppeers` (`metallb.io`) | `ipaddresspools`, `l2advertisements`, `bgpadvertisements`, `configurationstates` |
+| `metallb` | `bgppeers` (`metallb.io`) | `ipaddresspools`, `l2advertisements`, `bgpadvertisements`, `configurationstates`, `servicel2statuses`, `servicebgpstatuses` |
 | `kagent` | `remotemcpservers`, `modelconfigs`, `harnesses`, `sandboxtemplates` (`api.kagent.dev`) | `agents`, `agenttemplates`, `modelproviderconfigs`, `egresspolicies` |
 | `externalSecrets` | `fakes`, `generatorstates`, `webhooks`, `clustergenerators` (`generators.external-secrets.io`) | The other generators Radar reads, such as `passwords` and `ecrauthorizationtokens` |
 | `loggingOperator` | `outputs`, `clusteroutputs`, `syslogngoutputs`, `syslogngclusteroutputs` (`logging.banzaicloud.io`) | `loggings`, the flow kinds, `fluentbitagents`, `fluentdconfigs`, `syslogngconfigs`, `axosyslogs`, `loggingroutes` |
@@ -1502,7 +1502,7 @@ retain their finite grants.
 | `loggingOperator` | `logging.banzaicloud.io` (every kind except `outputs`, `clusteroutputs`, `syslogngoutputs` and `syslogngclusteroutputs`, which are granted only when Secrets are granted, see below), `logging-extensions.banzaicloud.io` |
 | `longhorn` | `longhorn.io` (`volumes`, `engines`, `replicas`), read-only volume health; on by default. |
 | `mariadb` | `mariadb.mmontes.io` |
-| `metallb` | `metallb.io` (`ipaddresspools`, `l2advertisements`, `bgpadvertisements`, `configurationstates` only; `bgppeers` only when Secrets are granted, see below) |
+| `metallb` | `metallb.io` (`ipaddresspools`, `l2advertisements`, `bgpadvertisements`, `configurationstates`, `servicel2statuses`, `servicebgpstatuses` only; `bgppeers` only when Secrets are granted, see below) |
 | `multus` | `k8s.cni.cncf.io` (`network-attachment-definitions`) |
 | `networkPolicyApi` | `policy.networking.k8s.io` |
 | `nginx` | `nginx.org` |

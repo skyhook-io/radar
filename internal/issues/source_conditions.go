@@ -18,6 +18,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/kagent"
 	"github.com/skyhook-io/radar/pkg/longhorn"
+	"github.com/skyhook-io/radar/pkg/rook"
 	"github.com/skyhook-io/radar/pkg/sveltos"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -213,6 +214,14 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 				out = append(out, VolumeSnapshotIssues(gvr, u)...)
 				continue
 			}
+			if gvr.Group == rook.Group && kind == "CephCluster" {
+				out = append(out, RookCephClusterIssues(gvr, u, time.Now())...)
+				continue
+			}
+			if gvr.Group == rook.Group && kind == "CephBlockPool" {
+				out = append(out, RookCephBlockPoolIssues(gvr, u)...)
+				continue
+			}
 			if sveltos.IsWatchedResource(gvr.Group, gvr.Resource) {
 				if iss := sveltosIssue(gvr, kind, u); iss != nil {
 					out = append(out, *iss)
@@ -329,6 +338,9 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 				Count:             1,
 				IssueTiming:       timingR.IssueTiming,
 				IssueTimingBasis:  timingR.Basis,
+			}
+			if gvr.Group == sealedSecretGroup && kind == "SealedSecret" && condType == "Synced" {
+				explainSealedSecretDecrypt(&iss, u)
 			}
 			classifyIssue(&iss)
 			enrichIdentity(&iss)

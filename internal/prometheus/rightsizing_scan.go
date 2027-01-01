@@ -15,6 +15,7 @@ import (
 	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/cnpg"
+	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/prom"
 	"github.com/skyhook-io/radar/pkg/redaction"
@@ -1236,7 +1237,7 @@ func snapshotScanWorkloads(ctx context.Context, cache *k8s.ResourceCache, scopes
 				// Skipped before batching, not filtered afterwards: they would
 				// still spend query budget and turn the scan partial on rows
 				// that can never carry evidence.
-				if daemonSetMatchesNoNode(item) {
+				if health.DaemonSetMatchesNoNode(item) {
 					skippedDaemonSets = append(skippedDaemonSets, item.Namespace+"/"+item.Name)
 					continue
 				}
@@ -1268,13 +1269,6 @@ func snapshotScanWorkloads(ctx context.Context, cache *k8s.ResourceCache, scopes
 	}
 	sort.Strings(unavailable)
 	return out, unavailable, skippedDaemonSets
-}
-
-// daemonSetMatchesNoNode trusts a zero desired count only once the controller
-// has observed the current spec: a selector changed to match nodes keeps the
-// old status until the controller reconciles it.
-func daemonSetMatchesNoNode(ds *appsv1.DaemonSet) bool {
-	return ds.Status.DesiredNumberScheduled == 0 && ds.Status.ObservedGeneration >= ds.Generation
 }
 
 func listDeployments(lister listersappsv1.DeploymentLister, namespaces []string) ([]*appsv1.Deployment, error) {

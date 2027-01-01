@@ -20,6 +20,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
@@ -817,7 +818,7 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 			}
 			ageDur := now.Sub(svc.CreationTimestamp.Time)
 			if svc.Spec.Type == corev1.ServiceTypeLoadBalancer && len(svc.Status.LoadBalancer.Ingress) == 0 && ageDur > 5*time.Minute {
-				problems = append(problems, Detection{
+				det := Detection{
 					Kind:              "Service",
 					Namespace:         svc.Namespace,
 					Name:              svc.Name,
@@ -830,7 +831,9 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 					AgeSeconds:        int64(ageDur.Seconds()),
 					OnsetUnknown:      true,
 					ResourceCreatedAt: svc.CreationTimestamp.Time,
-				})
+				}
+				explainMetalLBPending(&det, svc, watchedMetalLBPools(cache, scope))
+				problems = append(problems, det)
 			}
 			problems = append(problems, detectServiceBackendProblems(cache, svc, podsByNamespace[svc.Namespace], now)...)
 		}
@@ -1372,7 +1375,7 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 		reason := SelectorMatchesNoPodsReason
 		message := selectorMessage(svc.Spec.Selector)
 		fingerprint := ""
-		zero, rolloutLookup := scaledToZeroBackingWorkload(cache, svc)
+		zero, noneMatch, rolloutLookup := scanBackingWorkloads(cache, svc)
 		if zero {
 			reason = ScaledToZeroReason
 			message = "selector matches a workload (Deployment/StatefulSet/Rollout) intentionally scaled to 0 replicas"
@@ -1380,6 +1383,8 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 		} else if selectorMatchesSucceededPod(svc, pods) {
 			reason = SelectorMatchesOnlyCompletedPodsReason
 			message = "selector matches finished Job pods, which are not routable endpoints"
+		} else if noneMatch && onlyIdleDaemonSetsMatch(cache, svc) {
+			return nil
 		} else {
 			switch rolloutLookup {
 			case rolloutLookupForbidden:
@@ -2469,8 +2474,17 @@ func nestedNumberInt64(obj map[string]any, fields ...string) (int64, bool) {
 }
 
 func scaledToZeroBackingWorkload(cache *ResourceCache, svc *corev1.Service) (scaledZero bool, outcome rolloutLookupOutcome) {
+	scaledZero, _, outcome = scanBackingWorkloads(cache, svc)
+	return scaledZero, outcome
+}
+
+// scanBackingWorkloads also reports noneMatch: the scan was complete and no
+// Deployment, StatefulSet or Rollout matches the Service, at any scale.
+// Completeness is taken before each list, so a sync that finishes in between
+// can't vouch for an empty one.
+func scanBackingWorkloads(cache *ResourceCache, svc *corev1.Service) (scaledZero, noneMatch bool, outcome rolloutLookupOutcome) {
 	if cache == nil || len(svc.Spec.Selector) == 0 {
-		return false, rolloutLookupConclusive
+		return false, false, rolloutLookupConclusive
 	}
 	// Scan EVERY matching workload, not just the first one parked at 0: a paused
 	// workload must not mask an active sibling failing behind the same Service.
@@ -2480,6 +2494,7 @@ func scaledToZeroBackingWorkload(cache *ResourceCache, svc *corev1.Service) (sca
 	// no-match conclusions below.
 	typedCovered := cache.KindCoversNamespace("deployments", svc.Namespace) &&
 		cache.KindCoversNamespace("statefulsets", svc.Namespace)
+	typedComplete := namespaceReadComplete(cache, svc.Namespace, "deployments", "statefulsets")
 	sel := labels.SelectorFromSet(labels.Set(svc.Spec.Selector))
 
 	// Typed dormancy is tracked apart from Rollout dormancy: a found-dormant typed
@@ -2521,6 +2536,7 @@ func scaledToZeroBackingWorkload(cache *ResourceCache, svc *corev1.Service) (sca
 	// dormancy), dormant, or unresolvable (a spec.workloadRef we can't follow -
 	// unknown). The dynamic List is a cache read, so a background context suffices.
 	conn := cache.connection()
+	rolloutsComplete := rolloutReadComplete(conn, svc.Namespace)
 	rolloutListOutcome := rolloutLookupConclusive
 	rolloutList, err := cache.ListDynamicWithGroup(WithConnection(context.Background(), conn), "Rollout", svc.Namespace, "argoproj.io")
 	switch {
@@ -2560,31 +2576,31 @@ func scaledToZeroBackingWorkload(cache *ResourceCache, svc *corev1.Service) (sca
 	// is trusted only from a complete (synced) Rollout scan.
 	switch {
 	case sawActive:
-		return false, rolloutLookupConclusive
+		return false, false, rolloutLookupConclusive
 	case sawUnknownMatching:
-		return false, rolloutLookupRefUnresolved
+		return false, false, rolloutLookupRefUnresolved
 	case !typedCovered:
-		return false, rolloutLookupScopeUnverifiable
+		return false, false, rolloutLookupScopeUnverifiable
 	case sawDormantTyped:
-		return true, rolloutLookupConclusive
+		return true, false, rolloutLookupConclusive
 	case sawDormantRollout:
 		if rolloutListOutcome == rolloutLookupConclusive && rolloutNamespaceSynced(conn, svc.Namespace) {
-			return true, rolloutLookupConclusive
+			return true, false, rolloutLookupConclusive
 		}
 		// An incomplete Rollout scan could be hiding an active sibling, so don't
 		// harden into benign; stay transient (self-heals next poll).
-		return false, rolloutLookupTransient
+		return false, false, rolloutLookupTransient
 	default:
 		// No matching workload anywhere. A Rollout read we couldn't trust keeps its
 		// outcome; an untrustworthy (not-yet-synced) empty read stays transient so
 		// the caller keeps the warning framing until the next poll.
 		if rolloutListOutcome != rolloutLookupConclusive {
-			return false, rolloutListOutcome
+			return false, false, rolloutListOutcome
 		}
 		if !rolloutNamespaceSynced(conn, svc.Namespace) {
-			return false, rolloutLookupTransient
+			return false, false, rolloutLookupTransient
 		}
-		return false, rolloutLookupConclusive
+		return false, typedComplete && rolloutsComplete, rolloutLookupConclusive
 	}
 }
 
@@ -2704,6 +2720,21 @@ func rolloutNamespaceSynced(conn *Connection, namespace string) bool {
 		return true
 	}
 	return dc.IsNamespaceSynced(gvr, namespace)
+}
+
+// rolloutReadComplete is the strict form of rolloutNamespaceSynced: it also
+// fails when Radar can't tell whether the cluster has Rollouts.
+func rolloutReadComplete(conn *Connection, namespace string) bool {
+	disc := conn.Discovery()
+	if disc == nil {
+		return false
+	}
+	gvr, served := disc.GetGVRWithGroup("Rollout", "argoproj.io")
+	if !served {
+		return disc.AllKindsConfirmedAbsent(schema.GroupKind{Group: "argoproj.io", Kind: "Rollout"})
+	}
+	dc := conn.DynamicResourceCache()
+	return dc != nil && dc.IsNamespaceSynced(gvr, namespace)
 }
 
 const (

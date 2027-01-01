@@ -1,4 +1,5 @@
 export { useAnimatedUnmount } from './useAnimatedUnmount'
+export { useLeavingSurface, useOpeningKey } from './useLeavingSurface'
 export { useDebouncedValue } from './useDebouncedValue'
 export { useRefreshAnimation } from './useRefreshAnimation'
 export { useMediaQuery } from './useMediaQuery'

@@ -133,6 +133,10 @@ type CheckInput struct {
 	// placement check. Nil when the reader can't list nodes, persistent
 	// volumes and storage classes, or the cluster isn't on GKE.
 	PDPlacement *PDPlacementEvidence
+
+	// ServiceBackedByIdleDaemonSet, when set, reports a Service that selects no
+	// Pods while no node matches the DaemonSet behind it: not a finding.
+	ServiceBackedByIdleDaemonSet func(*corev1.Service) bool
 }
 
 // ConfigObjectRef identifies a ConfigMap or Secret dependency.

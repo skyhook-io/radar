@@ -10,6 +10,11 @@ import (
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/packages"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 )
 
 func TestErrorCodeForHelm(t *testing.T) {
@@ -116,6 +121,38 @@ func TestPackagesCacheKey_DistinguishesNamespaces(t *testing.T) {
 	// Caches from different clusters never share an entry.
 	if packagesCacheKeyFor(1, []string{"prod"}, helm.NamespaceStatusScope{}) == packagesCacheKeyFor(2, []string{"prod"}, helm.NamespaceStatusScope{}) {
 		t.Error("expected different keys for different resource-cache generations")
+	}
+}
+
+func TestCollectGitOpsDeclarations_FluxHelmReleases(t *testing.T) {
+	release := func(name string, spec map[string]any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
+			"metadata": map[string]any{"namespace": "apps", "name": name},
+			"spec":     spec,
+		}}
+	}
+	chartRef := map[string]any{"kind": "OCIRepository", "name": "podinfo"}
+	gvr := schema.GroupVersionResource{Group: "helm.toolkit.fluxcd.io", Version: "v2", Resource: "helmreleases"}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "HelmReleaseList"},
+		release("podinfo", map[string]any{"chartRef": chartRef}),
+		release("remote", map[string]any{"chartRef": chartRef, "kubeConfig": map[string]any{"secretRef": map[string]any{"name": "spoke"}}}),
+	)
+	if err := k8s.InitTestDynamicResourceCache(client, []k8s.APIResource{{Group: gvr.Group, Version: gvr.Version, Name: gvr.Resource, Kind: "HelmRelease", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+	if dc := k8s.GetDynamicResourceCache(); dc.EnsureWatching(gvr) != nil || !dc.WaitForSync(gvr, 2*time.Second) {
+		t.Fatal("HelmRelease cache did not sync")
+	}
+
+	var errs []SourceError
+	got := collectGitOpsDeclarations(t.Context(), k8s.GetResourceCache(), &errs)
+	if len(errs) != 0 || len(got) != 1 || got[0].Name != "podinfo" {
+		t.Fatalf("want only the release installed in this cluster, got %+v errs=%+v", got, errs)
+	}
+	if o := got[0].Overlay; o == nil || o.Key != "apps/HelmRelease/podinfo" {
+		t.Errorf("a release with no known chart is still a HelmRelease, got overlay %+v", o)
 	}
 }
 

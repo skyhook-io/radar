@@ -11,6 +11,7 @@ import { cnpgOperatorActionNote } from '../operatorStatus'
 import { trackCNPGOperation } from '../operations/store'
 import { CNPGScheduleInput } from '../protection/CNPGScheduleInput'
 import { CNPGScheduleRepairButton } from '../protection/CNPGScheduleRepairButton'
+import { DialogPresence } from '@skyhook-io/k8s-ui/components/ui/DialogPresence'
 
 /** Suspend, resume, run a ScheduledBackup's settings once, or change its schedule. */
 /** In a drawer only the buttons show: the summary carries the blocker, the buttons' tooltips the reason. */
@@ -45,8 +46,8 @@ export function CNPGScheduleActions({ namespace, name, compact = false }: { name
         return <>{reason}{cluster && destinationBlocked && <button type="button" className="ml-1 text-accent-text hover:underline" onClick={() => navigate(cnpgDetailPath({ plural: 'clusters', namespace, name: cluster }, data.context, 'backups'))}>Cluster {cluster} Backups →</button>}</>
       })()}</div>}
       {!compact && data.actions.run.reasonCode === 'backup_destination' && <CNPGScheduleRepairButton namespace={namespace} name={name} />}
-      {open === 'setSchedule' && <EditScheduleDialog namespace={namespace} name={name} onClose={() => setOpen(null)} />}
-      {open && open !== 'setSchedule' && <ScheduleDialog kind={open} namespace={namespace} name={name} onClose={() => setOpen(null)} />}
+      <DialogPresence>{open === 'setSchedule' && <EditScheduleDialog namespace={namespace} name={name} onClose={() => setOpen(null)} />}</DialogPresence>
+      <DialogPresence>{open && open !== 'setSchedule' && <ScheduleDialog kind={open} namespace={namespace} name={name} onClose={() => setOpen(null)} />}</DialogPresence>
     </div>
   )
 }

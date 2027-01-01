@@ -46,6 +46,7 @@ import {
 } from "./lastInvestigation";
 import { isExampleInvestigation } from "./exampleInvestigation";
 import { knownKindForPluralWithGroup } from "../../utils/navigation";
+import { pageWidth } from "../../utils/desktop-zoom";
 
 export interface Target {
   kind: string;
@@ -203,6 +204,8 @@ interface DiagnoseLayoutCtx {
   panelNarrow: boolean; // viewport too tight to push → overlay
   panelBounds: { min: number; max: number };
   panelWidthKey: string;
+  panelResizing: boolean; // the panel's edge is being dragged
+  setPanelResizing: Dispatch<SetStateAction<boolean>>;
   runningKeys: ReadonlySet<string>; // resources with a live investigation (see runTargetKey)
   // The live run behind each running key, so "view it" opens that run rather
   // than starting another: a question someone asked about the resource
@@ -256,9 +259,6 @@ const MIN_APP_LEFT_OF_PANEL = 900;
 // area instead. Radar's own minimum width is about 856px, so this is the
 // drawer's floor: below it the investigation is the screen.
 const MIN_APP_PEEK_BESIDE_OVERLAY = 320;
-// Radar Desktop on Windows zooms by scaling the page, which innerWidth ignores.
-const pageWidth = () =>
-  window.innerWidth / (document.body.currentCSSZoom ?? 1);
 // resolveSetupState is the ONE mapping from the agents probe to what every
 // surface renders. Exported so it can be pinned by test, since each state drives
 // a different user-facing claim.
@@ -640,6 +640,7 @@ function RoutedDiagnoseProvider({
       return 560;
     }
   });
+  const [panelResizing, setPanelResizing] = useState(false);
   const [maximized, setMaximized] = useState(false);
   const [viewportW, setViewportW] = useState(() =>
     typeof window !== "undefined" ? pageWidth() : 1920,
@@ -1503,6 +1504,8 @@ function RoutedDiagnoseProvider({
       panelNarrow: narrow,
       panelBounds: PANEL_BOUNDS,
       panelWidthKey: WIDTH_KEY,
+      panelResizing,
+      setPanelResizing,
       runningKeys,
       runningRunIds,
       runningCount,
@@ -1517,6 +1520,7 @@ function RoutedDiagnoseProvider({
       fullWidthForced,
       width,
       narrow,
+      panelResizing,
       runningKeys,
       runningRunIds,
       runningCount,

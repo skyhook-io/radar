@@ -60,6 +60,19 @@ Flux and applies `16-flux-operator.yaml`. To see a paused ResourceSet, set
 | `argocd/argo3-health` | Application | Degraded on Argo CD 3 with **no per-resource health in the CR**. See "Per-resource health on Argo CD 3" below. |
 | `argocd/guestbook-remote` | Application | Destination is a cluster this Argo doesn't have (`InvalidSpecError`). Radar derives nothing for a remote destination and says so; standalone Radar adds the Radar Cloud pointer. |
 
+### Who reverts an edit
+
+Cases where "auto-sync with self-heal" is the wrong answer to "will my edit stay?". Use
+them to check the warning Radar shows before a direct write, such as Set image.
+
+| Resource | Kind | What it exercises |
+|---|---|---|
+| `argocd/guestbook-ignore-respected` | Application | Image in `ignoreDifferences` with `RespectIgnoreDifferences=true`: Argo CD leaves an edited image alone |
+| `argocd/guestbook-ignore-compare` | Application | Same rule without that option: no self-heal, but the next sync overwrites the image |
+| `argocd/guestbook-shared-a`, `-b` | Application | Both declare the same objects. `-a` syncs them; `-b` stays OutOfSync with a `SharedResourceWarning` |
+| `flux-system/podinfo-drift-detection` | HelmRelease | `driftDetection: enabled`: an edit is put back within a minute, unlike the plain `podinfo` release |
+| `flux-system/podinfo-opt-out` | Kustomization | Its live Deployment carries `kustomize.toolkit.fluxcd.io/reconcile: disabled`, so Flux skips it |
+
 ### Flux scenarios
 
 | Resource | Kind | What it exercises |

@@ -979,7 +979,9 @@ The filters sit on one line with the view switcher. **Severity** opens a checkli
 
 **SealedSecret Detail View:** Encrypted data keys, template metadata, and the target Secret's scope and namespace.
 
-**Controller and sealing keys** (a section of the SealedSecret drawer): the controller that serves the SealedSecret's namespace and whether it is ready, how many SealedSecrets are synced and not synced (marked as limited to the namespaces you can list when that is not cluster-wide), and that controller's sealing keys with their certificate dates, marking the one that seals new secrets. When the controller reports `Synced=False` for a reason other than an existing Secret it does not manage, it suggests re-sealing as one possible fix: the SealedSecret may have been sealed for another cluster or with a key the controller no longer holds. Radar shows dates only and never calls a key expired or compromised.
+**Controller and sealing keys** (a section of the SealedSecret drawer): the controller that serves the SealedSecret's namespace and whether it is ready, how many SealedSecrets are synced and not synced (marked as limited to the namespaces you can list when that is not cluster-wide), and that controller's sealing keys with their certificate dates, marking the one that seals new secrets. When the controller reports `Synced=False` for a reason other than an existing Secret it does not manage, it suggests re-sealing as one possible fix: the SealedSecret may have been sealed with a different scope, name or namespace, for another cluster or controller, or with a key the controller no longer holds. When an issue shown above already gives the repair, it shows only the command that prints the controller's certificate. Radar shows dates only and never calls a key expired or compromised.
+
+**When a key can't be decrypted.** The controller reports `Synced=False` with `no key could decrypt secret (<keys>)`, which reads like a lost sealing key but can just mean a value sealed with the wrong scope. Radar's issue names the failing keys and, unless the controller reported another error too, how many of the SealedSecret's keys they are. It gives the likely causes for its scope, and suggests the repair. The Issues page, the drawer and the MCP tools show that one explanation, with the controller's own message kept as `raw_message`; a workload whose Secret was never created points to that SealedSecret's issue. One bad key holds back the whole Secret: the controller updates none of its keys, and a Secret it created earlier keeps its old values. Correcting only the SealedSecret's scope annotation doesn't make a current controller try again; it reacts to a changed `spec` or a restart. After a restart the message can still name the keys that failed before; `kubeseal --validate` checks the current ones. When the message names no keys (the deprecated `spec.data`) or Radar doesn't recognize it, the issue shows the controller's message alone.
 
 **Which controller.** Candidates are Deployments labelled `app.kubernetes.io/name=sealed-secrets` or named `sealed-secrets-controller`. Radar reads each candidate's flags from its Deployment (arguments, or the `SEALED_SECRETS_*` environment variables the controller also accepts) to know which namespaces it serves, as the controller decides: with `--additional-namespaces` its own namespace plus that list, with `--all-namespaces=false` only its own, otherwise every namespace. A controller that names the SealedSecret's namespace (an upstream multi-tenant setup) beats one that serves every namespace. Among controllers serving every namespace, kubeseal's default `kube-system/sealed-secrets-controller` wins, then the only one in `kube-system`, so a look-alike Deployment elsewhere can't blank the section. When no controller serves the namespace the section says so; when several serve it equally, or one's scope can't be read (a flag set from a ConfigMap or Secret, `envFrom`, or a `--label-selector`, which Radar can't check here), the section says Radar can't tell which one unseals it and reads no keys. The only controller on the cluster is used even when its scope can't be read. "Ambiguous" is the same answer for every caller and never names the candidates: like "denied" versus "not found", it only reveals that look-alike controllers exist.
 
@@ -1979,6 +1981,67 @@ Not covered: display topology graph nodes, VolumeGroupSnapshots, and snapshot cr
 
 ---
 
+## Rook Ceph
+
+[Rook](https://rook.io/) runs Ceph on Kubernetes. Radar reads its `CephCluster` and `CephBlockPool` objects (`ceph.rook.io/v1`), read-only, from the Kubernetes API alone: no Ceph dashboard, toolbox commands or metrics. Fields are those Rook's controllers write as of v1.21; one a version doesn't write reads as unknown.
+
+### What Radar Shows
+
+**CephCluster drawer:**
+- **Ceph health** as Rook last read it from `ceph status` (`status.ceph`): the reported health, when Rook checked it (`lastChecked`), when it last changed and from what (`lastChanged`, `previousHealth`), and every health check with its code, severity and message, HEALTH_ERR first.
+- **Cluster:** Rook's phase and message, the Ceph version Rook detected and the image in the spec, FSID, external mode, configured monitor and manager counts, data dir host path and network provider. A note shows while Rook hasn't finished reconciling the latest spec (`observedGeneration` behind `generation`).
+- **Storage:** raw capacity used, total and available with when Rook last updated it, OSDs by object store (`status.storage.osd.storeType`), device classes and the node and device selection settings.
+- A banner when Rook's last reconcile failed, quoting the error, and when the health is stale or health checks are disabled.
+
+**CephBlockPool drawer:** status and Rook's message, the pool name in Ceph and its ID, data protection (replica size, or erasure-coded data and coding chunks, with safe-replica, per-failure-domain and hybrid-storage settings), failure domain (`spec.failureDomain`, or the default Rook records in `status.info`), device class, CRUSH root, compression, target size ratio, quotas, mirroring (mode, snapshot schedules and the health Rook reports in `status.mirroringStatus.summary`) and parameters. A banner when Rook failed to configure the pool, or when deletion is blocked (`DeletionIsBlocked` / `PoolDeletionIsBlocked`), with Rook's reason.
+
+Configuration is kept apart from observed health. A replica size or failure domain says how Ceph should place data, not that the data has those copies now; placement-group health is in the CephCluster's Ceph health. Both drawers say so.
+
+**CephCluster status:**
+
+| Status | Source |
+|---|---|
+| HEALTH_ERR (red) | Current `status.ceph.health` |
+| Reconcile failed (amber) | The condition named by `status.phase` is False (Rook writes `Progressing` False with the error in `status.message` and keeps retrying). Ceph itself can still be healthy |
+| HEALTH_WARN (amber), HEALTH_OK (green) | Current `status.ceph.health` |
+| Health checks disabled | `spec.healthCheck.daemonHealth.status.disabled`: Rook stops refreshing the health, so what is left is not current |
+| Health stale | Rook has not refreshed `lastChecked` in three health-check intervals (`spec.healthCheck.daemonHealth.status.interval`, default 60s), and never less than ten minutes, or the report has no check time or one more than five minutes ahead of Radar's clock. When `ceph status` fails Rook writes a fresh HEALTH_ERR instead, so a stale report usually means the operator is not running |
+| Rook phase (`Progressing`, `Ready`, `Connected`, …) | No health reported yet, for example while the cluster is created |
+| Not reported | No status |
+| Terminating | `metadata.deletionTimestamp` is set |
+
+HEALTH_ERR outranks a failed reconcile, which outranks HEALTH_WARN and HEALTH_OK. A stale, disabled or missing report never reads as healthy. The operator's `ROOK_CEPH_STATUS_CHECK_INTERVAL` overrides the spec interval but is not visible to Radar, so a longer interval set only there can read as stale.
+
+**CephBlockPool status:** Rook's `status.phase`: Ready (Rook configured the pool), Progressing, Failure, or Not reported without a status; Deletion blocked or Terminating while it is deleted.
+
+**Tables:** CephClusters show status, health check codes and raw capacity used from the current report, phase, message, Ceph version and configured monitors; external mode and when Rook last checked the health are in the column picker. Capacity sorts by the share used. CephBlockPools show status, data protection, failure domain, device class and mirroring mode. These curated columns replace Rook's printer columns; the data dir host path and FSID move to the drawer.
+
+### Issues
+
+| Condition | Severity | Reason |
+|---|---|---|
+| CephCluster with current `status.ceph.health: HEALTH_ERR` | critical | `CephHealthError` |
+| CephCluster with current `status.ceph.health: HEALTH_WARN` | warning | `CephHealthWarning` |
+| CephCluster whose last reconcile failed | warning | `CephClusterReconcileFailed` |
+| CephBlockPool with `status.phase: Failure` | warning | `CephBlockPoolFailure` |
+
+All fall under "Controller reports a problem". The health Issue quotes up to five health checks and counts the rest; its onset is `status.ceph.lastChanged`, when Rook saw the health change, and unknown for a cluster that has reported the same health since its first check. HEALTH_WARN stays a warning: Ceph raises it for routine states such as a rebalance as well as for real risk. A stale or disabled report raises nothing; the drawer shows it as such. Rook rewrites the failed-reconcile condition on every retry and records no time with a pool's phase, so their onset is unknown. A cluster can carry the health and reconcile Issues at once. MCP list summaries carry the same status, plus the Rook phase, Ceph version, external mode and current raw capacity for clusters, and data protection and failure domain for pools.
+
+### Supported CRDs
+
+| CRD | Group | Topology | Detail View | AI Summary |
+|-----|-------|----------|-------------|------------|
+| CephCluster | `ceph.rook.io/v1` | — | Yes | Yes |
+| CephBlockPool | `ceph.rook.io/v1` | — | Yes | Yes |
+
+Collection is on by default in the Helm chart (`rbac.crdGroups.rook`) and reads these two kinds, plus the other `ceph.rook.io` kinds, which Radar shows generically. Radar Cloud's default integration-read role grants CephBlockPools but not CephClusters: `spec.cephConfig` accepts literal values, which can include credentials. Radar still shows a CephCluster to anyone who can see its namespace. See [the default read policy](cloud-rbac-baseline.md).
+
+The status rules are checked against Rook v1.21's status writers with fixtures shared by the backend and the UI (`pkg/rook/testdata/status.json`); those fixtures are shaped from the controller code, not captured from a running cluster.
+
+Not covered: storage relationships (CSI StorageClass parameters naming a pool or cluster), other Rook kinds (CephFilesystem, CephObjectStore, CephNFS, RADOS namespaces, mirroring peers), and any Ceph or Rook actions.
+
+---
+
 ## Strimzi Kafka connectors
 
 Connector details separate desired settings from the operator-reported connector and task states, show worker addresses and optional automatic-restart history, and link to KafkaConnect. Failed tasks override an otherwise Ready badge; stale, paused or incomplete observations never establish health. The view reads the existing custom resource without contacting Kafka Connect or requiring application credentials.
@@ -2774,11 +2837,15 @@ All five kinds have curated table columns, which keep the fields of MetalLB's ow
 | ConfigurationState | Valid, Invalid, Unknown | `status.result` |
 | ConfigurationState | Not reported | No `status.result` yet |
 
-MetalLB reports the largest 64-bit count for an IPv6 range with 62 or more host bits; Radar shows any count beyond 2^53 as unlimited. Advertisements and peers are configuration and carry no status. None of these views show which node announces a Service, whether a BGP session is established, or whether an address is reachable.
+MetalLB reports the largest 64-bit count for an IPv6 range with 62 or more host bits; Radar shows any count beyond 2^53 as unlimited. Advertisements and peers are configuration and carry no status. None of these views show whether a BGP session is established or an address is reachable.
 
 **Related Resources:** a LoadBalancer Service that has an address links to the pool MetalLB took it from, and the pool lists its Services. The Service names only the pool, not its namespace, so neither direction links while two pools share a name or Radar hasn't read every pool. An advertisement links to the pools it names or selects, or to every pool when it does neither; a BGPAdvertisement also links to its peers, or to every peer when it names none. These links are configuration, not proof of announcement. They are not drawn in the Topology graph.
 
-**Issues:** a ConfigurationState whose result is `Invalid` produces a warning, `MetalLBConfigurationInvalid`, quoting the component's errors. Invalid means a reconciler could not parse the configuration; the component keeps the last configuration it accepted. Failures that are not parse errors leave the result Valid, so Valid does not prove addresses are announced. Every speaker parses the same objects, so one bad object makes them all Invalid: states with the same errors in the same namespace produce one Issue, on the controller's state when it shares them and otherwise on the first speaker's by name, and the message counts the others. A speaker that alone rejects a node-scoped object (a BGPPeer or BGPAdvertisement whose node selector matches only some nodes) reports different errors and gets its own Issue. The reconcilers rewrite the condition time on every pass, so the onset is unknown.
+**Service:** a LoadBalancer Service shows the pool it requests (`metallb.io/address-pool`, or the older `metallb.universe.tf` name), the pool its address came from, and the nodes that announce it, read from ServiceL2Status and ServiceBGPStatus. For layer 2 that is the node receiving the address's traffic, with its interfaces. For BGP it is every node configured to advertise the address, with the peers; MetalLB doesn't report whether those sessions are up. "MetalLB hasn't reported a node for this Service" appears only when both kinds were read. The statuses are read per Service when its page is open (`GET /api/services/{namespace}/{name}/metallb-announcements`), and Radar doesn't watch them on its own, since there is one per Service and node; opening either kind's list does. They live in MetalLB's namespace, so the caller needs their own `list` permission on them there; without it the section says so. When Radar itself can't list them cluster-wide, it lists them in the namespaces of the pools it can read.
+
+**Issues (pending Service):** a LoadBalancer Service without an address for 5 minutes is a `LoadBalancer pending` issue. With MetalLB, it says that the requested pool doesn't exist, has no free addresses, or has none in the IP family the Service needs; or, when the Service requests no pool, that every pool that assigns addresses automatically is full, that none does, or that MetalLB has no pools. Each of these needs every pool to be read and its counters reported; otherwise the issue only points to the Service's events and MetalLB's controller logs. So does a Service that requests a specific address, or an automatic pool reserved with `serviceAllocation` that still has free addresses. A caller without access to the pool's namespace, or without cluster-wide `list` on pools when the answer rests on all of them, gets that same plain form. A Service with a `loadBalancerClass` and no MetalLB annotation keeps the general advice, because Radar doesn't know which class MetalLB serves.
+
+**Issues (configuration):** a ConfigurationState whose result is `Invalid` produces a warning, `MetalLBConfigurationInvalid`, quoting the component's errors. Invalid means a reconciler could not parse the configuration; the component keeps the last configuration it accepted. Failures that are not parse errors leave the result Valid, so Valid does not prove addresses are announced. Every speaker parses the same objects, so one bad object makes them all Invalid: states with the same errors in the same namespace produce one Issue, on the controller's state when it shares them and otherwise on the first speaker's by name, and the message counts the others. A speaker that alone rejects a node-scoped object (a BGPPeer or BGPAdvertisement whose node selector matches only some nodes) reports different errors and gets its own Issue. The reconcilers rewrite the condition time on every pass, so the onset is unknown.
 
 **MCP:** list summaries carry each pool's status, addresses, counters and "Requested only" when auto assign is off; each advertisement's mode and pools; each peer's address, iBGP/eBGP and ASNs (never the password); and each ConfigurationState's result, component and node.
 
@@ -2792,13 +2859,13 @@ MetalLB reports the largest 64-bit count for an IPv6 range with 62 or more host 
 | BGPPeer | `metallb.io/v1beta2`, `v1beta1` | — | Yes | Yes |
 | ConfigurationState | `metallb.io/v1beta1` | — | Yes | Yes |
 
-**Helm:** `rbac.crdGroups.metallb` (default on) grants read on these resources only. BGPPeers can hold the session password inline, so the chart reads them only when it also reads Secrets (`rbac.secrets`, `rbac.helm`, authentication enabled, or cloud mode, and never with `rbac.secretAccess: none`), like VictoriaMetrics; otherwise the BGPPeer list is not collected. BFD profiles, communities and the ServiceL2Status / ServiceBGPStatus resources are not read. Radar Cloud's default integration-read role grants pools, advertisements and ConfigurationStates, and withholds BGPPeers because `spec.password` can hold the session password inline; see [the default read policy](cloud-rbac-baseline.md).
+**Helm:** `rbac.crdGroups.metallb` (default on) grants read on these resources and on ServiceL2Status and ServiceBGPStatus only. BGPPeers can hold the session password inline, so the chart reads them only when it also reads Secrets (`rbac.secrets`, `rbac.helm`, authentication enabled, or cloud mode, and never with `rbac.secretAccess: none`), like VictoriaMetrics; otherwise the BGPPeer list is not collected. BFD profiles and communities are not read. Radar Cloud's default integration-read role grants pools, advertisements, ConfigurationStates and the ServiceL2Status / ServiceBGPStatus reports, and withholds BGPPeers because `spec.password` can hold the session password inline; see [the default read policy](cloud-rbac-baseline.md).
 
 **Access:** with authentication, BGPPeers are one of the kinds Radar checks per user, like Secrets: seeing `metallb-system` is not enough to list, open, count or search them; the caller needs their own `list` (or `get`) on BGPPeers there. See [Authentication](authentication.md).
 
 Checked against MetalLB v0.16.2 (native mode) on kind: an exhausted pool with a pending Service, a dual-stack pool with auto assign off and service allocation, advertisements by name, by selector and for every pool, a peer with an inline password, and a peer naming a missing password Secret, which made the speaker's ConfigurationState Invalid while the controller's stayed Valid.
 
-Not covered: topology and Related Resources edges (Service to pool, advertisement to pool, peer to node), the ServiceL2Status and ServiceBGPStatus announcement resources, BFDProfile and Community views, and FRR-K8s configuration.
+Not covered: the Topology graph, BFDProfile and Community views, and FRR-K8s configuration.
 
 ---
 

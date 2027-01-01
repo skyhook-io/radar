@@ -94,6 +94,23 @@ func (s *Server) secretReadableNamespacesDecision(r *http.Request, namespaces []
 	return s.filterNamespacesByCanReadDecision(r, "", "secrets", "list", namespaces)
 }
 
+// onlyProtectedSecretsUnread reports whether the Secrets a caller can't see in
+// namespaces are only those in the namespace Radar protects. readable is
+// secretReadableNamespacesDecision's answer for namespaces.
+func onlyProtectedSecretsUnread(user *auth.User, namespaces, readable []string) bool {
+	protected := k8s.BlockedSecretNamespaces(user, "", "secrets")
+	if len(protected) == 0 || readable == nil {
+		return false
+	}
+	if namespaces == nil {
+		// Only the protected namespace narrows a cluster-wide grant; without
+		// the grant nothing is readable.
+		return len(readable) > 0
+	}
+	unread := slices.DeleteFunc(slices.Clone(namespaces), func(ns string) bool { return slices.Contains(readable, ns) })
+	return len(unread) > 0 && !slices.ContainsFunc(unread, func(ns string) bool { return !slices.Contains(protected, ns) })
+}
+
 func (s *Server) handleCertificates(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
@@ -391,6 +408,9 @@ type DashboardCertificateHealth struct {
 	// Unread: the caller may read Secrets nowhere in scope and no cert-manager
 	// Certificate stood in, so the zero counts say nothing. Set with Partial.
 	Unread bool `json:"unread,omitempty"`
+	// OnlyProtectedUnread: every Secret left unread is in the namespace Radar
+	// protects from everyone, which nobody can act on. Set with Partial.
+	OnlyProtectedUnread bool `json:"onlyProtectedUnread,omitempty"`
 	// CertManager counts the certificates taken from cert-manager Certificates
 	// in namespaces whose TLS Secrets weren't read. Other TLS Secrets there
 	// stay unknown, so it comes with Partial.

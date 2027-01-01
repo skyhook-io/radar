@@ -29,6 +29,7 @@ import { useCNPGFleet } from '../useCNPGSidebarWorkspace'
 import { RefreshFailedNotice } from '../../workspace/layout'
 import { assessRestoreSources } from '../recovery/restoreModel'
 import { lsnDistance, standbyOwnBacklog } from '../lsn'
+import { DialogPresence } from '@skyhook-io/k8s-ui/components/ui/DialogPresence'
 
 type DialogKind = CNPGClusterActionName | 'restore' | 'report' | null
 
@@ -147,11 +148,13 @@ export function CNPGClusterActions({ namespace, name, compact = false, leading }
       {!compact && rowButton('switchover', 'Switchover', Repeat, 'Promote a standby to primary')}
       <RowActionMenu items={menu} ariaLabel="More cluster actions" variant="toolbar" align={compact ? 'start' : 'end'} />
       <RefreshFailedNotice queries={[caps]} />
-      {caps.data && open && open !== 'restore' && open !== 'report' && (
-        <ClusterActionDialog kind={open} caps={caps.data} namespace={namespace} name={name} onClose={() => setOpen(null)} />
-      )}
-      {open === 'restore' && <CNPGRestoreDialog namespace={namespace} entry={{ kind: 'cluster', name }} onClose={() => setOpen(null)} />}
-      {open === 'report' && <CNPGReportDialog namespace={namespace} name={name} onClose={() => setOpen(null)} />}
+      <DialogPresence>
+        {caps.data && open && open !== 'restore' && open !== 'report' && (
+          <ClusterActionDialog kind={open} caps={caps.data} namespace={namespace} name={name} onClose={() => setOpen(null)} />
+        )}
+      </DialogPresence>
+      <DialogPresence>{open === 'restore' && <CNPGRestoreDialog namespace={namespace} entry={{ kind: 'cluster', name }} onClose={() => setOpen(null)} />}</DialogPresence>
+      <DialogPresence>{open === 'report' && <CNPGReportDialog namespace={namespace} name={name} onClose={() => setOpen(null)} />}</DialogPresence>
     </div>
   )
 }

@@ -2868,7 +2868,8 @@ type crdWatchStats struct {
 const maxEagerResources = 100
 
 // watchSmallCRDs probes each GVR that isn't watched yet and starts watching
-// the ones with at most maxEagerResources objects, plus required kinds at any size.
+// the ones with at most maxEagerResources objects, plus required kinds at any size
+// and minus the SkipEagerWatch ones.
 func (d *DynamicResourceCache) watchSmallCRDs(gvrs []schema.GroupVersionResource) crdWatchStats {
 	var stats crdWatchStats
 
@@ -2878,11 +2879,15 @@ func (d *DynamicResourceCache) watchSmallCRDs(gvrs []schema.GroupVersionResource
 		watched[k.gvr] = struct{}{}
 	}
 	stats.alreadyWatching = len(watched)
-	var remaining, required []schema.GroupVersionResource
+	var remaining, required, skipped []schema.GroupVersionResource
 	for _, gvr := range gvrs {
 		if _, exists := watched[gvr]; !exists {
 			if d.requiredWatch(gvr) {
 				required = append(required, gvr)
+				continue
+			}
+			if d.config.SkipEagerWatch != nil && d.config.SkipEagerWatch(gvr) {
+				skipped = append(skipped, gvr)
 				continue
 			}
 			remaining = append(remaining, gvr)
@@ -2893,6 +2898,10 @@ func (d *DynamicResourceCache) watchSmallCRDs(gvrs []schema.GroupVersionResource
 		d.requestWatch(gvr)
 	}
 	stats.required = len(required)
+	for _, gvr := range skipped {
+		d.retainObservation(gvr, DynamicObservationDeferred, "read_on_demand", false)
+	}
+	stats.deferred += len(skipped)
 
 	if len(remaining) == 0 {
 		return stats

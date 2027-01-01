@@ -2601,3 +2601,33 @@ func TestJobSummaryBackoffLimit(t *testing.T) {
 		}
 	}
 }
+
+type idleServiceBackends struct{ mockServiceBackends }
+
+func (idleServiceBackends) ServiceBackedByIdleDaemonSet(*corev1.Service) bool { return true }
+
+func TestBuild_Service_DaemonSetWithNoMatchingNodes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		checker RefAccessChecker
+		pods    mockServiceBackends
+		idle    bool
+	}{
+		{"explains the empty Service", allowAllChecker{}, nil, true},
+		{"pods the caller can't read", denyChecker{kind: "Pod", namespace: "prod"}, mockServiceBackends{readyPod("api-1", "prod", map[string]string{"app": "api"}, true)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "prod"},
+				Spec:       corev1.ServiceSpec{Selector: map[string]string{"app": "api"}},
+			}
+			s := fixtureContext(context.Background(), svc, nil, Options{Tier: TierBasic, AccessChecker: tc.checker, ServiceBackends: idleServiceBackends{tc.pods}}).ServiceSummary
+			if s.SelectedPods == nil || s.SelectedPods.Total != 0 {
+				t.Fatalf("SelectedPods = %+v, want the zero count kept", s.SelectedPods)
+			}
+			if s.DaemonSetHasNoMatchingNodes != tc.idle || slices.Contains(s.Warnings, ServiceWarningNoSelectedPods) == tc.idle {
+				t.Fatalf("ServiceSummary = %+v, want idle %v", s, tc.idle)
+			}
+		})
+	}
+}

@@ -1,4 +1,4 @@
-import { Suspense, useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, type ReactNode } from 'react'
+import { Suspense, useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { isRightsizingScanPath, useClearLinkedIssue } from './utils/page-links'
 import { lazyNamed } from './utils/lazyNamed'
@@ -29,9 +29,10 @@ import {
   matchesGitOpsInsightEventNamespace,
 } from './components/gitops/gitopsRowEvents'
 import { PortForwardProvider, PortForwardIndicator, PortForwardPanel } from './components/portforward/PortForwardManager'
-import { DockProvider, useDock, useDockReservedHeight, useOpenLocalTerminal } from './components/dock/DockContext'
+import { ServicesListScopeContext } from './context/servicesListScope'
+import { DockProvider, useDock, useDockInsetTransition, useDockReservedHeight, useOpenLocalTerminal } from './components/dock/DockContext'
 import { TerminalPreferences } from './components/dock/TerminalPreferences'
-import { DURATION_DOCK, overlayExitMs } from '@skyhook-io/k8s-ui/utils/animation'
+import { DURATION_NORMAL, SIDE_PANEL_INSET_DURATION_VAR, overlayExitMs, sidePanelInsetTransition } from '@skyhook-io/k8s-ui/utils/animation'
 import { ContextSwitcher } from './components/ContextSwitcher'
 import { useContextSwitchFlow, useContextSwitchOutcome } from './components/useContextSwitchFlow'
 import { NamespaceSwitcher, type NamespaceSwitcherHandle } from './components/NamespaceSwitcher'
@@ -437,15 +438,24 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const trafficDisabled = navCustomization.disabledFeatures?.includes('traffic') ?? false
   // The AI panel is an absolute slot in the body frame (the column under the header):
   // it reserves a right gutter on the CONTENT only, so the navbar + nav rail stay
-  // static. contentGutter is the docked panel width (0 when closed/overlay/maximized).
+  // static. contentGutter is the docked panel width (0 when closed/overlay/maximized);
+  // the page makes room only once the lazily loaded panel is there to fill it.
   const {
     open: diagnoseOpen,
     close: closeDiagnose,
     dismissForNavigation: dismissDiagnoseForNavigation,
-    contentGutter,
+    contentGutter: dockedPanelWidth,
+    panelResizing: diagnoseResizing,
     maximized: diagnoseMaximized,
     fullWidthForced: diagnoseFillsViewport,
   } = useDiagnoseLayout()
+  const [diagnoseMounted, setDiagnoseMounted] = useState(false)
+  const contentGutter = diagnoseMounted ? dockedPanelWidth : 0
+  // Only the docked panel slides out. Maximized, it is a page, and closing it
+  // navigates to another one.
+  const dockedDiagnose = useAnimatedUnmount(diagnoseOpen && !diagnoseMaximized, DURATION_NORMAL)
+  const diagnoseWasDocked = useRef(false)
+  if (diagnoseOpen) diagnoseWasDocked.current = !diagnoseMaximized
   // Hand off to a host-owned URL. The host's `onHostNavigate` (Radar Cloud's
   // cross-tree swap) navigates same-document so the chrome morphs instead of
   // cold-booting; without it we fall back to a hard `window.location` nav.
@@ -1492,6 +1502,9 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         for (const k of f.structuralKinds) {
           queryClient.invalidateQueries({ queryKey: ['resources', k] }) // list membership changed
         }
+        if (f.structuralKinds.has('services')) {
+          queryClient.invalidateQueries({ queryKey: ['service-pod-counts'] })
+        }
         const hasStructural = f.structuralKinds.size > 0 || f.vpaEvents.some((e) => e.structural)
         if (hasStructural) {
           queryClient.invalidateQueries({ queryKey: ['resource-counts'] })
@@ -1562,6 +1575,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         const s = slowInvalidationRef.current
         for (const k of s.updatedKinds) {
           queryClient.invalidateQueries({ queryKey: ['resources', k] })
+        }
+        // A changed selector picks other pods.
+        if (s.updatedKinds.has('services')) {
+          queryClient.invalidateQueries({ queryKey: ['service-pod-counts'] })
         }
         if (s.vpaUpdates.size > 0) {
           vpaInvalidatorRef.current?.invalidateLists(queryClient, s.vpaUpdates, s.apiBase)
@@ -2596,7 +2613,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           span the content area AFTER the rail rather than the full viewport
           under it. Horizontal clipping keeps translated-offscreen drawers from
           contributing document overflow. `fixed` splashes are unaffected. */}
-      <div ref={setDrawerColumn} className="relative flex flex-col flex-1 min-w-0 h-full overflow-x-clip">
+      <div
+        ref={setDrawerColumn}
+        className="relative flex flex-col flex-1 min-w-0 h-full overflow-x-clip"
+        style={{ [SIDE_PANEL_INSET_DURATION_VAR]: diagnoseResizing ? '0ms' : `${DURATION_NORMAL}ms` } as CSSProperties}
+      >
       {/* Header — suppressed in chromeless embed; the host owns the chrome.
           @container: the header's responsive layout keys off its OWN width (≈ viewport
           − nav rail), not the viewport, so it collapses gracefully on narrow windows.
@@ -2759,7 +2780,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       {/* Body frame — every content state lives here and reflows left of the docked
           AI panel (an absolute slot in this column). The header + nav rail are OUTSIDE
           this wrapper, so they never move when the panel opens. */}
-      <div className="relative flex flex-1 flex-col min-h-0" style={{ paddingRight: contentGutter, transition: 'padding-right 0.2s ease' }}>
+      <div className="relative flex flex-1 flex-col min-h-0" style={{ paddingRight: contentGutter, transition: sidePanelInsetTransition('padding-right') }}>
 
       {/* Auth barrier - show when auth is enabled but user is not authenticated */}
       {authMe?.authEnabled && !authMe?.username && authMe.authMode === 'proxy' && (
@@ -3236,6 +3257,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           onDismiss={closeDrawer}
           fallback={drawerExpandedProp ? <PaneLoader label="Loading…" className="absolute inset-0 z-40 bg-theme-base" /> : null}
         >
+        <ServicesListScopeContext.Provider value={/^\/resources\/services\/?$/.test(location.pathname) && !searchParams.get('apiGroup') ? namespaces : undefined}>
         <ResourceDetailDrawer
           resource={drawerResource}
           initialTab={drawerInitialTab}
@@ -3244,6 +3266,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           headerHeight={embedded ? 0 : undefined}
           rightInset={contentGutter}
           isOpen={resourceDrawer.isOpen}
+          isLeaving={resourceDrawer.isLeaving}
           expanded={drawerExpandedProp}
           onClose={closeDrawer}
           onNavigate={(res) => navigateToResource(res)}
@@ -3289,6 +3312,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             navigate({ pathname: `/resources/${pluralKind}`, search: p.toString() })
           }}
         />
+        </ServicesListScopeContext.Provider>
         </LazyOverlay>
       )}
 
@@ -3306,6 +3330,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         <HelmReleaseDrawer
           release={drawerHelmRelease}
           isOpen={helmDrawer.isOpen}
+          isLeaving={helmDrawer.isLeaving}
+          headerHeight={embedded ? 0 : undefined}
           rightInset={contentGutter}
           onClose={closeHelmDrawer}
           onNavigateToResource={(resource) => {
@@ -3326,9 +3352,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           below the header and right of the nav rail, sharing the frame with the
           drawers above. Docked = right slot (pushes content via contentGutter);
           maximized = fills the frame. */}
-      {diagnoseOpen && (
-        <LazyOverlay resetKey="diagnose" usageLabel="Diagnose" onDismiss={closeDiagnose}>
+      {(diagnoseOpen || (diagnoseWasDocked.current && dockedDiagnose.shouldRender)) && (
+        <LazyOverlay resetKey="diagnose" usageLabel="Diagnose" active={diagnoseOpen} onDismiss={closeDiagnose}>
+        <MountSignal onChange={setDiagnoseMounted} />
         <DiagnoseSurface
+          isOpen={diagnoseOpen}
           topInset={embedded ? 0 : APP_HEADER_HEIGHT}
           onBrowseIssues={() => setMainView('issues')}
           onOpenResource={(ref, investigationRunID) => {
@@ -3478,6 +3506,16 @@ function LazyOverlay({
   )
 }
 
+// Reports whether its siblings are on screen. Inside a LazyOverlay that is once
+// the chunk has loaded, in the same frame the overlay first paints.
+function MountSignal({ onChange }: { onChange: (mounted: boolean) => void }) {
+  useLayoutEffect(() => {
+    onChange(true)
+    return () => onChange(false)
+  }, [onChange])
+  return null
+}
+
 // Mounts BottomDock (and fetches @xterm/xterm) on first tab open and keeps it
 // mounted thereafter so closing the last tab never interrupts resize cleanup
 // or removes dock keyboard shortcuts.
@@ -3501,18 +3539,16 @@ function DockHost({ viewNamespaces }: { viewNamespaces: string[] }) {
 
 // Spacer component that adds padding when dock is open
 function DockSpacer() {
-  const { tabs, isResizing } = useDock()
+  const { isShown } = useDock()
   const dockInset = useDockReservedHeight()
+  const dockInsetTransition = useDockInsetTransition('height')
   const location = useLocation()
   // Traffic view manages its own layout — spacer would break its flex sizing
-  if (tabs.length === 0 || location.pathname === '/traffic') return null
+  if (!isShown || location.pathname === '/traffic') return null
   return (
     <div
       className="shrink-0"
-      style={{
-        height: dockInset,
-        transition: isResizing ? 'none' : `height ${DURATION_DOCK}ms cubic-bezier(0.4, 0, 0.2, 1)`,
-      }}
+      style={{ height: dockInset, transition: dockInsetTransition }}
     />
   )
 }

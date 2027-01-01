@@ -3013,7 +3013,7 @@ func handleIssuesTool(ctx context.Context, _ *mcp.CallToolRequest, input issuesI
 		resp = issues.NewListResponse(out, stats)
 	}
 	if helmIncomplete {
-		resp.UncheckedSources = append(resp.UncheckedSources, helmUnchecked)
+		resp.UncheckedSources = append(resp.UncheckedSources, helm.SplitProtected(helmUnchecked)...)
 	}
 	resp.ClusterContext = provider.ClusterContextForIssues(allowedNamespaces, resp.Issues, func(group, resource, namespace string) bool {
 		return checkNamespaceAccess(ctx, namespace) && canReadInNamespace(ctx, group, resource, namespace, "list")

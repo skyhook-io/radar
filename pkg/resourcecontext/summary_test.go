@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -290,6 +291,31 @@ func TestBuildSummary_UnstructuredReadyCondition(t *testing.T) {
 			b, _ := json.Marshal(got)
 			if string(b) != c.want {
 				t.Errorf("got %s\nwant %s", b, c.want)
+			}
+		})
+	}
+}
+
+// Rook keeps Ready=True on a CephCluster while Ceph itself reports an error,
+// so the Ready condition must not decide its health.
+func TestBuildSummary_RookCephHealth(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		name, kind string
+		status     map[string]any
+		want       string
+	}{
+		{"error", "CephCluster", map[string]any{"phase": "Ready", "ceph": map[string]any{"health": "HEALTH_ERR", "lastChecked": now.Format(time.RFC3339)}}, "unhealthy"},
+		{"stale", "CephCluster", map[string]any{"phase": "Ready", "ceph": map[string]any{"health": "HEALTH_OK", "lastChecked": now.Add(-time.Hour).Format(time.RFC3339)}}, ""},
+		{"ok", "CephCluster", map[string]any{"phase": "Ready", "ceph": map[string]any{"health": "HEALTH_OK", "lastChecked": now.Format(time.RFC3339)}}, "healthy"},
+		{"pool failure", "CephBlockPool", map[string]any{"phase": "Failure"}, "degraded"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			c.status["conditions"] = []any{map[string]any{"type": "Ready", "status": "True"}}
+			u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "ceph.rook.io/v1", "kind": c.kind, "status": c.status}}
+			if got := unstructuredHealth(u); got != c.want {
+				t.Errorf("got %q, want %q", got, c.want)
 			}
 		})
 	}

@@ -890,7 +890,9 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/pods/{namespace}/{name}/environment", s.handlePodEnvironment)
 			s.bindAction(r, http.MethodPost, "/pods/{namespace}/{name}/environment/reveal", resourceactions.ActionPodRevealEnvironment, s.handleRevealPodEnvironment)
 
+			r.Get("/services/pod-counts", s.handleServicePodCounts)
 			r.Get("/services/{namespace}/{name}/endpointslices", s.handleServiceEndpointSlices)
+			r.Get("/services/{namespace}/{name}/metallb-announcements", s.handleServiceMetalLBAnnouncements)
 			r.Get("/gateways/{namespace}/{name}/routes", s.handleGatewayRoutes)
 
 			// Pod debug (ephemeral container)
@@ -1754,6 +1756,8 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		VeleroRunArtifacts:           true,
 		VeleroLogDownload:            true,
 		ServiceEndpointSlices:        true,
+		ServicePodCounts:             true,
+		MetalLBAnnouncements:         true,
 		GatewayRoutes:                true,
 		TrafficRecords:               true,
 		GitOpsWriteEvidence:          true,

@@ -35,7 +35,7 @@ installed version. Several flags also take a persistent default from `~/.radar/c
 | `--disable-local-terminal` | `false` | Disable the host local terminal |
 | `--disable-auto-port-forward` | `false` | Never open a port-forward on Radar's own initiative (metrics, traffic, cost, Argo CD, Agent Substrate and Velero downloads). Port-forwards you start still work. See [Automatic port-forwarding](#automatic-port-forwarding) |
 | `--debug-image` | `busybox:latest` | Default image for ephemeral debug containers and node debug pods. On a running Pod, **Debug** opens a target container and image chooser. The chooser shows this default. Leave it unchanged or clear the field to use the server setting. If built-in restricted PodSecurity rejects the default pod debug container, Radar retries with a restricted-compatible Linux security context using the target/pod non-root UID, or UID `65532` by default; point at a compatible mirror for air-gapped / private-registry clusters. |
-| `--list-page-size` | `0` (off) | Paginate the initial LIST of high-cardinality kinds (Pods, ReplicaSets) at this size. Helps very large clusters that fail to sync; only used when WatchList streaming is unavailable. Try `2000`. |
+| `--list-page-size` | `0` (automatic) | Load Pods and ReplicaSets in pages of this many objects when Radar first connects. `0` pages only where [First load of a large cluster](#first-load-of-a-large-cluster) says so. No effect where the first load is streamed. Try `2000` if a very large cluster fails to sync. |
 | `--context-switch-timeout` | See description | Overrides the target connectivity check (normally 5s, or 11s with a kubeconfig exec credential plugin). Synchronous switches and in-cluster recovery use a 30s initialization deadline by default. Setting this option overrides that deadline too. Widen on high-latency control planes — see [Tuning for slow clusters](#tuning-for-slow-or-high-latency-clusters). Env: `RADAR_CONTEXT_SWITCH_TIMEOUT`. |
 | `--first-paint-backstop` | `5m` | Hard upper bound on the initial critical-cache sync wait before Radar falls through to a partial-data render. Env: `RADAR_FIRST_PAINT_BACKSTOP`. |
 | `--namespace-list-timeout` | `5s` | Timeout for the cluster-wide namespace LIST used to decide if the user is RBAC-namespace-restricted. A timeout on a slow control plane is misreported in the UI as "Limited list — RBAC". Env: `RADAR_NAMESPACE_LIST_TIMEOUT`. |
@@ -96,6 +96,27 @@ RADAR_MAX_SCOPE_CANDIDATES=200 \
 
 Defaults are preserved when neither the flag nor the env var is set, so
 existing deployments are unaffected.
+
+### First load of a large cluster
+
+When Radar connects, it copies the cluster's resources once and then follows changes. How it makes that copy depends on where Radar runs and on the cluster's Kubernetes version:
+
+| Radar runs | Kubernetes | First load |
+|------------|------------|------------|
+| Outside the cluster | 1.37 and later | Streams |
+| Outside the cluster | 1.34 to 1.36 | Lists, with Pods and ReplicaSets in pages of 2,000 |
+| Outside the cluster | 1.33 and earlier | Lists |
+| In the cluster | Any | Streams, or lists if the API server can't stream |
+
+API servers before 1.37 don't compress streams, so over a home or office connection a stream takes several times longer than lists. The cost of lists is more API server memory while many people start Radar at the same moment.
+
+To choose yourself, set `KUBE_FEATURE_WatchListClient` when you start Radar. `true` streams wherever the API server can, and `false` always uses lists, in pages only if you also set `--list-page-size`:
+
+```bash
+KUBE_FEATURE_WatchListClient=true kubectl radar
+```
+
+The startup log says which one Radar chose (`First load of the cluster uses ...`), and so does the diagnostics overlay (`Ctrl+Shift+D`), under **Cache**.
 
 ## MCP exposure
 

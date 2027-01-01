@@ -1,6 +1,9 @@
 import { type ReactNode } from 'react'
-import { Globe, Clock, Radio } from 'lucide-react'
-import { Section, PropertyList, Property, KeyValueBadgeList, CopyHandler, AlertBanner } from '../../ui/drawer-components'
+import { Globe, Clock, Radio, Network } from 'lucide-react'
+import { Section, PropertyList, Property, KeyValueBadgeList, CopyHandler, AlertBanner, ResourceLink, useOperationalIssuesShown } from '../../ui/drawer-components'
+import { describeMetalLBAnnouncementGap, getMetalLBServicePools, type MetalLBAnnouncements } from '../resource-utils-metallb'
+import { getServiceEndpointsStatus, type ServicePodCounts } from '../resource-utils'
+import { Tooltip } from '../../ui/Tooltip'
 import type { ResourceRef } from '../../../types'
 
 export interface ServicePortRenderProps {
@@ -21,6 +24,10 @@ interface ServiceRendererProps {
   endpointSlicesEnabled?: boolean
   endpointSlicesError?: string
   endpointSlicesTruncated?: boolean
+  /** The Services list's own counts, so both show the same number. */
+  servicePodCounts?: ServicePodCounts
+  /** The nodes MetalLB reports for this Service. Omit when the host doesn't read them. */
+  metalLBAnnouncements?: { data?: MetalLBAnnouncements; loading?: boolean; error?: string }
   onNavigate?: (ref: ResourceRef) => void
   renderPortAction?: (props: ServicePortRenderProps) => ReactNode
   renderPortPanel?: (props: ServicePortRenderProps) => ReactNode
@@ -41,7 +48,46 @@ function endpointSliceReadyClass(ready: number, total: number): string {
   return 'status-unhealthy'
 }
 
-export function ServiceRenderer({ data, onCopy, copied, endpointSlices, endpointSlicesLoading, endpointSlicesEnabled, endpointSlicesError, endpointSlicesTruncated, onNavigate, renderPortAction, renderPortPanel }: ServiceRendererProps) {
+function MetalLBSection({ service, announcements, onNavigate }: {
+  service: any
+  announcements: ServiceRendererProps['metalLBAnnouncements']
+  onNavigate?: (ref: ResourceRef) => void
+}) {
+  const { requested, assigned } = getMetalLBServicePools(service)
+  if (!requested && !assigned && !announcements) return null
+  const { data, loading, error } = announcements ?? {}
+  return (
+    <Section title="MetalLB" icon={Network} defaultExpanded>
+      <PropertyList>
+        {requested && requested !== assigned && <Property label="Requested pool" value={requested} />}
+        {assigned && <Property label="Address pool" value={assigned} />}
+        {data?.items.map((a) => (
+          <Property
+            key={`${a.mode}/${a.node}`}
+            label={a.mode === 'bgp' ? 'Advertised over BGP by' : 'Announced by'}
+            value={<>
+              <ResourceLink kind="nodes" name={a.node} onNavigate={onNavigate} />
+              {a.interfaces?.length ? ` on ${a.interfaces.join(', ')}` : ''}
+              {a.peers?.length ? ` to ${a.peers.join(', ')}` : ''}
+            </>}
+          />
+        ))}
+      </PropertyList>
+      {announcements && (
+        <div className="mt-2 space-y-1 text-xs text-theme-text-tertiary">
+          {loading && <div>Loading announcing nodes…</div>}
+          {error && <div>Couldn't read which node announces this Service: {error}</div>}
+          {data && data.items.length === 0 && data.gaps.length === 0 && <div>MetalLB hasn't reported a node for this Service.</div>}
+          {data?.gaps.map((gap) => <div key={gap.mode}>{describeMetalLBAnnouncementGap(gap)}</div>)}
+          {data?.truncated && <div>More nodes report this Service than are shown.</div>}
+          {data?.items.some((a) => a.mode === 'bgp') && <div>BGP nodes and peers are as configured. MetalLB doesn't report whether the sessions are up.</div>}
+        </div>
+      )}
+    </Section>
+  )
+}
+
+export function ServiceRenderer({ data, onCopy, copied, endpointSlices, endpointSlicesLoading, endpointSlicesEnabled, endpointSlicesError, endpointSlicesTruncated, servicePodCounts, metalLBAnnouncements, onNavigate, renderPortAction, renderPortPanel }: ServiceRendererProps) {
   const spec = data.spec || {}
   const ports = spec.ports || []
   const lbIngress = data.status?.loadBalancer?.ingress || []
@@ -49,13 +95,16 @@ export function ServiceRenderer({ data, onCopy, copied, endpointSlices, endpoint
 
   const isLoadBalancer = spec.type === 'LoadBalancer'
   const isExternalName = spec.type === 'ExternalName'
+  const operationalIssuesShown = useOperationalIssuesShown()
   const lbPending = isLoadBalancer && lbIngress.length === 0
   const hasNoSelector = !spec.selector || Object.keys(spec.selector).length === 0
+
+  const pods = servicePodCounts?.counts[`${namespace}/${data.metadata?.name}`] && getServiceEndpointsStatus(data, { servicePodCounts })
 
   return (
     <>
       {/* LoadBalancer pending warning */}
-      {lbPending && (
+      {lbPending && !operationalIssuesShown && (
         <AlertBanner
           variant="warning"
           icon={Clock}
@@ -94,6 +143,10 @@ export function ServiceRenderer({ data, onCopy, copied, endpointSlices, endpoint
               copied={copied}
             />
           ))}
+          {lbPending && <Property label="Load Balancer" value="Pending" />}
+          {pods && (
+            <Property label="Pods" value={<Tooltip content={pods.hint}><span className={`badge-sm ${pods.color}`}>{pods.status}</span></Tooltip>} />
+          )}
           <Property label="Session Affinity" value={spec.sessionAffinity} />
           <Property label="External Traffic" value={spec.externalTrafficPolicy} />
           <Property label="Internal Traffic" value={spec.internalTrafficPolicy} />
@@ -101,6 +154,8 @@ export function ServiceRenderer({ data, onCopy, copied, endpointSlices, endpoint
           {spec.ipFamilies?.length > 0 && <Property label="IP Families" value={spec.ipFamilies.join(', ')} />}
         </PropertyList>
       </Section>
+
+      {isLoadBalancer && <MetalLBSection service={data} announcements={metalLBAnnouncements} onNavigate={onNavigate} />}
 
       {ports.length > 0 && (
         <Section title="Ports" defaultExpanded contentClassName="">
@@ -145,7 +200,8 @@ export function ServiceRenderer({ data, onCopy, copied, endpointSlices, endpoint
                         <div className="text-xs text-theme-text-tertiary mt-0.5">{slice.addressType || 'Unknown'} address type</div>
                       </div>
                       <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
-                        <span className={`badge-sm ${endpointSliceReadyClass(ready, endpoints.length)}`}>{ready}/{endpoints.length} ready</span>
+                        {/* A slice counts differently (one address family, terminating pods, unready pods it publishes), so it would contradict Pods above. */}
+                        {!pods && <span className={`badge-sm ${endpointSliceReadyClass(ready, endpoints.length)}`}>{ready}/{endpoints.length} ready</span>}
                         <span className="badge-sm bg-theme-elevated text-theme-text-secondary border border-theme-border">{addresses} addresses</span>
                       </div>
                     </div>
