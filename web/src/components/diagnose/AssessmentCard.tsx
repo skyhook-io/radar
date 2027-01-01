@@ -1126,7 +1126,7 @@ function DiagnosisResult({
               </p>
             )}
             <AIMarkdown
-              className="max-w-[100ch] text-sm [overflow-wrap:anywhere] [&_p]:my-0 [&_p]:max-w-prose [&_pre]:my-1.5"
+              className="max-w-[100ch] text-sm [overflow-wrap:anywhere] [&_p]:my-0 [&_pre]:my-1.5"
               codeActions={(code) => {
                 const command = code.trim();
                 if (!commands.includes(command)) return null;
