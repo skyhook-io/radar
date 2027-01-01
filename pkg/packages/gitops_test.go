@@ -207,6 +207,24 @@ func TestParseFluxHelmRelease_ChartRefUsesDeployedChart(t *testing.T) {
 	if len(rows) != 1 || rows[0].Contributor(SourceHelm) == nil || rows[0].Contributor(SourceFluxCD) == nil {
 		t.Errorf("one install must be one row with both sources, got %+v", rows)
 	}
+
+	const digestVersion = "1.4.2+0f3c9a1b7e"
+	d, _ = ParseFluxHelmRelease(release(entry(1, digestVersion, "deployed")))
+	rows = Aggregate(Sources{
+		Workloads: []Workload{{
+			Kind: "Deployment", Namespace: "pki", Name: "cert-manager",
+			Labels:      map[string]string{"helm.sh/chart": "cert-manager-1.4.2_0f3c9a1b7e"},
+			Annotations: map[string]string{"meta.helm.sh/release-name": "pki-certs", "meta.helm.sh/release-namespace": "pki"},
+		}},
+		GitOpsDeclarations: []Declaration{d},
+	})
+	if len(rows) != 1 {
+		t.Fatalf("got %d rows, want 1: %+v", len(rows), rows)
+	}
+	label, flux := rows[0].Contributor(SourceLabels), rows[0].Contributor(SourceFluxCD)
+	if label == nil || flux == nil || rows[0].Version != digestVersion || label.Version != digestVersion || flux.Version != digestVersion {
+		t.Errorf("the label and Flux must agree on %s, got %+v", digestVersion, rows[0])
+	}
 }
 
 func TestParseFluxKustomization(t *testing.T) {
