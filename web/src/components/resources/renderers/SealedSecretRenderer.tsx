@@ -1,5 +1,5 @@
 import { SealedSecretRenderer as BaseSealedSecretRenderer } from '@skyhook-io/k8s-ui/components/resources/renderers/SealedSecretRenderer'
-import type { ResourceRef } from '@skyhook-io/k8s-ui'
+import { useOperationalIssuesShown, type ResourceRef } from '@skyhook-io/k8s-ui'
 import { useResourceIssues } from '../../../api/client'
 import { useSealedSecretsController } from '../../../api/sealedSecrets'
 import { isRadarFeatureUnsupported } from '../../../api/radarFeatures'
@@ -12,6 +12,8 @@ export function SealedSecretRenderer({ data, onNavigate }: { data: any; onNaviga
   const unsupported = query.support === 'unsupported' || isRadarFeatureUnsupported(query.error, 'sealedSecretsController')
   const controller = unsupported ? undefined : query.data ?? (query.isError ? null : undefined)
   const { data: issues } = useResourceIssues('sealedsecrets', 'bitnami.com', data?.metadata?.namespace ?? '', data?.metadata?.name ?? '')
-  const explained = issues?.some(issue => issue.reason === 'Synced=False' && !!issue.action)
+  // The page can show no issues where this query finds one: a link without the API group.
+  const issuesShown = useOperationalIssuesShown()
+  const explained = issuesShown && issues?.some(issue => issue.reason === 'Synced=False' && !!issue.action)
   return <BaseSealedSecretRenderer data={data} onNavigate={onNavigate} controller={controller} explained={explained} />
 }

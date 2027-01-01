@@ -68,8 +68,10 @@ func explainSealedSecretDecrypt(iss *Issue, u *unstructured.Unstructured) {
 	}
 
 	iss.RawMessage = message
-	iss.Message, iss.MessageSource = fmt.Sprintf("The controller can't %s The Secret isn't created or updated.", failing), issuesapi.MessageSourceRadar
-	iss.Cause = fmt.Sprintf("The controller can't %s Likely causes: sealed with a different %s; sealed for another cluster or controller; or sealed with a key the controller no longer has. The Secret isn't created or updated until this is fixed; if it already exists, it keeps its old values. Correcting only the scope annotation may not make the controller try again; a restart does.", failing, mismatch)
+	// Past tense: after a restart the controller can keep an older message that
+	// names other keys, because it rewrites it only when Synced or the spec changes.
+	iss.Message, iss.MessageSource = fmt.Sprintf("The controller couldn't %s The Secret isn't created or updated.", failing), issuesapi.MessageSourceRadar
+	iss.Cause = fmt.Sprintf("The controller couldn't %s Likely causes: sealed with a different %s; sealed for another cluster or controller; or sealed with a key the controller no longer has. The Secret isn't created or updated until this is fixed; if it already exists, it keeps its old values. Correcting only the scope annotation may not make the controller try again; a restart does.", failing, mismatch)
 	// "Intended", because the annotation itself may be the mistake: re-sealing to
 	// match one that is too wide makes the value usable in more places.
 	iss.Action = fmt.Sprintf("Re-seal %s into this SealedSecret from plaintext, with its intended scope (currently %s) and the controller's current certificate, then check it with kubeseal --validate.%s", target, scope, next)
