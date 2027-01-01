@@ -353,6 +353,7 @@ Table-based resource browser with smart columns per resource kind.
 - Search by name, filter by status or problems (CrashLoopBackOff, ImagePullBackOff, etc.)
 - Add custom columns from any label or annotation — sortable, filterable, and resizable
 - Click any resource for YAML manifest, related resources, logs, and events
+- Read a pod's past logs from your cluster's Loki, including pods that are gone ([Loki](docs/integrations.md#loki))
 - Open **Logs** on a ReplicaSet, or press **L** on its resource row, to follow the Pods controlled by that revision during a rollout.
 - Pod logs list init containers, marked `(init)`, and open on the init container a Pod is stuck on, so a Pod that never starts still shows why
 - [Pod logs](docs/configuration.md#pod-logs) respect the selected time range. With a line count selected, an empty container after a restart can show its previous run.
