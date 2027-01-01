@@ -5,9 +5,11 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 
 	"github.com/skyhook-io/radar/pkg/configrefs"
+	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
@@ -15,8 +17,9 @@ import (
 // the DaemonSets behind it, and no other workload could back it.
 type IdleServiceBackend struct {
 	DaemonSets []*appsv1.DaemonSet
-	// InUse reports that something sends the Service traffic, so having no
-	// endpoints fails those requests whatever the reason.
+	// InUse reports that something sends the Service traffic, or that Radar
+	// can't read Ingresses to tell. Having no endpoints fails those requests
+	// whatever the reason.
 	InUse bool
 }
 
@@ -25,6 +28,10 @@ type IdleServiceBackend struct {
 func IdleBackendForService(cache *ResourceCache, svc *corev1.Service) *IdleServiceBackend {
 	if cache == nil || svc == nil || len(svc.Spec.Selector) == 0 || svc.Spec.Type == corev1.ServiceTypeExternalName ||
 		cache.Pods() == nil || !cache.KindCoversNamespace("pods", svc.Namespace) {
+		return nil
+	}
+	// Most empty Services have no such DaemonSet; skip the wider scan for them.
+	if idle, _, _ := matchingDaemonSets(cache, svc); len(idle) == 0 {
 		return nil
 	}
 	pods, err := cache.Pods().Pods(svc.Namespace).List(labels.SelectorFromSet(svc.Spec.Selector))
@@ -41,20 +48,57 @@ func idleServiceBackend(cache *ResourceCache, svc *corev1.Service, scan backingW
 	return &IdleServiceBackend{DaemonSets: scan.idleDaemonSets, InUse: serviceReceivesTraffic(cache, svc)}
 }
 
+// matchingDaemonSets splits the DaemonSets the Service selects. unsettled means
+// one is being deleted or has a status its controller hasn't refreshed.
+func matchingDaemonSets(cache *ResourceCache, svc *corev1.Service) (idle []*appsv1.DaemonSet, wantPods, unsettled bool) {
+	lister := cache.DaemonSets()
+	if lister == nil {
+		return nil, false, false
+	}
+	sel := labels.SelectorFromSet(svc.Spec.Selector)
+	daemonSets, _ := lister.DaemonSets(svc.Namespace).List(labels.Everything())
+	for _, ds := range daemonSets {
+		switch {
+		case !sel.Matches(labels.Set(ds.Spec.Template.Labels)):
+		case ds.Status.DesiredNumberScheduled > 0:
+			wantPods = true
+		case ds.DeletionTimestamp != nil || !health.DaemonSetMatchesNoNode(ds):
+			unsettled = true
+		default:
+			idle = append(idle, ds)
+		}
+	}
+	return idle, wantPods, unsettled
+}
+
+var routeKinds = []struct {
+	group    string
+	kinds    []string
+	backends func(*unstructured.Unstructured) []configrefs.PathRef
+}{
+	{"gateway.networking.k8s.io", gatewayRouteKinds, configrefs.GatewayRouteBackendServices},
+	{configrefs.TraefikGroup, []string{"IngressRoute", "IngressRouteTCP", "IngressRouteUDP"}, configrefs.TraefikBackendReferences},
+	{configrefs.TraefikLegacyGroup, []string{"IngressRoute", "IngressRouteTCP", "IngressRouteUDP"}, configrefs.TraefikBackendReferences},
+	{"projectcontour.io", []string{"HTTPProxy"}, configrefs.ContourBackendReferences},
+}
+
 // serviceReceivesTraffic reports a known sender: the Service's own external
-// address, an Ingress or Gateway API route, or a fail-closed admission webhook.
-// In-cluster clients that call the Service by name are not visible here.
+// address, an Ingress or route, or an admission webhook. In-cluster clients
+// that call the Service by name are not visible here.
 func serviceReceivesTraffic(cache *ResourceCache, svc *corev1.Service) bool {
 	if svc.Spec.Type == corev1.ServiceTypeLoadBalancer || svc.Spec.Type == corev1.ServiceTypeNodePort || len(svc.Spec.ExternalIPs) > 0 {
 		return true
 	}
 	target := resourceid.Ref{Kind: "Service", Namespace: svc.Namespace, Name: svc.Name}
-	if lister := cache.Ingresses(); lister != nil {
-		ingresses, _ := lister.Ingresses(svc.Namespace).List(labels.Everything())
-		for _, ing := range ingresses {
-			if slices.ContainsFunc(configrefs.IngressBackendServiceRefs(ing), func(ref configrefs.PathRef) bool { return ref.Ref == target }) {
-				return true
-			}
+	isTarget := func(ref configrefs.PathRef) bool { return ref.Ref == target }
+	lister := cache.Ingresses()
+	if lister == nil || !cache.KindCoversNamespace("ingresses", svc.Namespace) {
+		return true // an Ingress Radar can't read may route here
+	}
+	ingresses, _ := lister.Ingresses(svc.Namespace).List(labels.Everything())
+	for _, ing := range ingresses {
+		if slices.ContainsFunc(configrefs.IngressBackendServiceRefs(ing), isTarget) {
+			return true
 		}
 	}
 
@@ -63,21 +107,21 @@ func serviceReceivesTraffic(cache *ResourceCache, svc *corev1.Service) bool {
 	if dynamic == nil || discovery == nil {
 		return false
 	}
-	for _, kind := range gatewayRouteKinds {
-		gvr, ok := discovery.GetGVRWithGroup(kind, "gateway.networking.k8s.io")
-		if !ok {
-			continue
-		}
-		routes, _ := dynamic.ListWatchedReadOnly(gvr)
-		for _, route := range routes {
-			found := false
-			configrefs.VisitGatewayRouteBackendServices(route, func(ref configrefs.PathRef) { found = found || ref.Ref == target })
-			if found {
-				return true
+	for _, family := range routeKinds {
+		for _, kind := range family.kinds {
+			gvr, ok := discovery.GetGVRWithGroup(kind, family.group)
+			if !ok {
+				continue
+			}
+			routes, _ := dynamic.ListWatchedReadOnly(gvr)
+			for _, route := range routes {
+				if slices.ContainsFunc(family.backends(route), isTarget) {
+					return true
+				}
 			}
 		}
 	}
 	return slices.ContainsFunc(AdmissionWebhookServiceReferencesWatched(dynamic, discovery), func(ref AdmissionWebhookServiceReference) bool {
-		return ref.ServiceNamespace == svc.Namespace && ref.ServiceName == svc.Name && ref.FailurePolicy == "Fail"
+		return ref.ServiceNamespace == svc.Namespace && ref.ServiceName == svc.Name
 	})
 }

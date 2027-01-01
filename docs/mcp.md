@@ -1904,8 +1904,8 @@ in `serviceSummary.daemonSetsWithNoMatchingNodes` instead of warning
 Radar concludes this only when the DaemonSet's status is current and no other
 Deployment, StatefulSet, DaemonSet or Rollout matches the selector. The warning stays
 when something is known to send the Service traffic: an external address (LoadBalancer,
-NodePort, `externalIPs`), an Ingress or a Gateway API route. Behind a fail-closed
-admission webhook it is critical.
+NodePort, `externalIPs`), an Ingress, a Gateway API, Traefik or Contour route, or an
+admission webhook. Behind a fail-closed webhook it is critical.
 
 Radar raises a `service_mixed_backends` warning, never critical, and resource
 context adds the `mixed_backends` warning with the same sentence in

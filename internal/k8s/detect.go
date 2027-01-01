@@ -2519,8 +2519,7 @@ func scanBackingWorkloads(cache *ResourceCache, svc *corev1.Service) backingWork
 	// (preserving today's default-install reading), whereas a dormant verdict that
 	// rests ONLY on the Rollout cache needs that cache to have finished syncing -
 	// an incomplete Rollout scan could still be hiding an active sibling.
-	var sawActive, sawDormantTyped, sawDormantRollout, sawUnknownMatching, sawUnsettledDaemonSet bool
-	var idleDaemonSets []*appsv1.DaemonSet
+	var sawActive, sawDormantTyped, sawDormantRollout, sawUnknownMatching bool
 
 	if dl := cache.Deployments(); dl != nil {
 		deps, _ := dl.Deployments(svc.Namespace).List(labels.Everything())
@@ -2549,21 +2548,9 @@ func scanBackingWorkloads(cache *ResourceCache, svc *corev1.Service) backingWork
 		}
 	}
 
-	if dsl := cache.DaemonSets(); dsl != nil {
-		dss, _ := dsl.DaemonSets(svc.Namespace).List(labels.Everything())
-		for _, ds := range dss {
-			switch {
-			case !sel.Matches(labels.Set(ds.Spec.Template.Labels)):
-			case ds.Status.DesiredNumberScheduled > 0:
-				sawActive = true
-			case ds.DeletionTimestamp != nil || !health.DaemonSetMatchesNoNode(ds):
-				sawUnsettledDaemonSet = true
-			default:
-				idleDaemonSets = append(idleDaemonSets, ds)
-			}
-		}
-	}
-	if sawUnsettledDaemonSet {
+	idleDaemonSets, daemonSetWantsPods, daemonSetUnsettled := matchingDaemonSets(cache, svc)
+	sawActive = sawActive || daemonSetWantsPods
+	if daemonSetUnsettled {
 		idleDaemonSets = nil
 	}
 

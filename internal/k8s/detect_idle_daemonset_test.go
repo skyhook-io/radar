@@ -47,6 +47,14 @@ func routeTo(namespace, service string) *unstructured.Unstructured {
 	}}
 }
 
+func traefikRouteTo(namespace, service string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "traefik.io/v1alpha1", "kind": "IngressRoute",
+		"metadata": map[string]any{"name": "front", "namespace": namespace},
+		"spec":     map[string]any{"routes": []any{map[string]any{"services": []any{map[string]any{"name": service}}}}},
+	}}
+}
+
 func webhookTo(namespace, service, failurePolicy string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingWebhookConfiguration",
@@ -62,11 +70,13 @@ func watchTrafficSources(t *testing.T, objects []runtime.Object) {
 	t.Helper()
 	gvrs := map[schema.GroupVersionResource]string{
 		{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}:                         "HTTPRouteList",
+		{Group: "traefik.io", Version: "v1alpha1", Resource: "ingressroutes"}:                               "IngressRouteList",
 		{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingwebhookconfigurations"}: "ValidatingWebhookConfigurationList",
 	}
 	verbs := []string{"list", "watch"}
 	if err := InitTestDynamicResourceCache(dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), gvrs, objects...), []APIResource{
 		{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute", Name: "httproutes", Namespaced: true, Verbs: verbs},
+		{Group: "traefik.io", Version: "v1alpha1", Kind: "IngressRoute", Name: "ingressroutes", Namespaced: true, Verbs: verbs},
 		{Group: "admissionregistration.k8s.io", Version: "v1", Kind: "ValidatingWebhookConfiguration", Name: "validatingwebhookconfigurations", Verbs: verbs},
 	}); err != nil {
 		t.Fatal(err)
@@ -108,8 +118,10 @@ func TestServiceBehindDaemonSetWithNoMatchingNodes(t *testing.T) {
 		{name: "behind an Ingress", objects: []runtime.Object{idleDaemonSet(0), ingressTo("api")}, wantSeverity: "warning", wantReason: DaemonSetNoNodesReason, wantIdle: true},
 		{name: "beside an Ingress to another Service", objects: []runtime.Object{idleDaemonSet(0), ingressTo("web")}, wantSeverity: "info", wantReason: DaemonSetNoNodesReason, wantIdle: true},
 		{name: "behind a route in another namespace", objects: []runtime.Object{idleDaemonSet(0)}, dynamic: []runtime.Object{routeTo("prod", "api")}, wantSeverity: "warning", wantReason: DaemonSetNoNodesReason, wantIdle: true},
+		{name: "behind a Traefik route", objects: []runtime.Object{idleDaemonSet(0)}, dynamic: []runtime.Object{traefikRouteTo("prod", "api")}, wantSeverity: "warning", wantReason: DaemonSetNoNodesReason, wantIdle: true},
+		{name: "beside a webhook to another Service", objects: []runtime.Object{idleDaemonSet(0)}, dynamic: []runtime.Object{webhookTo("prod", "web", "Fail")}, wantSeverity: "info", wantReason: DaemonSetNoNodesReason, wantIdle: true},
 		{name: "behind a fail-closed webhook", objects: []runtime.Object{idleDaemonSet(0)}, dynamic: []runtime.Object{webhookTo("prod", "api", "Fail")}, wantSeverity: "warning", wantReason: DaemonSetNoNodesReason, wantIdle: true},
-		{name: "behind a fail-open webhook", objects: []runtime.Object{idleDaemonSet(0)}, dynamic: []runtime.Object{webhookTo("prod", "api", "Ignore")}, wantSeverity: "info", wantReason: DaemonSetNoNodesReason, wantIdle: true},
+		{name: "behind a fail-open webhook", objects: []runtime.Object{idleDaemonSet(0)}, dynamic: []runtime.Object{webhookTo("prod", "api", "Ignore")}, wantSeverity: "warning", wantReason: DaemonSetNoNodesReason, wantIdle: true},
 		{name: "status not refreshed", objects: []runtime.Object{edited(func(d *appsv1.DaemonSet) { d.Generation = 2 })}, wantSeverity: "warning", wantReason: SelectorMatchesNoPodsReason},
 		{name: "being deleted", objects: []runtime.Object{edited(func(d *appsv1.DaemonSet) {
 			d.DeletionTimestamp = &metav1.Time{Time: time.Now()}

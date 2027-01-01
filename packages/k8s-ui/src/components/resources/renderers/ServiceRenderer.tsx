@@ -130,7 +130,7 @@ export function ServiceRenderer({ data, onCopy, copied, endpointSlices, endpoint
                 <ResourceLink name={name} kind="daemonsets" group="apps" namespace={namespace} onNavigate={onNavigate} />
               </Fragment>
             ))}
-            , so this Service has no endpoints. That's normal if the cluster has no such nodes. Otherwise check the node selector, affinity and tolerations.
+            , so this Service has no endpoints. If you expect it to run here, check its node selector, affinity and tolerations.
           </>}
         />
       )}
