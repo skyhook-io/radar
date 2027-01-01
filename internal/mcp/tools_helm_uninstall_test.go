@@ -42,7 +42,7 @@ func TestManageHelmUninstallWithADeniedResource(t *testing.T) {
 	for _, want := range []string{
 		"1 of the release's 3 resources couldn't be deleted",
 		`User "helm-reviewer" cannot delete resource "httproutes"`,
-		"deleted or started deleting the other 2",
+		"The other 2 are deleted or being deleted",
 		"history are still stored",
 	} {
 		if !strings.Contains(err.Error(), want) {
@@ -81,6 +81,7 @@ func TestUninstallAccessSummary(t *testing.T) {
 		{"nothing to delete", helm.MCPUninstallPreview{}, nil, "permission"},
 		{"nothing missing", helm.MCPUninstallPreview{Delete: refs("a")}, []string{"No missing delete permission", "weren't checked"}, "WARNING"},
 		{"unchecked", helm.MCPUninstallPreview{Delete: refs("a", "b"), Unchecked: refs("b")}, []string{"1 of the 2 resources couldn't be checked"}, "No missing"},
+		{"everything denied", helm.MCPUninstallPreview{Delete: refs("a"), CannotDelete: refs("a")}, []string{"may not delete 1 of the 1"}, "would delete the others"},
 		{"unknown kind deletes nothing", helm.MCPUninstallPreview{Delete: refs("a", "b"), UnknownKind: refs("a"), CannotDelete: refs("b")}, []string{"without deleting any resource", "can't finish"}, "would delete the others"},
 	} {
 		got := uninstallAccessSummary(&tt.preview)

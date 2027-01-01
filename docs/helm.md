@@ -265,8 +265,8 @@ cause and uninstall again, or have someone who may delete every resource do it.
 Deleting the leftover by hand isn't enough if your account lacks the permission:
 Kubernetes checks it even for an object that is already gone.
 
-If a kind in the release is no longer served, usually because its CRD was removed,
-Helm stops before it deletes anything.
+If Helm can't find a resource's kind in the cluster, usually because the CRD was removed,
+it stops before it deletes anything.
 
 Over REST, both cases carry `error_code: "uninstall_incomplete"`, with status 403
 when every failure was a refusal and 500 otherwise. A 403 without that code means

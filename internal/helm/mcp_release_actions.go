@@ -234,8 +234,8 @@ type MCPUninstallPreview struct {
 	Kept        []ResourceRef
 	// CannotDelete, UnknownKind and Unchecked are the parts of Delete that
 	// would or might stop the uninstall: the caller may not delete them,
-	// Kubernetes doesn't currently list their kind (Helm then deletes none of
-	// the release's resources), or the check got no answer.
+	// Helm can't find their kind and version in the cluster (it then deletes
+	// none of the release's resources), or the check got no answer.
 	CannotDelete []ResourceRef
 	UnknownKind  []ResourceRef
 	Unchecked    []ResourceRef

@@ -486,15 +486,15 @@ func uninstallPurgedDespiteError(ctx context.Context, client *helm.Client, in ma
 func uninstallIncompleteForAgent(incomplete *helm.UninstallIncompleteError, err error) error {
 	outcome := "No resource of the release was deleted, but pre-delete hooks may have run"
 	if others := incomplete.Requested - len(incomplete.Failures); others > 0 {
-		outcome = fmt.Sprintf("Helm deleted or started deleting the other %d", others)
+		outcome = fmt.Sprintf("The other %d are deleted or being deleted", others)
 	} else if incomplete.Requested > 0 {
-		outcome = "Helm tried every resource and deleted none"
+		outcome = "Helm tried every resource and confirmed no deletion"
 	}
 	return fmt.Errorf("Helm %w. %s. The release and its history are still stored, normally as uninstalling, and manage_helm refuses a release in that state. To finish, fix the cause, then have someone allowed to delete every resource uninstall again in Radar's UI or with the Helm CLI. Deleting a refused resource by hand isn't enough: Kubernetes refuses a caller without permission even when the object is gone", err, outcome)
 }
 
 func helmUninstallPreviewResult(in manageHelmInput, status, token string, preview *helm.MCPUninstallPreview) (*mcp.CallToolResult, any, error) {
-	message := fmt.Sprintf("%sRelease status: %s. resources are deleted; kept are left in place by helm.sh/resource-policy; deleteHooks run, each removed per its deletePolicies. A failing pre-delete hook stops the uninstall before anything is deleted; a failing post-delete hook doesn't, and history is still purged. If Kubernetes refuses to delete a resource, Helm still deletes the others, then stops and keeps the history; otherwise the history is purged, so the release can't be rolled back afterwards, and deletion itself can still be in progress. Resources created by controllers, PVCs from StatefulSet templates and external data aren't listed; hook contents aren't enumerated. Review, then call again with confirm.", uninstallAccessSummary(preview), status)
+	message := fmt.Sprintf("%sRelease status: %s. resources are deleted; kept are left in place by helm.sh/resource-policy; deleteHooks run, each removed per its deletePolicies. A failing pre-delete hook stops the uninstall before anything is deleted; a failing post-delete hook doesn't, and history is still purged. If Kubernetes refuses to delete a resource, Helm still deletes the others, then stops and keeps the history; otherwise the history is purged, so the release can't be rolled back afterwards, and deletion itself can still be in progress. Resources created by controllers, PVCs from StatefulSet templates and external data aren't listed; hook contents aren't enumerated. Review, then call again with confirm if the uninstall should go ahead.", uninstallAccessSummary(preview), status)
 	if preview.HistoryOnly {
 		message = "The release is already uninstalled with its history kept. Uninstall only purges the stored history: no hooks run and no resources are deleted. Review, then call again with confirm."
 	}
@@ -516,11 +516,11 @@ func uninstallAccessSummary(preview *helm.MCPUninstallPreview) string {
 	}
 	var out strings.Builder
 	if n := len(preview.UnknownKind); n > 0 {
-		fmt.Fprintf(&out, "WARNING: this uninstall would fail without deleting any resource, though pre-delete hooks would run: the cluster doesn't currently serve the kind of %d of them (unknownKind), usually because its CRD was removed. Fix that before confirming. ", n)
+		fmt.Fprintf(&out, "WARNING: this uninstall would fail without deleting any resource, though pre-delete hooks would run: Helm can't find the kind and API version of %d of them in the cluster (unknownKind), usually because the CRD was removed. Fix that before confirming. ", n)
 	}
 	if n := len(preview.CannotDelete); n > 0 {
 		fmt.Fprintf(&out, "WARNING: this caller may not delete %d of the %d resources (cannotDelete), so the uninstall can't finish. ", n, len(preview.Delete))
-		if len(preview.UnknownKind) == 0 {
+		if len(preview.UnknownKind) == 0 && n < len(preview.Delete) {
 			out.WriteString("Helm would delete the others, then stop, leaving the release half removed. Tell the user and don't confirm unless they accept that; otherwise get the permission first or have someone who has it uninstall. ")
 		}
 	}

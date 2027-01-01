@@ -164,7 +164,7 @@ func (p *MCPUninstallPreview) checkUninstallAccess(ctx context.Context, cfg *act
 		err     error
 	}
 	kinds := map[schema.GroupVersionKind]mapped{}
-	type target struct{ group, resource, namespace string }
+	type target struct{ group, version, resource, namespace string }
 	targets := map[target][]ResourceRef{}
 	for _, ref := range p.Delete {
 		gvk := schema.FromAPIVersionAndKind(ref.APIVersion, ref.Kind)
@@ -184,7 +184,7 @@ func (p *MCPUninstallPreview) checkUninstallAccess(ctx context.Context, cfg *act
 			p.Unchecked = append(p.Unchecked, ref)
 			continue
 		}
-		t := target{group: mapping.Resource.Group, resource: mapping.Resource.Resource}
+		t := target{group: mapping.Resource.Group, version: mapping.Resource.Version, resource: mapping.Resource.Resource}
 		if mapping.Scope.Name() == meta.RESTScopeNameNamespace {
 			t.namespace = ref.Namespace
 		}
@@ -202,7 +202,7 @@ func (p *MCPUninstallPreview) checkUninstallAccess(ctx context.Context, cfg *act
 			return k8s.ReasonCheckFailed
 		}
 		got, err := client.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authv1.SelfSubjectAccessReview{Spec: authv1.SelfSubjectAccessReviewSpec{
-			ResourceAttributes: &authv1.ResourceAttributes{Verb: "delete", Group: t.group, Resource: t.resource, Namespace: t.namespace, Name: name},
+			ResourceAttributes: &authv1.ResourceAttributes{Verb: "delete", Group: t.group, Version: t.version, Resource: t.resource, Namespace: t.namespace, Name: name},
 		}}, metav1.CreateOptions{})
 		if err != nil {
 			return k8s.ReasonCheckFailed

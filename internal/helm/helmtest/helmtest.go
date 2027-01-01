@@ -4,6 +4,7 @@ package helmtest
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -77,8 +78,11 @@ func New(t *testing.T, manifest string, hooks ...*release.Hook) *API {
 func (a *API) Stored() *release.Release {
 	a.t.Helper()
 	rel, err := driver.NewSecrets(a.secrets).Get("sh.helm.release.v1." + Release + ".v1")
-	if err != nil {
+	if errors.Is(err, driver.ErrReleaseNotFound) {
 		return nil
+	}
+	if err != nil {
+		a.t.Fatal(err)
 	}
 	return rel
 }

@@ -298,7 +298,7 @@ release before retrying.
   stored in the release's revisions and those in the call's `values`.
 - The uninstall preview checks the caller's permission to delete each resource.
   `cannotDelete` lists those Kubernetes would refuse, `unknownKind` those whose
-  kind the cluster doesn't serve, and `deleteUnchecked` those the check got no
+  kind and API version Helm can't find in the cluster, and `deleteUnchecked` those the check got no
   answer for. Either of the first two stops the uninstall: `cannotDelete` after
   Helm deleted the other resources, `unknownKind` before it deletes any. Settle
   them before confirming. Admission policies, hooks and Helm's release Secrets aren't
