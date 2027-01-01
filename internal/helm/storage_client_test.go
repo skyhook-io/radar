@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
@@ -62,6 +63,24 @@ func TestStandaloneClientReadsReleaseStorageOnItsOwnCluster(t *testing.T) {
 	}
 	if radarLists.Load() != 0 || ownLists.Load() != 3 {
 		t.Fatalf("release storage lists: Radar's cluster %d, the client's own %d; want 0 and 3", radarLists.Load(), ownLists.Load())
+	}
+}
+
+// One namespace Radar protects must not cost the others their upgrade hints, or
+// put a failure banner on the Helm page for everyone who can see it.
+func TestBatchUpgradeCheckSkipsRadarsProtectedNamespace(t *testing.T) {
+	cluster, lists := countingHelmStorage(t)
+	t.Cleanup(k8s.SetTestProtectedNamespace(cluster.URL, "radar"))
+	c := NewStandaloneClient(&rest.Config{Host: cluster.URL})
+	user := &pkgauth.User{Username: "dev"}
+	if _, err := c.BatchCheckUpgradesAsUser(t.Context(), "radar", user); err == nil || !k8s.IsBlockedRefusal(err.Error()) {
+		t.Fatalf("reading the protected namespace: %v, want Radar's refusal", err)
+	}
+	if _, err := c.BatchCheckUpgradesAcrossNamespaces(t.Context(), []string{"radar", "shop"}, user); err != nil {
+		t.Fatal(err)
+	}
+	if got := lists.Load(); got != 1 {
+		t.Fatalf("release storage lists = %d, want 1 (shop only)", got)
 	}
 }
 

@@ -374,7 +374,7 @@ const observedUnhealthy = (r: ObservedHelmRelease) => r.resourceHealth === 'degr
 const observedTip = (r: ObservedHelmRelease) => `Namespace ${r.namespace} · ${formatCount(r.resourceCount ?? 0)} objects with Helm’s labels · release status not read`
 const observedReason = (r: ObservedHelmRelease) => observedUnhealthy(r) ? (r.healthIssue ?? r.healthSummary ?? `resources ${r.resourceHealth}`) : r.chart && r.chart !== r.name ? `${r.chart} ${r.chartVersion ?? ''}`.trim() : (r.chartVersion ?? '')
 
-const OBSERVED_DETAIL = 'Listed from the labels Helm puts on objects. Helm’s own records are Secrets, which can’t be read here, so a failed or pending release isn’t shown as one.'
+const OBSERVED_DETAIL = 'Listed from the labels Helm puts on objects. Helm’s own records are Secrets, which weren’t read here, so a failed or pending release isn’t shown as one.'
 
 // Releases found from the labels and annotations Helm puts on objects. Their
 // Helm status (failed, pending) is in Helm's own records, which weren't read,
