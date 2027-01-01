@@ -6,6 +6,7 @@ import { createListRefetchInterval, normalizeResourceList, type ResourceListBody
 import type { CascadeDetail } from '@skyhook-io/k8s-ui/components/ui/ForceDeleteConfirmDialog'
 import type { AccessReason, DeleteAccess } from '@skyhook-io/k8s-ui/types'
 import { canonicalResourceGroup } from '@skyhook-io/k8s-ui/utils/api-resources'
+import { isBlockedInRadarError } from '@skyhook-io/k8s-ui/types/fetch-error'
 import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
 import type { ReadGap, ReadNameSet } from '@skyhook-io/k8s-ui/types/read-coverage'
 import type { ClusterScope } from '@skyhook-io/k8s-ui/types/cluster-scope'
@@ -7470,10 +7471,11 @@ export function useHelmInventory(namespaces: string[] = [], options?: { poll?: b
   });
 }
 
-// Kubernetes refused the caller's own read of Helm's storage. Other 403s on the
-// same route mean something else, and a Radar without inventory sends no code.
+// Kubernetes refused the caller's own read of Helm's storage, or Radar refused
+// it in the namespace it protects. Other 403s on the same route mean something
+// else, and a Radar without inventory sends no code.
 export function isHelmReleaseReadDenied(error: unknown): boolean {
-  return isForbiddenError(error) && (error as ApiError).data?.error_code === "release_read_denied";
+  return isForbiddenError(error) && ((error as ApiError).data?.error_code === "release_read_denied" || isBlockedInRadarError(error));
 }
 
 // Radar didn't read Helm's storage because its Secret collection is turned off

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,9 +11,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-
-	"github.com/skyhook-io/radar/internal/k8s"
-	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 )
 
 func inventoryRouter(h *Handlers) http.Handler {
@@ -87,25 +83,6 @@ func TestWriteGetReleaseErrorTagsOnlyTheCallersDenial(t *testing.T) {
 				t.Fatalf("status %d code %q, want %d %q", rec.Code, body["error_code"], tc.status, tc.wantCode)
 			}
 		})
-	}
-}
-
-// A shared link into Radar's own namespace opens the release from its objects,
-// and the refusal still says why for a client that only reads the message.
-func TestWriteGetReleaseErrorTagsTheProtectedNamespace(t *testing.T) {
-	t.Cleanup(k8s.SetTestProtectedNamespace("https://cluster.test", "radar"))
-	refusal, blocked := k8s.BlockedRefusal(&pkgauth.User{Username: "dev"}, "radar", "list", "", "secrets", "", "")
-	if !blocked {
-		t.Fatal("the protected namespace isn't blocked")
-	}
-	rec := httptest.NewRecorder()
-	writeGetReleaseError(rec, fmt.Errorf("failed to get release: %s", refusal))
-	var body map[string]string
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatal(err)
-	}
-	if rec.Code != http.StatusForbidden || body["error_code"] != ReleaseReadDeniedCode || body["error"] != refusal {
-		t.Fatalf("status %d body %v, want 403 %q with %q", rec.Code, body, ReleaseReadDeniedCode, refusal)
 	}
 }
 

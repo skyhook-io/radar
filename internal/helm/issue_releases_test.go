@@ -587,6 +587,39 @@ func TestAddUnreadNamespaces(t *testing.T) {
 	}
 }
 
+// Radar's own namespace is unread for everyone, so it neither blurs the reason
+// the others failed for nor is counted among them.
+func TestProtectedNamespaceGetsItsOwnUncheckedEntry(t *testing.T) {
+	t.Cleanup(k8s.SetTestProtectedNamespace("https://cluster.test", "radar"))
+	refusal, _ := k8s.BlockedRefusal(&pkgauth.User{Username: "dev"}, "radar", "list", "", "secrets", "", "")
+	blocked := errors.New(refusal)
+	denied := apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "", fmt.Errorf("denied"))
+	entry := func(reason issuesapi.UncheckedReason, namespaces ...string) issuesapi.UncheckedSource {
+		return issuesapi.UncheckedSource{Source: issuesapi.UncheckedSourceHelm, Reason: reason, Namespaces: namespaces}
+	}
+	own := entry(issuesapi.UncheckedReasonNamespaceProtected, "radar")
+	both := []issuesapi.UncheckedSource{entry(issuesapi.UncheckedReasonCallerAccessDenied, "team-b"), own}
+	for _, tc := range []struct {
+		name   string
+		err    error
+		unread []string
+		want   []issuesapi.UncheckedSource
+	}{
+		{"alone", &PartialReadError{Namespaces: []string{"radar"}, Err: blocked, Errs: []error{blocked}}, nil, []issuesapi.UncheckedSource{own}},
+		{"read refused beside a denial", &PartialReadError{Namespaces: []string{"radar", "team-b"}, Err: blocked, Errs: []error{blocked, denied}}, nil, both},
+		{"read refused, another left out", &PartialReadError{Namespaces: []string{"radar"}, Err: blocked, Errs: []error{blocked}}, []string{"team-b"}, both},
+		{"both left out", nil, []string{"radar", "team-b"}, both},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			unchecked, incomplete := IssueReadUnchecked(t.Context(), tc.err)
+			unchecked, _ = AddUnreadNamespaces(unchecked, incomplete, tc.unread, true)
+			if got := SplitProtected(unchecked); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
 // With Secret collection off, Radar's own identities never read Helm's
 // storage: the check is reported unchecked for that reason, not as a denial
 // of the caller, while a person's read still goes through their own access.

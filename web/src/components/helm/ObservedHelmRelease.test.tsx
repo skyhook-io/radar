@@ -608,4 +608,8 @@ describe('isHelmReleaseReadDenied', () => {
     expect(isHelmReleaseReadDenied(new ApiError('no', 403, { error_code: 'other' }))).toBe(false)
     expect(isHelmReleaseReadDenied(new ApiError('no', 500, { error_code: 'release_read_denied' }))).toBe(false)
   })
+
+  it('matches Radar refusing its own namespace, so a shared link there opens the release from its objects', () => {
+    expect(isHelmReleaseReadDenied(new ApiError('Blocked in Radar: you can\'t read Secrets in namespace "radar" here. Use kubectl, or ask a cluster admin.', 403))).toBe(true)
+  })
 })
