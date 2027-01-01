@@ -1067,7 +1067,7 @@ func DetectMissingGatewayRefs(cache *ResourceCache, dynamicCache *DynamicResourc
 	now := time.Now()
 	getReferenceGrants := gatewayReferenceGrantGetter(dynamicCache, discovery)
 	var out []Detection
-	for _, kind := range []string{"HTTPRoute", "GRPCRoute", "TCPRoute", "TLSRoute", "UDPRoute"} {
+	for _, kind := range gatewayRouteKinds {
 		gvr, ok := discovery.GetGVRWithGroup(kind, "gateway.networking.k8s.io")
 		if !ok {
 			continue
@@ -1094,6 +1094,8 @@ func DetectMissingGatewayRefs(cache *ResourceCache, dynamicCache *DynamicResourc
 	}
 	return out
 }
+
+var gatewayRouteKinds = []string{"HTTPRoute", "GRPCRoute", "TCPRoute", "TLSRoute", "UDPRoute"}
 
 type referenceGrantGetter func(namespace string) ([]*unstructured.Unstructured, bool)
 

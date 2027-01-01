@@ -1385,11 +1385,11 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 		} else if selectorMatchesSucceededPod(svc, pods) {
 			reason = SelectorMatchesOnlyCompletedPodsReason
 			message = "selector matches finished Job pods, which are not routable endpoints"
-		} else if len(scan.idleDaemonSets(cache, svc)) > 0 {
+		} else if idle := idleServiceBackend(cache, svc, scan); idle != nil {
 			reason = DaemonSetNoNodesReason
 			message = "no node currently matches the DaemonSet that runs this Service's pods (node selector, affinity or taints), so it has no endpoints"
 			fingerprint = DaemonSetNoNodesFingerprint
-			if !health.ServiceExposedOutsideCluster(svc) {
+			if !idle.InUse {
 				severity = "info"
 			}
 		} else {
@@ -2494,41 +2494,10 @@ type backingWorkloadScan struct {
 	// active: a matching workload that wants pods was observed.
 	active  bool
 	outcome rolloutLookupOutcome
-}
-
-// idleDaemonSets returns the DaemonSets that explain a Service selecting no
-// pods, or nil when the scan saw, or could not rule out, another workload.
-// An unreadable Rollout list doesn't veto, as it doesn't for a Deployment at 0.
-func (s backingWorkloadScan) idleDaemonSets(cache *ResourceCache, svc *corev1.Service) []*appsv1.DaemonSet {
-	if cache == nil || s.scaledToZero || s.active || s.outcome == rolloutLookupScopeUnverifiable || s.outcome == rolloutLookupRefUnresolved {
-		return nil
-	}
-	dsl, dl, sl := cache.DaemonSets(), cache.Deployments(), cache.StatefulSets()
-	if dsl == nil || dl == nil || sl == nil {
-		return nil
-	}
-	daemonSets, dsErr := dsl.DaemonSets(svc.Namespace).List(labels.Everything())
-	deployments, dErr := dl.Deployments(svc.Namespace).List(labels.Everything())
-	statefulSets, sErr := sl.StatefulSets(svc.Namespace).List(labels.Everything())
-	if dsErr != nil || dErr != nil || sErr != nil {
-		return nil
-	}
-	return health.IdleDaemonSetsForService(svc, daemonSets, deployments, statefulSets)
-}
-
-// ServiceIdleDaemonSets returns the DaemonSets that explain why a Service has no
-// endpoints: no node matches them and nothing else could back the Service. It
-// returns nil when the Service selects any pod or the reason can't be established.
-func ServiceIdleDaemonSets(cache *ResourceCache, svc *corev1.Service) []*appsv1.DaemonSet {
-	if cache == nil || svc == nil || len(svc.Spec.Selector) == 0 || svc.Spec.Type == corev1.ServiceTypeExternalName ||
-		cache.Pods() == nil || !cache.KindCoversNamespace("pods", svc.Namespace) {
-		return nil
-	}
-	pods, err := cache.Pods().Pods(svc.Namespace).List(labels.SelectorFromSet(svc.Spec.Selector))
-	if err != nil || len(pods) > 0 {
-		return nil
-	}
-	return scanBackingWorkloads(cache, svc).idleDaemonSets(cache, svc)
+	// idleDaemonSets are the matching DaemonSets no node matches, set only when
+	// no other matching workload was seen. Like a Deployment at 0, they are
+	// trusted even when Rollouts can't be listed.
+	idleDaemonSets []*appsv1.DaemonSet
 }
 
 func scanBackingWorkloads(cache *ResourceCache, svc *corev1.Service) backingWorkloadScan {
@@ -2550,7 +2519,8 @@ func scanBackingWorkloads(cache *ResourceCache, svc *corev1.Service) backingWork
 	// (preserving today's default-install reading), whereas a dormant verdict that
 	// rests ONLY on the Rollout cache needs that cache to have finished syncing -
 	// an incomplete Rollout scan could still be hiding an active sibling.
-	var sawActive, sawDormantTyped, sawDormantRollout, sawUnknownMatching bool
+	var sawActive, sawDormantTyped, sawDormantRollout, sawUnknownMatching, sawUnsettledDaemonSet bool
+	var idleDaemonSets []*appsv1.DaemonSet
 
 	if dl := cache.Deployments(); dl != nil {
 		deps, _ := dl.Deployments(svc.Namespace).List(labels.Everything())
@@ -2582,10 +2552,19 @@ func scanBackingWorkloads(cache *ResourceCache, svc *corev1.Service) backingWork
 	if dsl := cache.DaemonSets(); dsl != nil {
 		dss, _ := dsl.DaemonSets(svc.Namespace).List(labels.Everything())
 		for _, ds := range dss {
-			if ds.Status.DesiredNumberScheduled > 0 && sel.Matches(labels.Set(ds.Spec.Template.Labels)) {
+			switch {
+			case !sel.Matches(labels.Set(ds.Spec.Template.Labels)):
+			case ds.Status.DesiredNumberScheduled > 0:
 				sawActive = true
+			case ds.DeletionTimestamp != nil || !health.DaemonSetMatchesNoNode(ds):
+				sawUnsettledDaemonSet = true
+			default:
+				idleDaemonSets = append(idleDaemonSets, ds)
 			}
 		}
+	}
+	if sawUnsettledDaemonSet {
+		idleDaemonSets = nil
 	}
 
 	// Argo Rollouts are a Deployment-shaped CRD with their own spec.replicas, read
@@ -2651,12 +2630,12 @@ func scanBackingWorkloads(cache *ResourceCache, svc *corev1.Service) backingWork
 		// outcome; an untrustworthy (not-yet-synced) empty read stays transient so
 		// the caller keeps the warning framing until the next poll.
 		if rolloutListOutcome != rolloutLookupConclusive {
-			return backingWorkloadScan{outcome: rolloutListOutcome}
+			return backingWorkloadScan{outcome: rolloutListOutcome, idleDaemonSets: idleDaemonSets}
 		}
 		if !rolloutNamespaceSynced(conn, svc.Namespace) {
-			return backingWorkloadScan{outcome: rolloutLookupTransient}
+			return backingWorkloadScan{outcome: rolloutLookupTransient, idleDaemonSets: idleDaemonSets}
 		}
-		return backingWorkloadScan{outcome: rolloutLookupConclusive}
+		return backingWorkloadScan{outcome: rolloutLookupConclusive, idleDaemonSets: idleDaemonSets}
 	}
 }
 

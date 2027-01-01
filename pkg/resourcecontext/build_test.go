@@ -2602,32 +2602,35 @@ func TestJobSummaryBackoffLimit(t *testing.T) {
 	}
 }
 
-type idleServiceBackends struct{ mockServiceBackends }
+type idleServiceBackends struct {
+	mockServiceBackends
+	inUse bool
+}
 
-func (idleServiceBackends) IdleDaemonSetsForService(svc *corev1.Service) []ContextRef {
-	return []ContextRef{{Kind: "DaemonSet", Group: "apps", Namespace: svc.Namespace, Name: "exporter"}}
+func (b idleServiceBackends) IdleDaemonSetsForService(svc *corev1.Service) ([]ContextRef, bool) {
+	return []ContextRef{{Kind: "DaemonSet", Group: "apps", Namespace: svc.Namespace, Name: "exporter"}}, b.inUse
 }
 
 func TestBuild_Service_DaemonSetWithNoMatchingNodes(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
-		svcType  corev1.ServiceType
+		inUse    bool
 		checker  RefAccessChecker
 		pods     mockServiceBackends
 		named    bool
 		warnings []ServiceWarning
 	}{
 		{name: "explains the empty Service", checker: allowAllChecker{}, named: true},
-		{name: "exposed Service keeps its warning", svcType: corev1.ServiceTypeLoadBalancer, checker: allowAllChecker{}, named: true, warnings: []ServiceWarning{ServiceWarningNoSelectedPods}},
+		{name: "a Service in use keeps its warning", inUse: true, checker: allowAllChecker{}, named: true, warnings: []ServiceWarning{ServiceWarningNoSelectedPods}},
 		{name: "DaemonSet the caller can't read", checker: denyChecker{group: "apps", kind: "DaemonSet", namespace: "prod"}, warnings: []ServiceWarning{ServiceWarningNoSelectedPods}},
 		{name: "pods the caller can't read", checker: denyChecker{kind: "Pod", namespace: "prod"}, pods: mockServiceBackends{readyPod("api-1", "prod", map[string]string{"app": "api"}, true)}, warnings: []ServiceWarning{ServiceWarningNoSelectedPods}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := &corev1.Service{
 				ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "prod"},
-				Spec:       corev1.ServiceSpec{Type: tc.svcType, Selector: map[string]string{"app": "api"}},
+				Spec:       corev1.ServiceSpec{Selector: map[string]string{"app": "api"}},
 			}
-			rc := fixtureContext(context.Background(), svc, nil, Options{Tier: TierBasic, AccessChecker: tc.checker, ServiceBackends: idleServiceBackends{tc.pods}})
+			rc := fixtureContext(context.Background(), svc, nil, Options{Tier: TierBasic, AccessChecker: tc.checker, ServiceBackends: idleServiceBackends{tc.pods, tc.inUse}})
 			s := rc.ServiceSummary
 			if s.SelectedPods == nil || s.SelectedPods.Total != 0 {
 				t.Fatalf("SelectedPods = %+v, want the zero count kept", s.SelectedPods)

@@ -88,7 +88,17 @@ func (s *Server) handleServiceEndpointSlices(w http.ResponseWriter, r *http.Requ
 	if items == nil {
 		items = []*unstructured.Unstructured{}
 	}
-	s.writeJSON(w, serviceEndpointSlicesResponse{Items: items, Truncated: truncated, DaemonSetsWithNoMatchingNodes: s.idleDaemonSetNames(r, cache, namespace, name)})
+	resp := serviceEndpointSlicesResponse{Items: items, Truncated: truncated}
+	// The slices are read live and the explanation from the cache, which can lag.
+	if !truncated && !slices.ContainsFunc(items, hasEndpoints) {
+		resp.DaemonSetsWithNoMatchingNodes = s.idleDaemonSetNames(r, cache, namespace, name)
+	}
+	s.writeJSON(w, resp)
+}
+
+func hasEndpoints(slice *unstructured.Unstructured) bool {
+	endpoints, _, _ := unstructured.NestedSlice(slice.Object, "endpoints")
+	return len(endpoints) > 0
 }
 
 // idleDaemonSetNames is empty when the caller may not read the Service or
@@ -101,8 +111,12 @@ func (s *Server) idleDaemonSetNames(r *http.Request, cache *k8s.ResourceCache, n
 	if err != nil {
 		return nil
 	}
-	var names []string
-	for _, ds := range k8s.ServiceIdleDaemonSets(cache, svc) {
+	idle := k8s.IdleBackendForService(cache, svc)
+	if idle == nil {
+		return nil
+	}
+	names := make([]string, 0, len(idle.DaemonSets))
+	for _, ds := range idle.DaemonSets {
 		names = append(names, ds.Name)
 	}
 	slices.Sort(names)

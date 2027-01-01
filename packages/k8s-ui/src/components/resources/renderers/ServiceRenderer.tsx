@@ -123,14 +123,14 @@ export function ServiceRenderer({ data, onCopy, copied, endpointSlices, endpoint
           variant="info"
           title="No matching nodes"
           message={<>
-            {idleDaemonSets.length === 1 ? 'DaemonSet ' : 'DaemonSets '}
+            No node matches {idleDaemonSets.length === 1 ? 'DaemonSet ' : 'DaemonSets '}
             {idleDaemonSets.map((name, i) => (
               <Fragment key={name}>
                 {i > 0 && ', '}
                 <ResourceLink name={name} kind="daemonsets" group="apps" namespace={namespace} onNavigate={onNavigate} />
               </Fragment>
             ))}
-            {idleDaemonSets.length === 1 ? ' runs' : ' run'} the pods for this Service, and no node matches right now. The Service gets endpoints if a matching node joins.
+            , so this Service has no endpoints. That's normal if the cluster has no such nodes. Otherwise check the node selector, affinity and tolerations.
           </>}
         />
       )}

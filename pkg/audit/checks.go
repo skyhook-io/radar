@@ -20,7 +20,6 @@ import (
 	utilversion "k8s.io/apimachinery/pkg/util/version"
 
 	"github.com/skyhook-io/radar/pkg/configrefs"
-	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/rolloutdiag"
 	"github.com/skyhook-io/radar/pkg/timeutil"
@@ -854,12 +853,10 @@ func checkPodSpecEfficiency(tr *evalTracker, kind, namespace, name string, spec 
 // ============================================================================
 
 // checkServiceNoMatchingPods also returns the Services left out of the findings
-// because no node matches the DaemonSet behind them. A Service exposed outside
-// the cluster keeps its finding: its callers fail whatever the reason.
+// because input.ServiceIdle explains why they have no Pods.
 func checkServiceNoMatchingPods(tr *evalTracker, input *CheckInput, podsBySelector map[string][]*corev1.Pod) ([]Finding, []IdleService) {
 	var findings []Finding
 	var idle []IdleService
-	workloadsListed := input.DaemonSets != nil && input.Deployments != nil && input.StatefulSets != nil
 	for _, svc := range input.Services {
 		if len(svc.Spec.Selector) == 0 {
 			continue // headless or external-name services
@@ -879,8 +876,7 @@ func checkServiceNoMatchingPods(tr *evalTracker, input *CheckInput, podsBySelect
 		if found {
 			continue
 		}
-		if workloadsListed && !health.ServiceExposedOutsideCluster(svc) &&
-			len(health.IdleDaemonSetsForService(svc, input.DaemonSets, input.Deployments, input.StatefulSets)) > 0 {
+		if input.ServiceIdle != nil && input.ServiceIdle(svc) {
 			idle = append(idle, IdleService{Namespace: svc.Namespace, Name: svc.Name})
 			continue
 		}

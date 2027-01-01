@@ -2837,21 +2837,17 @@ func TestCheckCrossplaneStuck_Composites(t *testing.T) {
 	}
 }
 
-func TestServiceBehindDaemonSetWithNoMatchingNodes(t *testing.T) {
-	meta := metav1.ObjectMeta{Name: "exporter", Namespace: "default"}
-	input := func() *CheckInput {
-		return &CheckInput{
-			Services:     []*corev1.Service{{ObjectMeta: meta, Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "exporter"}}}},
-			Pods:         []*corev1.Pod{},
-			Deployments:  []*appsv1.Deployment{},
-			StatefulSets: []*appsv1.StatefulSet{},
-			DaemonSets: []*appsv1.DaemonSet{{ObjectMeta: meta, Spec: appsv1.DaemonSetSpec{
-				Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "exporter"}}},
-			}}},
-		}
-	}
+func TestServiceIdleReplacesTheNoMatchingPodsFinding(t *testing.T) {
 	run := func(edit func(*CheckInput)) (string, []IdleService) {
-		in := input()
+		in := &CheckInput{
+			Services: []*corev1.Service{{
+				ObjectMeta: metav1.ObjectMeta{Name: "exporter", Namespace: "default"},
+				Spec:       corev1.ServiceSpec{Selector: map[string]string{"app": "exporter"}},
+			}},
+			Pods:        []*corev1.Pod{},
+			DaemonSets:  []*appsv1.DaemonSet{},
+			ServiceIdle: func(*corev1.Service) bool { return true },
+		}
 		edit(in)
 		// Settings rebuild the results, and must not lose the idle Services.
 		results := ApplySettings(RunChecks(in), nil, []string{"runAsRoot"})
@@ -2866,16 +2862,10 @@ func TestServiceBehindDaemonSetWithNoMatchingNodes(t *testing.T) {
 	if finding, idle := run(func(*CheckInput) {}); finding != "" || len(idle) != 1 || idle[0] != (IdleService{Namespace: "default", Name: "exporter"}) {
 		t.Errorf("finding %q idle %+v, want only the idle Service", finding, idle)
 	}
-	for name, edit := range map[string]func(*CheckInput){
-		"wants pods":         func(in *CheckInput) { in.DaemonSets[0].Status.DesiredNumberScheduled = 1 },
-		"exposed":            func(in *CheckInput) { in.Services[0].Spec.Type = corev1.ServiceTypeNodePort },
-		"Deployments unread": func(in *CheckInput) { in.Deployments = nil },
-	} {
-		if finding, idle := run(edit); finding != "Service selector matches no pods" || len(idle) != 0 {
-			t.Errorf("%s: finding %q idle %+v, want the plain finding", name, finding, idle)
-		}
+	if finding, idle := run(func(in *CheckInput) { in.ServiceIdle = nil }); finding != "Service selector matches no pods" || len(idle) != 0 {
+		t.Errorf("finding %q idle %+v, want the plain finding", finding, idle)
 	}
-	if finding, _ := run(func(in *CheckInput) { in.DaemonSets = nil }); !strings.Contains(finding, "can't read DaemonSets") {
+	if finding, _ := run(func(in *CheckInput) { in.ServiceIdle, in.DaemonSets = nil, nil }); !strings.Contains(finding, "can't read DaemonSets") {
 		t.Errorf("finding %q must say DaemonSets were not read", finding)
 	}
 }

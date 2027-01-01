@@ -2721,18 +2721,19 @@ func appendIdleDaemonSet(deps Deps, hop *Hop, svc *corev1.Service) {
 	if slices.ContainsFunc(hop.Findings, func(f Finding) bool { return isDaemonSetNoNodesCode(f.Code) }) {
 		return
 	}
-	idle := k8s.ServiceIdleDaemonSets(deps.Cache, svc)
-	if len(idle) == 0 {
+	idle := k8s.IdleBackendForService(deps.Cache, svc)
+	if idle == nil {
 		return
 	}
+	daemonSet := idle.DaemonSets[0].Name
 	finding := Finding{
 		Code:     k8s.DaemonSetNoNodesFingerprint,
 		Severity: SeverityWarning,
 		Message:  "No node currently matches the DaemonSet that runs this Service's pods, so it has no endpoints",
 	}
 	if deps.CanReadWorkload != nil && deps.CanReadWorkload("apps", "DaemonSet", svc.Namespace) {
-		finding.Resource = &ResourceRef{Group: "apps", Kind: "DaemonSet", Namespace: svc.Namespace, Name: idle[0].Name}
-		finding.Command = fmt.Sprintf("kubectl get daemonset %s -n %s", idle[0].Name, svc.Namespace)
+		finding.Resource = &ResourceRef{Group: "apps", Kind: "DaemonSet", Namespace: svc.Namespace, Name: daemonSet}
+		finding.Command = fmt.Sprintf("kubectl get daemonset %s -n %s", daemonSet, svc.Namespace)
 	}
 	hop.Findings = append(hop.Findings, finding)
 }

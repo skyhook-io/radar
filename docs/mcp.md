@@ -1902,9 +1902,10 @@ finding. Resource context still reports zero `selectedPods` and names the Daemon
 in `serviceSummary.daemonSetsWithNoMatchingNodes` instead of warning
 `no_selected_pods`, and `diagnose` says on the Service hop why the path ends there.
 Radar concludes this only when the DaemonSet's status is current and no other
-Deployment, StatefulSet, DaemonSet or Rollout matches the selector. A LoadBalancer or
-NodePort Service keeps its warning, and a Service behind a fail-closed admission
-webhook stays critical.
+Deployment, StatefulSet, DaemonSet or Rollout matches the selector. The warning stays
+when something is known to send the Service traffic: an external address (LoadBalancer,
+NodePort, `externalIPs`), an Ingress or a Gateway API route. Behind a fail-closed
+admission webhook it is critical.
 
 Radar raises a `service_mixed_backends` warning, never critical, and resource
 context adds the `mixed_backends` warning with the same sentence in

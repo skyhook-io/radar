@@ -55,6 +55,10 @@ func RunFromCache(cache *k8s.ResourceCache, namespaces []string, opts *RunOption
 	if input.ServiceAccountsNamespace == "" {
 		input.ServiceAccountsNamespace = serviceAccountScopeNamespace(conn.CachedPermissionResult())
 	}
+	input.ServiceIdle = func(svc *corev1.Service) bool {
+		idle := k8s.IdleBackendForService(cache, svc)
+		return idle != nil && !idle.InUse
+	}
 	input.PersistentVolumeClaims = storage.PersistentVolumeClaims
 	input.PersistentVolumes = storage.PersistentVolumes
 	input.StorageClasses = storage.StorageClasses

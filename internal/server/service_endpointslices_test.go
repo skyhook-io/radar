@@ -202,8 +202,17 @@ func TestServiceEndpointSlicesNamesTheDaemonSetNoNodeMatches(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	installEndpointSliceClient(t)
 
+	ready := testEndpointSlice("team", "exporter-abc", map[string]any{"kubernetes.io/service-name": "exporter"})
+	ready.Object["endpoints"] = []any{map[string]any{"addresses": []any{"10.0.0.1"}}}
+	installEndpointSliceClient(t, ready)
+	rec := httptest.NewRecorder()
+	testServerSrv.handleServiceEndpointSlices(rec, serviceEndpointSlicesRequest("team", "exporter", nil))
+	if got := decodeServiceEndpointSlices(t, rec).DaemonSetsWithNoMatchingNodes; len(got) != 0 {
+		t.Fatalf("names = %v beside a published endpoint, want none", got)
+	}
+
+	installEndpointSliceClient(t)
 	for _, canRead := range []bool{true, false} {
 		s := newAuthServer(auth.Config{Mode: "proxy"})
 		perms := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}

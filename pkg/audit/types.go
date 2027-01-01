@@ -16,15 +16,19 @@ import (
 // Each field is optional — checks are skipped for nil/empty slices.
 // Callers populate this from their own cache or API client.
 type CheckInput struct {
-	ConfigReferenceEvidence  *ConfigReferenceEvidence
-	Pods                     []*corev1.Pod
-	Deployments              []*appsv1.Deployment
-	ReplicaSets              []*appsv1.ReplicaSet
-	StatefulSets             []*appsv1.StatefulSet
-	DaemonSets               []*appsv1.DaemonSet
-	Jobs                     []*batchv1.Job
-	CronJobs                 []*batchv1.CronJob
-	Services                 []*corev1.Service
+	ConfigReferenceEvidence *ConfigReferenceEvidence
+	Pods                    []*corev1.Pod
+	Deployments             []*appsv1.Deployment
+	ReplicaSets             []*appsv1.ReplicaSet
+	StatefulSets            []*appsv1.StatefulSet
+	DaemonSets              []*appsv1.DaemonSet
+	Jobs                    []*batchv1.Job
+	CronJobs                []*batchv1.CronJob
+	Services                []*corev1.Service
+	// ServiceIdle reports a Service that selects no Pods only because no node
+	// matches the DaemonSet behind it, and that nothing known sends traffic to.
+	// Nil means the caller can't tell, so every empty Service is a finding.
+	ServiceIdle              func(*corev1.Service) bool
 	Ingresses                []*networkingv1.Ingress
 	HorizontalPodAutoscalers []*autoscalingv2.HorizontalPodAutoscaler
 	PodDisruptionBudgets     []*policyv1.PodDisruptionBudget

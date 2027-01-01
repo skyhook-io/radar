@@ -2,7 +2,6 @@ package issues
 
 import (
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -71,12 +70,23 @@ func isMissingAdmissionWebhookBackend(issue Issue) bool {
 }
 
 func elevateAdmissionWebhookBackendSeverity(issues []Issue, p Provider) []Issue {
+	provider, ok := p.(admissionWebhookContextProvider)
+	if !ok {
+		return issues
+	}
 	for idx := range issues {
 		issue := &issues[idx]
 		if !isAdmissionWebhookBackendService(*issue) {
 			continue
 		}
-		if !backsFailClosedWebhook(p, issue.Namespace, issue.Name) {
+		failClosed := false
+		for _, ref := range provider.AdmissionWebhookRefsForService(issue.Namespace, issue.Name) {
+			if ref.FailurePolicy == "Fail" {
+				failClosed = true
+				break
+			}
+		}
+		if !failClosed {
 			continue
 		}
 		issue.Severity = SeverityCritical
@@ -88,16 +98,6 @@ func elevateAdmissionWebhookBackendSeverity(issues []Issue, p Provider) []Issue 
 		}
 	}
 	return issues
-}
-
-func backsFailClosedWebhook(p Provider, namespace, name string) bool {
-	provider, ok := p.(admissionWebhookContextProvider)
-	if !ok {
-		return false
-	}
-	return slices.ContainsFunc(provider.AdmissionWebhookRefsForService(namespace, name), func(ref AdmissionWebhookRef) bool {
-		return ref.FailurePolicy == "Fail"
-	})
 }
 
 type nodeBlastRadiusProvider interface {

@@ -770,8 +770,8 @@ type ServiceSummary struct {
 	MixedBackends string `json:"mixedBackends,omitempty"`
 	// DaemonSetsWithNoMatchingNodes explains a Service that selects no Pods: they
 	// come from these DaemonSets, and no node currently matches them. Nothing is
-	// misconfigured, so it replaces the no_selected_pods warning unless the
-	// Service is exposed outside the cluster.
+	// misconfigured, so it replaces the no_selected_pods warning unless
+	// something known sends the Service traffic.
 	DaemonSetsWithNoMatchingNodes []ContextRef     `json:"daemonSetsWithNoMatchingNodes,omitempty"`
 	Warnings                      []ServiceWarning `json:"warnings,omitempty"`
 }
