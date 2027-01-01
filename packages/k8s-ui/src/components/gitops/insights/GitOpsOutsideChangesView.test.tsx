@@ -39,8 +39,11 @@ describe('GitOpsOutsideChangesView', () => {
     expect(render({})).not.toContain('last list')
   })
 
-  it('says nothing changed when no object has a hand edit', () => {
-    expect(render({})).toContain('Nothing was changed outside Flux in the objects Radar could read.')
+  it('claims no hand edits only about objects it checked', () => {
+    expect(render({})).toContain('Radar found no hand edits in the objects it checked.')
+    const unchecked = render({ coverage: { listed: 0, denied: [{ resource: 'deployments', namespace: 'prod', by: 'user' }] } })
+    expect(unchecked).toContain('Radar checked no objects.')
+    expect(unchecked).not.toContain('no hand edits')
   })
 
   it('says when the list is incomplete', () => {
@@ -53,11 +56,11 @@ describe('GitOpsOutsideChangesView', () => {
     expect(failed).not.toContain("You can&#x27;t list")
   })
 
-  it('says when Radar could not read the policy', () => {
+  it('says when Radar cannot tell what Flux does', () => {
     const html = render({ count: 1, objects: [{ ref: { group: 'apps', kind: 'Deployment', namespace: 'prod', name: 'api' }, changes: [
       { manager: 'k9s', tool: 'k9s', operation: 'Update', paths: ['spec.paused'], morePaths: 0, outcome: 'unknown', harmless: false },
     ] }] })
-    expect(html).toContain("Radar couldn&#x27;t read this object&#x27;s Flux policy.")
+    expect(html).toContain("Radar can&#x27;t tell what Flux does with this field")
   })
 
   it('does not call a live IfNotPresent annotation an opt-out', () => {
@@ -128,6 +131,7 @@ describe('outsideChangesCounts', () => {
   const objects = [edit('reported', 'a'), edit('ignored', 'b'), edit('opted-out', 'c'), edit('suspended', 'd')]
 
   it('has no count for a root it never scanned', () => {
+    expect(outsideChangesCounts({ ...base, coverage: { listed: 0, denied: [{ resource: 'services', namespace: 'prod' }] } })).toEqual({})
     expect(outsideChangesCounts({ ...base, coverage: { listed: 0, remote: true } })).toEqual({})
     expect(outsideChangesCounts({ ...base, coverage: { listed: 0, noInventory: true } })).toEqual({})
     expect(outsideChangesCounts(undefined)).toEqual({})
@@ -138,7 +142,7 @@ describe('outsideChangesCounts', () => {
   })
 
   it('reads a partial scan as a lower bound', () => {
-    for (const coverage of [{ truncated: true }, { denied: [{ resource: 'services', namespace: 'prod' }] }, { failed: [{ resource: 'services', namespace: 'prod' }] }, { unlisted: [base.root] }, { notChecked: ['Widget'] }, { hiddenMembers: true }, { outsidePin: ['elsewhere'] }]) {
+    for (const coverage of [{ truncated: true }, { denied: [{ resource: 'services', namespace: 'prod' }] }, { failed: [{ resource: 'services', namespace: 'prod' }] }, { unlisted: [base.root] }, { notChecked: ['Widget'] }, { skipped: ['secrets'] }, { hiddenMembers: true }, { outsidePin: ['elsewhere'] }]) {
       expect(outsideChangesCounts({ ...base, count: 4, objects, coverage: { listed: 4, ...coverage } }).lowerBound).toBe(true)
     }
   })

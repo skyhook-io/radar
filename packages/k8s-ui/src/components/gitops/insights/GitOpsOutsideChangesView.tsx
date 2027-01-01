@@ -30,7 +30,7 @@ export function outsideOutcomeText(code: GitOpsOutsideOutcome): string {
     case 'suspended':
       return 'Flux is suspended and changes nothing until it resumes'
   }
-  return "Radar couldn't read this object's Flux policy."
+  return "Radar can't tell what Flux does with this field"
 }
 
 // The root's policy leaves these fields to the person, so they aren't a warning.
@@ -46,15 +46,15 @@ export interface OutsideChangesCounts {
   lowerBound?: boolean
 }
 
-// A root Radar never scanned has no count; a partial scan's counts are lower bounds.
+// A scan that checked nothing has no count; a partial scan's counts are lower bounds.
 export function outsideChangesCounts(data?: GitOpsOutsideChanges): OutsideChangesCounts {
-  if (!data || data.coverage.remote || data.coverage.noInventory) return {}
+  if (!data || !data.coverage.listed || data.coverage.remote || data.coverage.noInventory) return {}
   const c = data.coverage
   return {
     count: data.count,
     attention: data.objects.filter((o) => o.changes.some(outsideChangeNeedsAttention)).length,
     lowerBound: !!(c.truncated || c.denied?.length || c.failed?.length || c.unlisted?.length || c.unlistedMore || c.labelScan
-      || c.notChecked?.length || c.hiddenMembers || c.outsidePin?.length),
+      || c.notChecked?.length || c.skipped?.length || c.hiddenMembers || c.outsidePin?.length),
   }
 }
 
@@ -96,7 +96,7 @@ export function GitOpsOutsideChangesView({
       {data.objects.length === 0 ? (
         <div className="flex items-center gap-2 py-4 text-theme-text-tertiary">
           <Hand className="h-4 w-4" />
-          <span>Nothing was changed outside Flux in the objects Radar could read.</span>
+          <span>{data.coverage.listed ? 'Radar found no hand edits in the objects it checked.' : 'Radar checked no objects.'}</span>
         </div>
       ) : (
         <table className="w-full table-fixed border-collapse text-xs">
