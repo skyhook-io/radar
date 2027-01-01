@@ -453,6 +453,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // Only the docked panel slides out. Maximized, it is a page, and closing it
   // navigates to another one.
   const dockedDiagnose = useAnimatedUnmount(diagnoseOpen && !diagnoseMaximized, DURATION_NORMAL)
+  const diagnoseWasDocked = useRef(false)
+  if (diagnoseOpen) diagnoseWasDocked.current = !diagnoseMaximized
   // Hand off to a host-owned URL. The host's `onHostNavigate` (Radar Cloud's
   // cross-tree swap) navigates same-document so the chrome morphs instead of
   // cold-booting; without it we fall back to a hard `window.location` nav.
@@ -3337,7 +3339,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           below the header and right of the nav rail, sharing the frame with the
           drawers above. Docked = right slot (pushes content via contentGutter);
           maximized = fills the frame. */}
-      {(diagnoseOpen || dockedDiagnose.shouldRender) && (
+      {(diagnoseOpen || (diagnoseWasDocked.current && dockedDiagnose.shouldRender)) && (
         <LazyOverlay resetKey="diagnose" usageLabel="Diagnose" active={diagnoseOpen} onDismiss={closeDiagnose}>
         <MountSignal onChange={setDiagnoseMounted} />
         <DiagnoseSurface

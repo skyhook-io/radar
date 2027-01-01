@@ -402,6 +402,13 @@ export function DiagnoseSurface({
     view: d.view,
     surfaceWidth,
   });
+  // Opened again before it has left, the panel starts over, as it does once it
+  // has gone: an open menu or a half-confirmed Apply doesn't carry over.
+  const [opening, setOpening] = useState({ isOpen, count: 0 });
+  if (opening.isOpen !== isOpen) {
+    setOpening({ isOpen, count: opening.count + (isOpen ? 1 : 0) });
+    if (isOpen) setHistoryOverlayOpen(false);
+  }
   const historyOverlay = !persistentHistory && historyOverlayOpen;
   const { shouldRender: historyOverlayPresent, isOpen: historySlideOpen } =
     useAnimatedUnmount(historyOverlay);
@@ -583,7 +590,7 @@ export function DiagnoseSurface({
     // pane is about, and a focused run's view would bury the way out.
     <InvestigationCapacityRecovery capacity={d.startCapacity} />
   ) : activeRun ? (
-    <DialogHostOpenContext.Provider value={isOpen}>
+    <DialogHostOpenContext.Provider key={opening.count} value={isOpen}>
       <InvestigationView
         key={activeRun.id}
         run={activeRun}
@@ -894,20 +901,22 @@ export function DiagnoseSurface({
           {visibleRunDetail &&
             !exampleOpen &&
             headerPresentation.runActionsClass !== null && (
-            <div
-              className={`items-center gap-1 ${headerPresentation.runActionsClass || "flex"}`}
-            >
-              {renderRunActions?.({
-                run: visibleRunDetail,
-                onRunUpdated: d.updateRunSummary,
-              })}
-              {handoffAllowed && handoffCommand && (
-                <ContinueInAgentButton
-                  run={visibleRunDetail}
-                  command={handoffCommand}
-                />
-              )}
-            </div>
+            <DialogHostOpenContext.Provider key={opening.count} value={isOpen}>
+              <div
+                className={`items-center gap-1 ${headerPresentation.runActionsClass || "flex"}`}
+              >
+                {renderRunActions?.({
+                  run: visibleRunDetail,
+                  onRunUpdated: d.updateRunSummary,
+                })}
+                {handoffAllowed && handoffCommand && (
+                  <ContinueInAgentButton
+                    run={visibleRunDetail}
+                    command={handoffCommand}
+                  />
+                )}
+              </div>
+            </DialogHostOpenContext.Provider>
           )}
           {!fullWidthForced && (!maximized || d.canRestoreWorkspace) && (
             <Tooltip

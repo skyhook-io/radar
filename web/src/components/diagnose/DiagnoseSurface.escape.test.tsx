@@ -297,6 +297,18 @@ describe("the docked panel on its way out", () => {
     expect(document.activeElement).toBe(second);
   });
 
+  it("starts the investigation over when reopened before it has left", async () => {
+    const view = () => surface()!.querySelector("[data-investigation-findings-scroll]");
+    await openPanel(() => probe.d.openRun("run-cart"));
+    const first = view();
+    expect(first).not.toBeNull();
+    pressEscape(document.activeElement!);
+    expect(view()).toBe(first);
+    await act(async () => probe.d.openRun("run-cart"));
+    expect(view()).not.toBeNull();
+    expect(view()).not.toBe(first);
+  });
+
   it("drops an approval still waiting on the sign-in check", async () => {
     api.consented = false;
     const investigate = (name: string) =>
