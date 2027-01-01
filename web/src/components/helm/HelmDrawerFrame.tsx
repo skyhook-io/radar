@@ -8,12 +8,14 @@ const MAX_WIDTH_PERCENT = 0.8
 const DEFAULT_WIDTH = 1000
 const HEADER_HEIGHT = 49
 
-// TRANSITION_DRAWER's clock, plus the inset that makes room for a docked side panel.
-const DRAWER_TRANSITION = {
-  transition: [
-    ...['translate', 'opacity', 'width'].map((property) => `${property} ${DURATION_NORMAL}ms ${CSS_EASE}`),
+// TRANSITION_DRAWER's clock, plus the insets that make room for a docked side
+// panel. The width follows the pointer while its edge is dragged.
+function drawerTransition(isResizing: boolean) {
+  return [
+    ...['translate', 'opacity', ...(isResizing ? [] : ['width'])].map((property) => `${property} ${DURATION_NORMAL}ms ${CSS_EASE}`),
     sidePanelInsetTransition('right'),
-  ].join(', '),
+    sidePanelInsetTransition('max-width'),
+  ].join(', ')
 }
 
 interface HelmDrawerFrameProps {
@@ -92,7 +94,7 @@ export function HelmDrawerFrame({ onClose, isOpen, rightInset, children }: HelmD
         TRANSITION_DRAWER,
         isOpen ? 'translate-x-0 opacity-100' : 'translate-x-full opacity-0'
       )}
-      style={{ ...DRAWER_TRANSITION, width: renderedDrawerWidth, maxWidth: `calc(100vw / var(--radar-zoom, 1) - ${rightInset}px)`, top: `calc(${HEADER_HEIGHT}px + var(--radar-titlebar-h, 0px))`, right: rightInset, height: `calc(100vh / var(--radar-zoom, 1) - var(--radar-titlebar-h, 0px) - ${HEADER_HEIGHT}px - ${dockInset}px)` }}
+      style={{ transition: drawerTransition(isResizing), width: renderedDrawerWidth, maxWidth: `calc(100vw / var(--radar-zoom, 1) - ${rightInset}px)`, top: `calc(${HEADER_HEIGHT}px + var(--radar-titlebar-h, 0px))`, right: rightInset, height: `calc(100vh / var(--radar-zoom, 1) - var(--radar-titlebar-h, 0px) - ${HEADER_HEIGHT}px - ${dockInset}px)` }}
     >
       {/* Resize handle */}
       <div

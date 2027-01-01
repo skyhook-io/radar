@@ -12,7 +12,26 @@ import {
 } from "./DiagnoseContext";
 import { DiagnoseSurface } from "./DiagnoseSurface";
 
-const api = vi.hoisted(() => ({ runs: [] as RunSummary[] }));
+const api = vi.hoisted(() => ({
+  runs: [] as RunSummary[],
+  consented: true,
+  recordConsent: vi.fn(async () => {}),
+  signinAnswered: () => {},
+}));
+
+// A sign-in check that answers only when the test says so.
+vi.mock("../../hooks/useAgentSignin", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useAgentSignin: () => ({
+    pending: true,
+    rechecking: false,
+    recheck: () => {},
+    settle: () =>
+      new Promise((resolve) => {
+        api.signinAnswered = () => resolve(undefined);
+      }),
+  }),
+}));
 
 vi.mock("../../api/usage-data", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -24,7 +43,7 @@ vi.mock("../../api/diagnose", async (importOriginal) => ({
   fetchAgents: async () => ({
     enabled: true,
     eligible: true,
-    consented: { "claude:safeguarded": true },
+    consented: { "claude:safeguarded": api.consented },
     agents: [
       {
         name: "claude",
@@ -40,6 +59,7 @@ vi.mock("../../api/diagnose", async (importOriginal) => ({
       },
     ],
   }),
+  recordConsent: api.recordConsent,
   listRuns: async () => ({ runs: api.runs }),
   getRun: vi.fn(() => new Promise(() => {})),
   subscribeRun: () => () => {},
@@ -122,6 +142,8 @@ async function openPanel(open: () => void) {
 
 beforeEach(() => {
   api.runs = [];
+  api.consented = true;
+  api.recordConsent.mockClear();
   keepMounted = false;
   localStorage.clear();
   const element = document.createElement("div");
@@ -274,6 +296,26 @@ describe("the docked panel on its way out", () => {
     pressEscape(document.activeElement!);
     expect(document.activeElement).toBe(second);
   });
+
+  it("drops an approval still waiting on the sign-in check", async () => {
+    api.consented = false;
+    const investigate = (name: string) =>
+      probe.d.openInvestigation({
+        kind: "Deployment",
+        group: "apps",
+        namespace: "shop",
+        name,
+      });
+    await openPanel(() => investigate("cart"));
+    expect(probe.d.needsConsent).toBe(true);
+    const approve = surface()!.querySelector<HTMLElement>("button.btn-brand")!;
+    await act(async () => approve.click());
+    expect(approve.textContent).toContain("Checking sign-in");
+    await act(async () => probe.d.close());
+    await act(async () => investigate("payments"));
+    await act(async () => api.signinAnswered());
+    expect(api.recordConsent).not.toHaveBeenCalled();
+  });
 });
 
 describe("the docked panel's edge", () => {
@@ -298,5 +340,24 @@ describe("the docked panel's edge", () => {
     mouse("mouseup", 2560 - onScreen);
     expect(probe.layout.panelResizing).toBe(false);
     expect(probe.layout.panelWidth).toBeCloseTo(600);
+  });
+
+  it("is let go when the panel closes during a drag", async () => {
+    keepMounted = true;
+    window.innerWidth = 2560;
+    await openPanel(() => probe.d.openHome());
+    const width = probe.layout.panelWidth;
+    const mouse = (type: string, clientX: number) =>
+      act(() => {
+        (type === "mousedown"
+          ? surface()!.querySelector('[role="separator"]')!
+          : document
+        ).dispatchEvent(new MouseEvent(type, { bubbles: true, clientX }));
+      });
+    mouse("mousedown", 1000);
+    await act(async () => probe.d.close());
+    expect(probe.layout.panelResizing).toBe(false);
+    mouse("mousemove", 900);
+    expect(probe.layout.panelWidth).toBe(width);
   });
 });

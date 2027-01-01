@@ -69,6 +69,7 @@ import { ConsentCard } from "./parts";
 import type { ConsentSubject } from "./AgentControls";
 import { type RunSummary, type ExecutionProfile } from "../../api/diagnose";
 import { useContexts } from "../../api/client";
+import { DialogHostOpenContext } from "@skyhook-io/k8s-ui/components/ui/DialogPortal";
 import {
   formatInvestigationTarget,
   formatInvestigationTitle,
@@ -342,7 +343,8 @@ export function DiagnoseSurface({
     approve: d.approveConsent,
     cancel: d.cancelConsent,
     signin,
-    attemptKey: `${d.selectedAgent}\u0000${d.profile}\u0000${d.needsConsent}`,
+    // Closing drops an approval still waiting on the check.
+    attemptKey: `${d.selectedAgent}\u0000${d.profile}\u0000${d.needsConsent}\u0000${isOpen}`,
   });
   const signinNotice =
     signin.status?.state === "signed-out" && signin.status.signinCmd ? (
@@ -456,8 +458,12 @@ export function DiagnoseSurface({
     [d.dismissForNavigation, narrow, onOpenTimeline, setMaximized],
   );
 
+  const endResizeRef = useRef<(() => void) | null>(null);
+  // A close during a drag ends it: no mouseup may come before the panel leaves.
+  useLayoutEffect(() => () => endResizeRef.current?.(), [isOpen]);
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
+    endResizeRef.current?.();
     setPanelResizing(true);
     const zoom = document.body.currentCSSZoom ?? 1;
     const onMove = (m: MouseEvent) =>
@@ -465,6 +471,7 @@ export function DiagnoseSurface({
         Math.min(maxW, Math.max(minW, (window.innerWidth - m.clientX) / zoom)),
       );
     const onUp = () => {
+      endResizeRef.current = null;
       setPanelResizing(false);
       document.removeEventListener("mousemove", onMove);
       document.removeEventListener("mouseup", onUp);
@@ -479,6 +486,7 @@ export function DiagnoseSurface({
     };
     document.addEventListener("mousemove", onMove);
     document.addEventListener("mouseup", onUp);
+    endResizeRef.current = onUp;
   };
 
   // Feature is eligible here but not runnable yet (no agent installed, or one
@@ -575,23 +583,25 @@ export function DiagnoseSurface({
     // pane is about, and a focused run's view would bury the way out.
     <InvestigationCapacityRecovery capacity={d.startCapacity} />
   ) : activeRun ? (
-    <InvestigationView
-      key={activeRun.id}
-      run={activeRun}
-      agentLabel={activeAgentLabel}
-      maximized={maximized}
-      // The example's resources are on a test cluster, not this one.
-      onOpenResource={
-        onOpenResource && !exampleOpen ? openEvidenceResource : undefined
-      }
-      onOpenTimeline={
-        onOpenTimeline && !exampleOpen ? openEvidenceTimeline : undefined
-      }
-      onRevealDestination={revealDestination}
-      example={exampleOpen}
-      onCloseExample={exampleOpen ? d.goHome : undefined}
-      onHandoffAllowedChange={setHandoffAllowed}
-    />
+    <DialogHostOpenContext.Provider value={isOpen}>
+      <InvestigationView
+        key={activeRun.id}
+        run={activeRun}
+        agentLabel={activeAgentLabel}
+        maximized={maximized}
+        // The example's resources are on a test cluster, not this one.
+        onOpenResource={
+          onOpenResource && !exampleOpen ? openEvidenceResource : undefined
+        }
+        onOpenTimeline={
+          onOpenTimeline && !exampleOpen ? openEvidenceTimeline : undefined
+        }
+        onRevealDestination={revealDestination}
+        example={exampleOpen}
+        onCloseExample={exampleOpen ? d.goHome : undefined}
+        onHandoffAllowedChange={setHandoffAllowed}
+      />
+    </DialogHostOpenContext.Provider>
   ) : d.activeRunId && !d.runsLoaded ? (
     // Deep-linked to a run before the list has ever loaded: show the load
     // state (the 4s poll retries while the panel is open) — never the generic
