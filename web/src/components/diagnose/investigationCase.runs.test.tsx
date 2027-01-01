@@ -61,7 +61,8 @@ function citationsWithoutCard(run: RecordedRun) {
     .map((match) => Number(match[1]))
     .filter((index) => {
       const item = items.find((candidate) => candidate.index === index);
-      return !item?.groupId && !item?.source.primaryGroupId;
+      if (item?.groupId) return false;
+      return item?.subject !== undefined || !item?.source.primaryGroupId;
     });
 }
 
