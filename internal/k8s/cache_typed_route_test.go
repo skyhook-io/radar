@@ -272,6 +272,64 @@ func TestPreserveLastAppliedBypassesTypedCache(t *testing.T) {
 	}
 }
 
+func TestPreserveDriftInputsBypassesTypedCache(t *testing.T) {
+	defer ResetTestState()
+	defer ResetTestDynamicState()
+
+	lastApplied := `{"kind":"Deployment"}`
+	client := fakeclientset.NewSimpleClientset(
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "billing", Namespace: "prod"}},
+	)
+	if err := InitTestResourceCache(client); err != nil {
+		t.Fatalf("InitTestResourceCache: %v", err)
+	}
+	gvr := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
+	liveDep := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1",
+		"kind":       "Deployment",
+		"metadata": map[string]any{
+			"name":      "billing",
+			"namespace": "prod",
+			"annotations": map[string]any{
+				"kubectl.kubernetes.io/last-applied-configuration": lastApplied,
+			},
+			"managedFields": []any{map[string]any{
+				"manager":    "argocd-controller",
+				"operation":  "Apply",
+				"apiVersion": "apps/v1",
+				"fieldsType": "FieldsV1",
+				"fieldsV1": map[string]any{
+					"f:spec": map[string]any{"f:replicas": map[string]any{}},
+				},
+			}},
+		},
+	}}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
+		runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{gvr: "DeploymentList"},
+		liveDep,
+	)
+	if err := InitTestDynamicResourceCache(dyn, []APIResource{{
+		Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true,
+	}}); err != nil {
+		t.Fatalf("InitTestDynamicResourceCache: %v", err)
+	}
+
+	got, err := GetResourceCache().GetDynamicWithGroupPreserveDriftInputs(context.Background(), "Deployment", "prod", "billing", "apps")
+	if err != nil {
+		t.Fatalf("GetDynamicWithGroupPreserveDriftInputs: %v", err)
+	}
+	if got.GetAnnotations()["kubectl.kubernetes.io/last-applied-configuration"] != lastApplied {
+		t.Fatalf("last-applied not preserved: %v", got.GetAnnotations())
+	}
+	if fields, found, _ := unstructured.NestedSlice(got.Object, "metadata", "managedFields"); !found || len(fields) != 1 {
+		t.Fatalf("managedFields not preserved: %v", fields)
+	}
+	if count := GetDynamicResourceCache().GetInformerCount(); count != 0 {
+		t.Fatalf("drift-input path started %d dynamic informer(s), want direct GET", count)
+	}
+}
+
 // Every kind the typed table marks typed=true must be handled by both
 // FetchResource and FetchResourceList — a table entry without a switch case
 // (IngressClass was one) silently regresses that kind to "unknown" once the

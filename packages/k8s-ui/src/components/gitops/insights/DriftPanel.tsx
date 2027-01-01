@@ -6,12 +6,15 @@ import type { GitOpsDrift, GitOpsDriftEntry } from '../../../types'
 // pre-wrapped so structured values (objects, arrays) render readably.
 export function DriftPanel({ drift }: { drift: GitOpsDrift }) {
   const sourceLabel = driftSourceLabel(drift.source)
+  const context = drift.source === 'managedFields'
+    ? "live fields outside the GitOps controller's ownership"
+    : 'desired (Git) → live'
   return (
     <div>
       <div className="mb-2 flex items-baseline justify-between gap-2">
         <h4 className="text-[11px] font-semibold uppercase tracking-wide text-theme-text-tertiary">Field diff</h4>
         <span className="text-[10px] text-theme-text-tertiary">
-          desired (Git) → live ·
+          {context} ·
           {drift.truncated ? ' showing first 50 entries' : ` ${drift.entries.length} field${drift.entries.length === 1 ? '' : 's'}`}
           {sourceLabel && ` · ${sourceLabel}`}
         </span>
@@ -25,13 +28,12 @@ export function DriftPanel({ drift }: { drift: GitOpsDrift }) {
   )
 }
 
-// Provenance label for a Drift's field entries. Only Argo-sourced drift gets an
-// explicit label; the built-in last-applied path renders without one (the
-// "desired (Git) → live" copy already implies it). Unknown sources (a library
-// consumer lagging the backend) fall through to no label rather than surfacing
-// a raw enum string.
+// Unknown sources (a library consumer lagging the backend) render without a
+// label rather than surfacing a raw enum string.
 function driftSourceLabel(source: GitOpsDrift['source']): string {
-  return source === 'argocd-api' ? 'via Argo CD API' : ''
+  if (source === 'argocd-api') return 'via Argo CD API'
+  if (source === 'managedFields') return 'via managedFields'
+  return ''
 }
 
 function DriftEntryRow({ entry }: { entry: GitOpsDriftEntry }) {

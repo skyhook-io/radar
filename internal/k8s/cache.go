@@ -1939,6 +1939,13 @@ func (c *ResourceCache) GetDynamicWithGroupPreserveLastApplied(ctx context.Conte
 	return c.getDynamicWithGroup(ctx, kind, namespace, name, group, readPreserveLastApplied)
 }
 
+// GetDynamicWithGroupPreserveDriftInputs returns a single resource from the API
+// server with both kubectl last-applied and managedFields intact. It is for
+// internal GitOps drift computation only and must not feed outward responses.
+func (c *ResourceCache) GetDynamicWithGroupPreserveDriftInputs(ctx context.Context, kind string, namespace string, name string, group string) (*unstructured.Unstructured, error) {
+	return c.getDynamicWithGroup(ctx, kind, namespace, name, group, readPreserveDriftInputs)
+}
+
 // dynamicRead says where getDynamicWithGroup reads from.
 type dynamicRead int
 
@@ -1947,12 +1954,13 @@ const (
 	readCached                                 // readDefault, but the cache also for a watched kind it trims
 	readDirect                                 // the API server
 	readPreserveLastApplied                    // the API server, keeping kubectl's last-applied annotation
+	readPreserveDriftInputs                    // the API server, keeping last-applied and managedFields
 )
 
 func (c *ResourceCache) getDynamicWithGroup(ctx context.Context, kind string, namespace string, name string, group string, read dynamicRead) (*unstructured.Unstructured, error) {
-	// readPreserveLastApplied must never take the typed route: the typed cache
-	// strips kubectl last-applied at ingestion, so serving drift reads from it
-	// would silently return "no drift" for every built-in kind.
+	// The preserve modes must never take the typed route: the typed cache strips
+	// drift inputs at ingestion, so serving them from it would silently return
+	// "no drift" for every built-in kind.
 	if read == readDefault || read == readCached {
 		if gvr, ok := typedRouteGVR(kind, group); ok {
 			if u, handled, err := c.getTypedAsUnstructured(ctx, gvr, kind, namespace, name); handled {
@@ -2012,6 +2020,8 @@ func (c *ResourceCache) getDynamicWithGroup(ctx context.Context, kind string, na
 	switch {
 	case read == readPreserveLastApplied:
 		u, err = dynamicCache.GetDirectPreserveLastApplied(ctx, gvr, namespace, name)
+	case read == readPreserveDriftInputs:
+		u, err = dynamicCache.GetDirectPreserveDriftInputs(ctx, gvr, namespace, name)
 	case direct:
 		u, err = dynamicCache.GetDirect(ctx, gvr, namespace, name)
 	default:

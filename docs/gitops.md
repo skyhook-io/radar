@@ -107,6 +107,7 @@ Per managed resource, in one row:
 
 - **Sync status** chip (`Synced`, `OutOfSync`, etc.) with the health chip beside it
 - **Field-level drift** computed inline from each resource's `kubectl.kubernetes.io/last-applied-configuration` annotation vs live cluster state. You see actual `spec.X removed / spec.Y added` entries — no `argocd app diff` round-trip needed. Live objects are pulled via a dedicated direct-GET path so the dynamic informer cache doesn't have to retain the annotation cluster-wide. When the [Argo CD API integration](#argo-cd-api-integration-deep-diff) is connected, an expanded row instead shows the field list from Argo's own diff above the YAML diff, which also covers Git changes that haven't synced yet. That list shows at most 50 fields and says so when it was cut. It is left out for a resource missing on one side (not yet created, or pending prune), where the YAML diff shows the whole object. Rows with Argo's diff don't show the collapsed row's "N diff" badge: it counts the last-applied list, which misses unsynced Git changes, so it would undercount. The OutOfSync badge still marks the row. Without Argo's diff, an out-of-sync row in an Argo CD Application still expands: when Radar has no field list (Argo CD reports the resource out of sync but the last-applied comparison finds nothing), it says so and links to connecting Argo CD; when it has one, a line under the list notes that it can miss unsynced Git changes. When Argo CD is configured but its diff is unavailable, both link to its settings instead
+- **SSA / Helm ownership fallback** — when a resource has no last-applied annotation, Argo CD rows use `metadata.managedFields` instead. Radar projects the live spec onto fields owned by `argocd-controller` / `argocd-application-controller` and reports live fields no longer owned by the Argo controller as added, labelled **via managedFields**. This is ownership drift, not a reconstruction of Git: it cannot recover a removed desired field or an already-overwritten value, and shared ownership counts as owned. The last-applied comparison remains authoritative whenever the annotation exists; JSON-pointer ignore rules and server-assigned field filters still apply. Flux Changes rows do not yet perform this live read.
 - **Recent events** (5 most recent, namespace-RBAC-filtered) so `ImagePullBackOff`, `FailedScheduling`, webhook denials, PVC pending, etc. show up next to the resource that caused them
 - **Open** button — drops into the standard resource drawer
 
@@ -329,6 +330,13 @@ argocd-server API upgrades the Changes tab with the **canonical Git-rendered
 diff**: desired (rendered from Git, with Argo's own normalizations and every
 `ignoreDifferences` rule applied — including jq rules Radar can't evaluate)
 vs live, per managed resource, as a full YAML line diff.
+
+Without that integration, a resource with no last-applied annotation can still
+show **managedFields ownership drift** on Argo CD rows: live spec fields no
+longer owned by the Argo controller are listed as added. The fallback requires
+the live direct GET to retain `managedFields`; cached and outward responses
+continue to strip them. It is unavailable when neither the annotation nor an
+owned `fieldsV1` spec subtree exists.
 
 The same connection lets you compare the Kubernetes resources Argo renders at
 two retained Git sync revisions — both in an application's **Deploys** tab

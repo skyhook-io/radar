@@ -59,6 +59,9 @@ const (
 	// kubectl.kubernetes.io/last-applied-configuration. SSA / Helm-installed
 	// resources don't carry this annotation.
 	DriftSourceLastApplied DriftSource = "lastAppliedAnnotation"
+	// DriftSourceManagedFields: desired projected from the GitOps controller's
+	// managedFields ownership; live spec fields outside that ownership are drift.
+	DriftSourceManagedFields DriftSource = "managedFields"
 )
 
 // RemediationKind tags a structured fix suggestion attached to an Issue.

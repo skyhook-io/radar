@@ -1171,8 +1171,8 @@ func (r *insightsResolver) checkListEvents(ns string) (allowed, authoritative bo
 }
 
 // gitopsLiveGETConcurrency bounds process-wide concurrency of the drift
-// live-state GETs (GetDynamicWithGroupPreserveLastApplied is a direct
-// apiserver round-trip by design — caches strip last-applied). Process-wide
+// live-state GETs (GetDynamicWithGroupPreserveDriftInputs is a direct
+// apiserver round-trip by design — caches strip last-applied and managedFields). Process-wide
 // rather than per-request so N users on N apps can't multiply the fan-out;
 // the rest client's QPS=50/Burst=100 is the second backstop.
 const gitopsLiveGETConcurrency = 16
@@ -1248,7 +1248,7 @@ func (r *insightsResolver) prefetchLive(rows []gitopsinsights.ManagedResourceRow
 				case <-r.ctx.Done():
 					return
 				}
-				obj, err := r.cache.GetDynamicWithGroupPreserveLastApplied(r.ctx, ref.Kind, ref.Namespace, ref.Name, ref.Group)
+				obj, err := r.cache.GetDynamicWithGroupPreserveDriftInputs(r.ctx, ref.Kind, ref.Namespace, ref.Name, ref.Group)
 				<-gitopsLiveGETSem
 				if err != nil {
 					// Unknown-kind misses were already surfaced by the tree
@@ -1311,7 +1311,7 @@ func (r *insightsResolver) GetLive(group, kind, namespace, name string) *unstruc
 	if r.canAccess != nil && !r.canAccess(group, kind, namespace, name) {
 		return nil
 	}
-	obj, err := r.cache.GetDynamicWithGroupPreserveLastApplied(r.ctx, kind, namespace, name, group)
+	obj, err := r.cache.GetDynamicWithGroupPreserveDriftInputs(r.ctx, kind, namespace, name, group)
 	if err != nil {
 		if !apierrors.IsNotFound(err) && !errors.Is(err, k8s.ErrSecretCollectionDisabled) {
 			log.Printf("[gitops] insights GetLive %s/%s %s/%s failed: %v", group, kind, namespace, name, err)

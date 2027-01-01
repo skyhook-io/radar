@@ -1046,7 +1046,7 @@ These are dependencies, not owners: topology draws each source upstream, with
 the edge pointing into the object that reads it. A link does not prove that Flux
 permits the reference or has produced an artifact.
 
-**Diagnosis**: Conditions extracted to issues (Ready=False, Stalled=True, Reconciling=True). The Activity tab lists `status.history` and the root's recent notable events; the timeline names a HelmRelease's chart and release change. Per-resource diff not yet available for Flux (HelmRelease-installed resources don't carry `last-applied-configuration`; tracked in [#601](https://github.com/skyhook-io/radar/issues/601)).
+**Diagnosis**: Conditions extracted to issues (Ready=False, Stalled=True, Reconciling=True). The Activity tab lists `status.history` and the root's recent notable events; the timeline names a HelmRelease's chart and release change. Per-resource diff is not yet available for Flux Changes rows (HelmRelease-installed resources don't carry `last-applied-configuration`; tracked in [#601](https://github.com/skyhook-io/radar/issues/601)).
 
 ### Flux Operator
 
@@ -1096,7 +1096,7 @@ are redacted in its column and drawer; the YAML view shows the object as stored,
 - **Operation-failure parser** recognizes 11 patterns: annotation-too-large, label-too-long, hook failure, admission webhook denial, RBAC, conflict, immutable field, schema migration, connectivity, etc.
 
 **Limitations**:
-- SSA-applied resources (`ServerSideApply=true` sync-option) lack the `last-applied-configuration` annotation, so the local diff described above is unavailable for those rows. Configuring the [Argo CD API integration](gitops.md#argo-cd-api-integration-deep-diff) covers them: Radar then asks argocd-server for the Git-rendered desired state and diffs against that, which is canonical rather than annotation-derived. An annotation-free local fallback via `metadata.managedFields` is still tracked in [#601](https://github.com/skyhook-io/radar/issues/601).
+- SSA-applied resources (`ServerSideApply=true` sync-option) and Helm-installed resources lack the `last-applied-configuration` annotation. Radar falls back to `metadata.managedFields` on Argo CD Changes rows and reports live spec fields no longer owned by the Argo controller as added; this is ownership drift, not a Git-rendered value diff, and cannot recover removed desired fields or overwritten values. Configuring the [Argo CD API integration](gitops.md#argo-cd-api-integration-deep-diff) gives the canonical Git-rendered diff instead. Flux Changes rows are still tracked in [#601](https://github.com/skyhook-io/radar/issues/601).
 - Single-cluster only: Application↔resource edges only render when Radar is connected to the cluster where the managed resources live (not necessarily the cluster running the Argo controller).
 
 ---

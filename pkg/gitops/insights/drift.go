@@ -21,9 +21,8 @@ import (
 // server or a Git fetch.
 //
 // Limitations:
-//   - server-side-apply doesn't write this annotation; SSA tracks intent
-//     via metadata.managedFields instead. Future work: managedFields-based
-//     drift for SSA-applied resources.
+//   - server-side-apply doesn't write this annotation; computeDrift falls
+//     back to ownership drift from metadata.managedFields instead.
 //   - Helm-installed resources (Flux HelmRelease, helm CLI) don't carry
 //     this annotation either.
 //   - Resources mutated by other controllers between apply and drift

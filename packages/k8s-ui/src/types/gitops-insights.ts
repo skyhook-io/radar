@@ -34,12 +34,12 @@ export type GitOpsCategory =
   | 'Unknown'
 
 // How a Drift's field entries were computed. `lastAppliedAnnotation` is the
-// built-in path (kubectl.kubernetes.io/last-applied-configuration); `argocd-api`
-// means the diff came from a connected Argo CD server's managed-resource diff.
-// The `(string & {})` arm keeps the union open: a library consumer may lag the
-// backend and receive a source it doesn't recognize — such values MUST render
-// with the neutral fallback (no source label), never crash a switch.
-export type GitOpsDriftSource = 'lastAppliedAnnotation' | 'argocd-api' | (string & {})
+// kubectl annotation; `managedFields` is the ownership fallback for resources
+// without it, and `argocd-api` is a connected Argo CD server's managed-resource
+// diff. The `(string & {})` arm keeps the union open: a library consumer may
+// lag the backend and receive a source it doesn't recognize — such values MUST
+// render with the neutral fallback (no source label), never crash a switch.
+export type GitOpsDriftSource = 'lastAppliedAnnotation' | 'managedFields' | 'argocd-api' | (string & {})
 
 export interface GitOpsInsightSummary {
   tool: GitOpsTool
