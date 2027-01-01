@@ -85,6 +85,41 @@ type restartLoop struct {
 	startup     *probeFailure
 }
 
+// ActiveRestartLoopContainers returns the set of all containers currently
+// classified as active restart loops on pod (covering exit-0 loops and the 30m
+// hysteresis window used by Issues).
+func ActiveRestartLoopContainers(pod *corev1.Pod, now time.Time) map[string]bool {
+	if pod == nil || pod.DeletionTimestamp != nil || (pod.Status.Phase != corev1.PodRunning && pod.Status.Phase != corev1.PodPending) {
+		return nil
+	}
+	var out map[string]bool
+	add := func(name string) {
+		if out == nil {
+			out = make(map[string]bool)
+		}
+		out[name] = true
+	}
+	for i := range pod.Status.ContainerStatuses {
+		cs := &pod.Status.ContainerStatuses[i]
+		if containerRestartsAlways(pod, cs.Name) {
+			if _, ok := containerRestartLoop(cs, now); ok {
+				add(cs.Name)
+			}
+		}
+	}
+	for i := range pod.Status.InitContainerStatuses {
+		cs := &pod.Status.InitContainerStatuses[i]
+		loop, ok := containerRestartLoop(cs, now)
+		if !isNativeSidecarName(pod, cs.Name) {
+			ok = ok && pod.Status.Phase == corev1.PodPending && loop.lastExitCode != 0
+		}
+		if ok {
+			add(cs.Name)
+		}
+	}
+	return out
+}
+
 // activeRestartLoop reports the container keeping this pod in a restart loop.
 //
 // Eligible containers are those the kubelet keeps restarting: regular

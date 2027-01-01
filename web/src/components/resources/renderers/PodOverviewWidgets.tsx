@@ -175,7 +175,7 @@ export function PodOverviewPrometheusCharts({
 interface PodRecentLogsPreviewProps {
   data: any
   canViewLogs?: boolean
-  onOpenLogs?: (podName: string, containerName: string) => void
+  onOpenLogs?: (podName: string, containerName: string, options?: { previous?: boolean }) => void
   onSwitchToLogs?: () => void
 }
 
@@ -264,7 +264,7 @@ export function PodRecentLogsPreview({
 
   const handleOpenFull = () => {
     if (onOpenLogs && podName && activeContainer) {
-      onOpenLogs(podName, activeContainer)
+      onOpenLogs(podName, activeContainer, { previous: effectivePrevious })
     } else {
       onSwitchToLogs?.()
     }

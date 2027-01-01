@@ -64,3 +64,13 @@ export {
 export type { PrinterColumnDef, PrinterTable } from './printer-columns'
 export { getGenericResourceStatus } from './generic-status'
 export type { GenericStatus } from './generic-status'
+export {
+  CrashLogExcerpt,
+  podCrashEvidenceFingerprint,
+  crashEvidenceMatchesContainerStatus,
+  crashSelectionHeading,
+  crashRunLabel,
+  crashLogsActionLabel,
+  isIssueDisplayableCrashEvidence,
+} from './renderers/CrashLogExcerpt'
+export type { CrashLogExcerptProps } from './renderers/CrashLogExcerpt'

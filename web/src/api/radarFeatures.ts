@@ -55,6 +55,7 @@ export const RADAR_FEATURES = {
   podDebugProfiles: { label: 'Permission profiles for Pod debugging', flag: 'podDebugProfiles', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   podDebugStop: { label: 'Stopping debug containers', flag: 'podDebugStop', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   podEnvironment: { label: 'Values from ConfigMaps and Secrets', minimumVersion: 'v1.9.0', flag: 'podEnvironment' },
+  podCrashEvidence: { label: 'Inline crash-log excerpts', flag: 'podCrashEvidence', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   policyResource: { label: 'Policy results', minimumVersion: 'v1.10.0', flag: 'policyResource' },
   capacity: { label: 'Capacity views', minimumVersion: 'v1.9.0' },
   // Radars from v1.15.0 serve the route without advertising the flag.

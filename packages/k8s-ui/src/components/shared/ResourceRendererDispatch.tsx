@@ -412,7 +412,7 @@ export interface RendererOverrides {
   PodRenderer?: React.ComponentType<{
     data: any; onCopy: CopyHandler; copied: string | null
     onNavigate?: (ref: ResourceRef) => void
-    onOpenLogs?: (podName: string, containerName: string) => void
+    onOpenLogs?: (podName: string, containerName: string, options?: { previous?: boolean }) => void
     resolvedEnvFrom?: ResolvedEnvFrom
     expanded?: boolean
     view?: 'overview' | 'config'
@@ -759,7 +759,7 @@ interface ResourceRendererDispatchProps {
   /** Set to false to skip Prometheus charts (useful when a parent view has a dedicated Metrics tab) */
   showMetrics?: boolean
   /** When provided, container-level Logs buttons call this instead of opening the dock */
-  onOpenLogs?: (podName: string, containerName: string) => void
+  onOpenLogs?: (podName: string, containerName: string, options?: { previous?: boolean }) => void
   /** Resolved ConfigMap/Secret data for envFrom expansion in PodRenderer */
   resolvedEnvFrom?: ResolvedEnvFrom
   /** Platform-specific renderer overrides (e.g. with hooks for metrics, exec, port-forward) */

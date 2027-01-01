@@ -349,6 +349,10 @@ export interface Issue {
   owner?: IssueResourceRef;
   members?: IssueResourceRef[];
   members_truncated?: boolean;
+  /** Folded Pod member (in `namespace`) that drove this grouped workload
+   *  issue's representative reason, message, and crash metadata. Omitted when
+   *  the subject is already a Pod or the representative is not a Pod. */
+  representative_pod?: string;
   diagnostic_context?: IssueDiagnosticContext;
   incident_parent?: IssueIncidentParent;
   change_context?: IssueChangeContext;

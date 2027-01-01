@@ -529,6 +529,9 @@ func foldGroup(members []Issue) Issue {
 	// inline-member truncation below so "Showing X of N" stays honest.
 	g.Count = len(refs)
 	g.Affected = affectedOf(refs)
+	if len(refs) > 1 && rep.Kind == "Pod" && rep.Namespace == subject.Namespace && (Ref{Group: rep.Group, Kind: rep.Kind, Namespace: rep.Namespace, Name: rep.Name}) != subject {
+		g.RepresentativePod = rep.Name
+	}
 	if len(refs) > maxInlineMembers {
 		g.MembersTruncated = true
 		refs = refs[:maxInlineMembers]

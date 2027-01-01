@@ -1,7 +1,7 @@
 import { useCallback } from 'react'
 import { fetchJSON, createLogStream } from '../../api/client'
 import { LogsViewer as SharedLogsViewer } from '@skyhook-io/k8s-ui'
-import type { LogsFetchParams } from '@skyhook-io/k8s-ui'
+import type { LogsFetchParams, LogsRunRequest } from '@skyhook-io/k8s-ui'
 import { useDesktopDownload } from '../../hooks/useDesktopDownload'
 import { useTheme } from '../../context/ThemeContext'
 
@@ -12,11 +12,13 @@ interface LogsViewerProps {
   initialContainer?: string
   initContainers?: string[]
   restartedContainers?: string[]
+  initialPrevious?: boolean
+  runRequest?: LogsRunRequest
   /** Start streaming on mount. Default true — callers pass false for terminal (completed/failed) pods. */
   autoStream?: boolean
 }
 
-export function LogsViewer({ namespace, podName, containers, initialContainer, initContainers, restartedContainers, autoStream = true }: LogsViewerProps) {
+export function LogsViewer({ namespace, podName, containers, initialContainer, initContainers, restartedContainers, initialPrevious, runRequest, autoStream = true }: LogsViewerProps) {
   const desktopDownload = useDesktopDownload()
   const { theme } = useTheme()
 
@@ -44,6 +46,8 @@ export function LogsViewer({ namespace, podName, containers, initialContainer, i
       initialContainer={initialContainer}
       initContainers={initContainers}
       restartedContainers={restartedContainers}
+      initialPrevious={initialPrevious}
+      runRequest={runRequest}
       fetchLogs={fetchLogs}
       createStream={makeStream}
       overrideDownload={desktopDownload}

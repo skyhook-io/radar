@@ -762,10 +762,16 @@ type Issue struct {
 	// RestartLoop is set on a crashloop or oom_killed issue whose container
 	// Radar classifies as in an active restart loop. It is the evidence for the loop, taken
 	// from one container so every field describes the same termination.
-	RestartLoop       *RestartLoop       `json:"restart_loop,omitempty"`
-	Affected          Affected           `json:"affected,omitzero"`
-	Members           []Ref              `json:"members,omitempty"`
-	MembersTruncated  bool               `json:"members_truncated,omitempty"`
+	RestartLoop      *RestartLoop `json:"restart_loop,omitempty"`
+	Affected         Affected     `json:"affected,omitzero"`
+	Members          []Ref        `json:"members,omitempty"`
+	MembersTruncated bool         `json:"members_truncated,omitempty"`
+	// RepresentativePod names the folded Pod member (in Namespace) that drove
+	// this multi-member grouped workload issue's representative Reason, Message,
+	// and crash metadata. Emitted only when more than one member folded into
+	// the group (when count == 1, Members[0] already identifies the sole Pod),
+	// and omitted when the issue subject is already a Pod.
+	RepresentativePod string             `json:"representative_pod,omitempty"`
 	DiagnosticContext *DiagnosticContext `json:"diagnostic_context,omitempty"`
 	IncidentParent    *IncidentParent    `json:"incident_parent,omitempty"`
 	ChangeContext     *ChangeContext     `json:"change_context,omitempty"`

@@ -146,6 +146,10 @@ type Server struct {
 	// podFileWriteSlots bounds pod file uploads in flight across all users.
 	podFileWriteSlots     chan struct{}
 	podFileWriteSlotsOnce sync.Once
+	// crashEvidenceReads bounds concurrent kubelet log reads across all
+	// GET /api/pods/{namespace}/{name}/crash-evidence requests.
+	crashEvidenceReads     chan struct{}
+	crashEvidenceReadsOnce sync.Once
 	// nsPreferences holds each user's last active-namespace pick from the
 	// in-app switcher. Key shape: "<username>\x00<contextName>" when auth is
 	// enabled, "\x00<contextName>" when auth is disabled. Cleared on context
@@ -886,6 +890,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 
 			// Pod logs (non-streaming)
 			r.Get("/pods/{namespace}/{name}/logs", s.handlePodLogs)
+			r.Get("/pods/{namespace}/{name}/crash-evidence", s.handlePodCrashEvidence)
 			r.Get("/pods/{namespace}/{name}/environment", s.handlePodEnvironment)
 			s.bindAction(r, http.MethodPost, "/pods/{namespace}/{name}/environment/reveal", resourceactions.ActionPodRevealEnvironment, s.handleRevealPodEnvironment)
 
@@ -1733,6 +1738,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		PodDebugProfiles:             true,
 		PodDebugStop:                 true,
 		PodEnvironment:               true,
+		PodCrashEvidence:             true,
 		PolicyResource:               true,
 		WorkloadHistory:              true,
 		WorkloadSource:               true,

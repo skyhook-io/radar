@@ -1,4 +1,5 @@
 import { createContext, useContext, useState, useCallback, useRef, useEffect, ReactNode } from 'react'
+import type { LogsRunRequest } from '../../types'
 
 export type DockTabType = 'terminal' | 'logs' | 'workload-logs' | 'node-terminal' | 'local-terminal' | 'traffic-flows'
 
@@ -19,6 +20,10 @@ export interface DockTab {
   containers?: string[]
   /** Logs: which of `containers` are init containers, labelled in the selector. */
   initContainers?: string[]
+  /** Logs: start on the previous container run snapshot instead of live streaming. */
+  initialPrevious?: boolean
+  /** Logs: monotonic targeted container+run switch request for reused tabs. */
+  logRequest?: LogsRunRequest
   /** Terminal: run this command instead of a shell (one argv element, e.g. "psql"). */
   shell?: string
   /** Terminal: a short line shown in the toolbar, e.g. what the session is connected to. */
@@ -64,6 +69,7 @@ export interface DockContextValue {
 const DockContext = createContext<DockContextValue | null>(null)
 
 let tabIdCounter = 0
+let logRequestNonce = 0
 
 const DOCK_DEFAULT_HEIGHT = 400
 const DOCK_COLLAPSED_HEIGHT = 36
@@ -116,6 +122,26 @@ export function DockProvider({ children, connectionId }: { children: ReactNode; 
     if (existingTab) {
       if (tabData.type === 'terminal' && tabData.sessionNote !== undefined) {
         setTabs(prev => prev.map(tab => tab.id === existingTab.id ? { ...tab, sessionNote: tabData.sessionNote } : tab))
+      }
+      if (tabData.type === 'logs') {
+        // Explicit targeted run navigation (from crash-log links) always
+        // updates the reused tab. An ordinary Logs click emits an implicit
+        // `onlyIfPrevious` request so LogsViewer itself decides using its live
+        // `showPrevious` state — leaving live/stopped streams and custom ranges
+        // untouched while still exiting Previous mode if the user is in it.
+        const nextRequest = tabData.logRequest ?? {
+          container: tabData.containerName || existingTab.containerName || '',
+          previous: false,
+          onlyIfPrevious: true,
+          nonce: ++logRequestNonce,
+        }
+        setTabs(prev => prev.map(tab => tab.id === existingTab.id ? {
+          ...tab,
+          containers: tabData.containers ?? tab.containers,
+          initContainers: tabData.initContainers ?? tab.initContainers,
+          initialPrevious: nextRequest.previous,
+          logRequest: nextRequest,
+        } : tab))
       }
       setActiveTabId(existingTab.id)
       setIsExpanded(true)
@@ -284,36 +310,57 @@ export function useOpenTerminal() {
   }
 }
 
+export interface OpenLogsOptions {
+  namespace: string
+  podName: string
+  containers: string[]
+  containerName?: string
+  initContainers?: string[]
+  /** When explicitly set (`true` or `false`), navigates directly to that run
+   *  even on an already-open tab; omit for ordinary "open/focus logs" actions. */
+  previous?: boolean
+  orgId?: string
+  clusterId?: string
+  clusterName?: string
+}
+
+function buildLogsTab(opts: OpenLogsOptions): Omit<DockTab, 'id'> {
+  const title = opts.containerName
+    ? `${opts.podName}/${opts.containerName}`
+    : opts.podName
+  const targetContainer = opts.containerName || opts.containers[0] || ''
+  const logRequest: LogsRunRequest | undefined =
+    opts.previous !== undefined
+      ? { container: targetContainer, previous: opts.previous, nonce: ++logRequestNonce }
+      : undefined
+  return {
+    type: 'logs',
+    title,
+    namespace: opts.namespace,
+    podName: opts.podName,
+    containerName: opts.containerName,
+    containers: opts.containers,
+    initContainers: opts.initContainers,
+    initialPrevious: opts.previous ? true : undefined,
+    logRequest,
+    orgId: opts.orgId,
+    clusterId: opts.clusterId,
+    clusterName: opts.clusterName,
+  }
+}
+
 export function useOpenLogs() {
   const { addTab } = useDock()
+  return (opts: OpenLogsOptions) => { addTab(buildLogsTab(opts)) }
+}
 
-  return (opts: {
-    namespace: string
-    podName: string
-    containers: string[]
-    containerName?: string
-    initContainers?: string[]
-    orgId?: string
-    clusterId?: string
-    clusterName?: string
-  }) => {
-    const title = opts.containerName
-      ? `${opts.podName}/${opts.containerName}`
-      : opts.podName
-
-    addTab({
-      type: 'logs',
-      title,
-      namespace: opts.namespace,
-      podName: opts.podName,
-      containerName: opts.containerName,
-      containers: opts.containers,
-      initContainers: opts.initContainers,
-      orgId: opts.orgId,
-      clusterId: opts.clusterId,
-      clusterName: opts.clusterName,
-    })
-  }
+/** Like `useOpenLogs`, but returns `undefined` when rendered outside a `DockProvider`. */
+export function useOptionalOpenLogs() {
+  const context = useContext(DockContext)
+  const open = useCallback((opts: OpenLogsOptions) => {
+    context?.addTab(buildLogsTab(opts))
+  }, [context])
+  return context ? open : undefined
 }
 
 export function useOpenWorkloadLogs() {

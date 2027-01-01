@@ -605,6 +605,156 @@ func TestAnalyzeLogs_ArchitecturalInvariants(t *testing.T) {
 	})
 }
 
+func TestAnalyzeLogs_TeardownAndAppExitWrappers(t *testing.T) {
+	t.Run("Envoy caught ENVOY_SIGTERM yields to earlier xDS warning", func(t *testing.T) {
+		raw := strings.Join([]string{
+			`[2026-12-29 15:24:59.012][1][warning][config] [./source/extensions/config_subscription/grpc/grpc_stream.h:226] DeltaAggregatedResources gRPC config stream to xds_cluster closed since 658s ago: 14, no healthy upstream`,
+			`[2026-12-29 15:25:06.334][1][warning][main] [source/server/server.cc:970] caught ENVOY_SIGTERM`,
+		}, "\n")
+		got := AnalyzeLogs(raw)
+		if got.CrashLineKind != CrashLineLastMatchedLine || !strings.Contains(got.CrashLine, "no healthy upstream") {
+			t.Fatalf("got [%s] %q, want earlier xDS warning", got.CrashLineKind, got.CrashLine)
+		}
+	})
+
+	t.Run("lone SIGTERM receipt still returns as crash line when nothing else matched", func(t *testing.T) {
+		raw := strings.Join([]string{
+			`[2026-12-29 15:24:00.000][1][info][main] starting envoy`,
+			`[2026-12-29 15:25:06.334][1][warning][main] [source/server/server.cc:970] caught ENVOY_SIGTERM`,
+		}, "\n")
+		got := AnalyzeLogs(raw)
+		if got.CrashLineKind != CrashLineLastMatchedLine || !strings.Contains(got.CrashLine, "ENVOY_SIGTERM") {
+			t.Fatalf("got [%s] %q, want lone SIGTERM receipt preserved", got.CrashLineKind, got.CrashLine)
+		}
+	})
+
+	t.Run("Grafana Mimir root cause beats dependency cascades and failed services stack wrapper", func(t *testing.T) {
+		raw := strings.Join([]string{
+			`ts=2026-12-29T15:29:43.097Z caller=sanity_check.go:43 level=error msg="Unable to successfully connect to configured object storage" err="blocks storage: unable to successfully send a request to object storage: Get \"http://radar-mimir-minio.radar-metrics-mimir.svc:9000/mimir-tsdb/?location=\": dial tcp 172.20.34.175:9000: connect: connection refused"`,
+			`ts=2026-12-29T15:29:43.098Z caller=mimir.go:1187 level=error msg="module failed" module=sanity-check err="starting module sanity-check: invalid service state: Failed, expected: Running, failure: blocks storage: unable to successfully send a request to object storage: Get \"http://radar-mimir-minio.radar-metrics-mimir.svc:9000/mimir-tsdb/?location=\": dial tcp 172.20.34.175:9000: connect: connection refused"`,
+			`ts=2026-12-29T15:29:43.099Z caller=mimir.go:1187 level=error msg="module failed" module=store-gateway err="failed to start store-gateway, because it depends on module memberlist-kv, which has failed: context canceled"`,
+			`ts=2026-12-29T15:29:43.100Z caller=mimir.go:1187 level=error msg="module failed" module=server err="failed to start server, because it depends on module sanity-check, which has failed: invalid service state: Failed, expected: Running, failure: dial tcp 172.20.34.175:9000: connect: connection refused"`,
+			"ts=2026-12-29T15:29:43.105Z caller=log.go:157 level=error msg=\"error running application\" err=\"failed services\\ngithub.com/grafana/mimir/pkg/mimir.(*Mimir).Run\\n\\t/__w/mimir/mimir/pkg/mimir/mimir.go:1230\\nmain.main\\n\\t/__w/mimir/mimir/cmd/mimir/main.go:234\"",
+		}, "\n")
+		got := AnalyzeLogs(raw)
+		if got.CrashLineKind != CrashLineLastMatchedLine || !strings.Contains(got.CrashLine, "connection refused") {
+			t.Fatalf("got [%s] %q, want MinIO connection refused", got.CrashLineKind, got.CrashLine)
+		}
+		if strings.Contains(got.CrashLine, "depends on module") || strings.Contains(got.CrashLine, "failed services") {
+			t.Fatalf("selected wrapper/cascade instead of originating module error: %q", got.CrashLine)
+		}
+		excerpt := CrashExcerptWithAnchor(got.CrashLine, got.CrashAnchor, 320)
+		if !strings.Contains(excerpt, "radar-mimir-minio") || !strings.Contains(excerpt, "connection refused") {
+			t.Fatalf("320-rune excerpt dropped MinIO target or connection refused: %q", excerpt)
+		}
+	})
+
+	t.Run("truncated cascade with substantive detail beats bare failed services and wrapped cancel", func(t *testing.T) {
+		raw := strings.Join([]string{
+			`level=error msg="module failed" module=server err="failed to start server, because it depends on module ring, which has failed: invalid ring config"`,
+			`level=error msg="module failed" module=memberlist-kv err="failed to start memberlist-kv, because it depends on module sanity-check, which has failed: invalid service state: Failed, expected: Running, failure: starting module sanity-check: context canceled."`,
+			`level=error msg="error running loki" err="failed services\nmain.main\n\t/app/main.go:42"`,
+		}, "\n")
+		got := AnalyzeLogs(raw)
+		if !strings.Contains(got.CrashLine, "invalid ring config") {
+			t.Fatalf("got %q, want cascade carrying invalid ring config", got.CrashLine)
+		}
+	})
+
+	t.Run("teardown and exit-wrapper variants demote cleanly", func(t *testing.T) {
+		cases := []struct {
+			name string
+			prev string
+			tail string
+			want string
+		}{
+			{
+				"structured SIGTERM signal field",
+				`{"level":"warn","msg":"upstream health check failed: 503 Service Unavailable"}`,
+				`{"level":"warn","msg":"received signal","signal":"SIGTERM"}`,
+				"503 Service Unavailable",
+			},
+			{
+				"klog caught SIGTERM",
+				`W1229 15:25:00.000 1 probe.go:42] readiness check returned 503`,
+				`W1229 15:25:06.334 1 main.go:55] caught SIGTERM`,
+				"readiness check returned 503",
+			},
+			{
+				"Loki context canceled exit",
+				`level=error msg="blocks storage unavailable: dial tcp 10.0.0.1:9000: connect: connection refused"`,
+				`level=error msg="error running loki" err="context canceled"`,
+				"connection refused",
+			},
+			{
+				"plain ERROR: error running application: failed services",
+				`level=error msg="blocks storage unavailable: dial tcp 10.0.0.1:9000: connect: connection refused"`,
+				`ERROR: error running application: failed services`,
+				"connection refused",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := AnalyzeLogs(tc.prev + "\n" + tc.tail)
+				if !strings.Contains(got.CrashLine, tc.want) {
+					t.Fatalf("got %q, want %q", got.CrashLine, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("concrete errors, non-graceful signals, and unparsed error objects are not demoted", func(t *testing.T) {
+		cases := []struct {
+			name string
+			line string
+			want string
+		}{
+			{
+				"concrete error on error running application",
+				`level=error msg="error running application" err="invalid flag --foo"`,
+				"invalid flag --foo",
+			},
+			{
+				"non-stack detail after failed services",
+				"level=error msg=\"error running application\" err=\"failed services\\ninvalid tenant configuration\"",
+				"invalid tenant configuration",
+			},
+			{
+				"non-stack detail after context canceled",
+				"level=error msg=\"error running application\" err=\"context canceled\\ninvalid tenant configuration\"",
+				"invalid tenant configuration",
+			},
+			{
+				"unparsed JSON error object with SIGTERM msg",
+				`{"level":"error","msg":"received SIGTERM","error":{"code":"WAL_CORRUPT"}}`,
+				"WAL_CORRUPT",
+			},
+			{
+				"non-graceful SIGSEGV signal",
+				`{"level":"error","msg":"received signal","signal":"SIGSEGV"}`,
+				"SIGSEGV",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				raw := "level=error msg=\"earlier non-fatal cache warmup miss\"\n" + tc.line
+				if got := AnalyzeLogs(raw); !strings.Contains(got.CrashLine, tc.want) {
+					t.Fatalf("got %q, want %q", got.CrashLine, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("early OS anchor preserves opening msg instead of shifting into stacktrace", func(t *testing.T) {
+		raw := `level=error msg="failed to connect to primary database" host=postgres-primary.prod.svc.cluster.local err="dial tcp 10.0.0.5:5432: connect: connection refused" stacktrace="` + strings.Repeat("frame ", 80) + `"`
+		got := AnalyzeLogs(raw)
+		ex := CrashExcerptWithAnchor(got.CrashLine, got.CrashAnchor, 240)
+		if !strings.Contains(ex, "failed to connect to primary database") || !strings.Contains(ex, "connection refused") {
+			t.Fatalf("early OS anchor dropped opening msg or error: %q", ex)
+		}
+	})
+}
+
 func BenchmarkAnalyzeLogs_1000LinesJSON(b *testing.B) {
 	var sb strings.Builder
 	for i := range 1000 {

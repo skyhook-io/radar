@@ -1199,7 +1199,7 @@ export function WorkloadView({
   const issueExpansion = useIssueExpansion(() => {
     if (useReportCoverage) void subjectIssues.refetch()
     else void ordinaryIssues.refetch()
-  })
+  }, { disableCrashEvidence: !effectiveGroup && apiKind === 'pods' })
   const issueRowNotes = useIssueRowNotes()
   const issuesPending = useReportCoverage ? subjectIssues.isPending : ordinaryIssues.isPending
   const schedulingEvidence = isCronJob && subjectIssues.data?.scheduling_report?.uid === resource?.metadata?.uid ? subjectIssues.data?.scheduling_report : undefined
@@ -2076,6 +2076,8 @@ interface LogSourceProps {
   onSelectPod: (name: string | null) => void
   initialContainer: string | null
   onConsumeInitialContainer: () => void
+  initialPrevious?: boolean
+  logsRequestNonce?: number
   selectedRunKey: string
   onSelectRun: (runKey: string) => void
   viewNamespaces: string[]
@@ -2096,6 +2098,8 @@ function LogSource({
   onSelectPod,
   initialContainer,
   onConsumeInitialContainer,
+  initialPrevious,
+  logsRequestNonce,
   selectedRunKey,
   onSelectRun,
   viewNamespaces,
@@ -2160,6 +2164,8 @@ function LogSource({
         resource={resource}
         initialContainer={initialContainer}
         onConsumeInitialContainer={onConsumeInitialContainer}
+        initialPrevious={initialPrevious}
+        logsRequestNonce={logsRequestNonce}
       />
     )
   }
@@ -2193,12 +2199,16 @@ function PodLogsTab({
   resource,
   initialContainer,
   onConsumeInitialContainer,
+  initialPrevious,
+  logsRequestNonce,
 }: {
   namespace: string
   name: string
   resource: any
   initialContainer?: string | null
   onConsumeInitialContainer?: () => void
+  initialPrevious?: boolean
+  logsRequestNonce?: number
 }) {
   const containers = useMemo(() => getLogContainerNames(resource), [resource])
   const initContainers = useMemo(() => getInitContainerNames(resource), [resource])
@@ -2209,6 +2219,15 @@ function PodLogsTab({
   // resource is still loading.
   const phase = resource?.status?.phase
   const autoStream = !!phase && phase !== 'Succeeded' && phase !== 'Failed'
+
+  const targetContainer = initialContainer || getDefaultLogContainerName(resource)
+  const runRequest = useMemo(
+    () =>
+      initialContainer && logsRequestNonce
+        ? { container: initialContainer, previous: Boolean(initialPrevious), nonce: logsRequestNonce }
+        : undefined,
+    [initialContainer, initialPrevious, logsRequestNonce],
+  )
 
   useEffect(() => {
     if (initialContainer && containers.includes(initialContainer)) {
@@ -2223,12 +2242,15 @@ function PodLogsTab({
       {pool && substrateWorkspace !== 'unsupported' && <div className="border-b-subtle px-4 py-2"><SubstrateWorkerPodScope namespace={namespace} pool={pool} pod={name} tab="logs" /></div>}
       <div className="min-h-0 flex-1">
         <LogsViewer
+          key={resource?.metadata?.uid || `${namespace}/${name}`}
           namespace={namespace}
           podName={name}
           containers={containers}
-          initialContainer={initialContainer || getDefaultLogContainerName(resource)}
+          initialContainer={targetContainer}
           initContainers={initContainers}
           restartedContainers={restartedContainers}
+          initialPrevious={initialPrevious}
+          runRequest={runRequest}
           autoStream={autoStream}
         />
       </div>

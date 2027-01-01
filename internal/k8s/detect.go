@@ -656,6 +656,11 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 				}
 			}
 			var evictedFrom, messageSource string
+			if isLoopRow {
+				// loop.message() is Radar's own summary; loop.lastMessage (when
+				// present) is carried in RawMessage for the Raw error block.
+				messageSource = issuesapi.MessageSourceRadar
+			}
 			var evictedAt time.Time
 			if reason == health.PodEvictedReason && health.IsEvictedPod(pod) {
 				ev := evictedPodProblem(pod, ownerKind)

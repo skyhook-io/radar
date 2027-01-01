@@ -31,6 +31,7 @@ export function CardSection({
   label,
   tone = "neutral",
   labelExtra,
+  action,
   children,
 }: {
   icon: ComponentType<{ className?: string }>;
@@ -38,6 +39,8 @@ export function CardSection({
   tone?: CardSectionTone;
   /** Optional trailing eyebrow text (e.g. "· retried 5×"), rendered muted. */
   labelExtra?: ReactNode;
+  /** Optional right-aligned action link/button in the eyebrow row. */
+  action?: ReactNode;
   children: ReactNode;
 }) {
   const toneClass = SECTION_TONE_CLASS[tone];
@@ -52,17 +55,20 @@ export function CardSection({
         aria-hidden
       />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <h4
-          className={`text-[11px] font-semibold uppercase tracking-[0.06em] ${toneClass}`}
-        >
-          {label}
-          {labelExtra ? (
-            <span className="font-medium normal-case tracking-normal text-theme-text-tertiary">
-              {" "}
-              {labelExtra}
-            </span>
-          ) : null}
-        </h4>
+        <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+          <h4
+            className={`min-w-0 [overflow-wrap:anywhere] text-[11px] font-semibold uppercase tracking-[0.06em] ${toneClass}`}
+          >
+            {label}
+            {labelExtra ? (
+              <span className="font-medium normal-case tracking-normal text-theme-text-tertiary">
+                {" "}
+                {labelExtra}
+              </span>
+            ) : null}
+          </h4>
+          {action ? <div className="ml-auto shrink-0">{action}</div> : null}
+        </div>
         {children}
       </div>
     </section>
@@ -118,7 +124,7 @@ export function TerminalBlock({
   return (
     <div className="overflow-hidden rounded-lg border border-[var(--terminal-border)] bg-[var(--terminal-bg)]">
       {label ? <TerminalBlockLabel>{label}</TerminalBlockLabel> : null}
-      <pre className="overflow-x-auto whitespace-pre-wrap break-words px-3 py-2.5 font-mono text-xs leading-relaxed text-[var(--terminal-text)]">
+      <pre className="overflow-x-auto whitespace-pre-wrap [overflow-wrap:anywhere] px-3 py-2.5 font-mono text-xs leading-relaxed text-[var(--terminal-text)]">
         {children}
       </pre>
       {footer}

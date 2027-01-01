@@ -1,7 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { issueRowKey, type Issue, type IssueExpansion } from "@skyhook-io/k8s-ui";
-import { useIssueCorrelation, useIssueRowChanges, type CorrelatedIssuesResponse } from "../../api/client";
+import {
+  isIssueDisplayableCrashEvidence,
+  issueOccurrence,
+  issueRowKey,
+  useOptionalOpenLogs,
+  type Issue,
+  type IssueCrashEvidence,
+  type IssueExpansion,
+  type PodCrashEvidenceResponse,
+} from "@skyhook-io/k8s-ui";
+import {
+  isSuppressedCrashEvidenceError,
+  useIssueCorrelation,
+  useIssueRowChanges,
+  usePodCrashEvidence,
+  useRadarFeature,
+  type CorrelatedIssuesResponse,
+} from "../../api/client";
 import { RadarFeatureUnsupportedError } from "../../api/radarFeatures";
+import { useNamespacedCapabilities } from "../../contexts/CapabilitiesContext";
 import { useTimelineEventLinks } from "../../context/TimelineNavigation";
 
 interface CorrelationQuery {
@@ -10,6 +27,142 @@ interface CorrelationQuery {
   isFetching: boolean;
   dataUpdatedAt: number;
   refetch: () => unknown;
+}
+
+export interface IssueCrashTarget {
+  namespace: string;
+  podName: string;
+  preferredContainer?: string;
+  expectedRestartCount?: number;
+  expectedFinishedAt?: string;
+  fingerprint: string;
+}
+
+function issueCrashPodName(issue: Issue): string {
+  if (issue.kind === "Pod") return issue.name;
+  if (issue.representative_pod) return issue.representative_pod;
+  if (
+    !issue.members_truncated &&
+    issue.members?.length === 1 &&
+    issue.members[0].kind === "Pod" &&
+    (!issue.members[0].namespace || issue.members[0].namespace === issue.namespace)
+  ) {
+    return issue.members[0].name;
+  }
+  return "";
+}
+
+/**
+ * Resolves an unambiguous Pod target for crash-log evidence on an expanded
+ * crashloop issue. Never guesses `members[0]` on a multi-pod rollup without
+ * `representative_pod`, and skips OOMKilled and non-crashloop categories.
+ */
+export function resolveIssueCrashTarget(issue: Issue | null): IssueCrashTarget | null {
+  if (!issue || !issue.namespace) return null;
+  if (issue.category !== "crashloop" || issue.last_terminated_reason === "OOMKilled") {
+    return null;
+  }
+  const podName = issueCrashPodName(issue);
+  if (!podName) return null;
+
+  const preferredContainer = issue.restart_loop?.container || undefined;
+  const expectedRestartCount = issue.restart_loop?.restart_count;
+  const expectedFinishedAt = issue.restart_loop?.last_finished_at;
+  const fingerprint = [
+    podName,
+    preferredContainer ?? "",
+    expectedFinishedAt ?? expectedRestartCount ?? issue.restart_count ?? "",
+    issueOccurrence(issue),
+  ].join("|");
+
+  return {
+    namespace: issue.namespace,
+    podName,
+    preferredContainer,
+    expectedRestartCount,
+    expectedFinishedAt,
+    fingerprint,
+  };
+}
+
+interface CrashEvidenceQueryLike {
+  data: PodCrashEvidenceResponse | null | undefined;
+  error: unknown;
+  isFetching: boolean;
+  refetch: () => unknown;
+}
+
+function matchesTargetRun(
+  target: IssueCrashTarget,
+  entry: PodCrashEvidenceResponse["evidence"][number],
+): boolean {
+  if (entry.logSource === "current" && target.expectedRestartCount !== undefined && entry.restartCount !== target.expectedRestartCount) {
+    return false;
+  }
+  if (target.expectedFinishedAt) {
+    if (!entry.finishedAt) return false;
+    const a = Date.parse(target.expectedFinishedAt);
+    const b = Date.parse(entry.finishedAt);
+    return Number.isFinite(a) && Number.isFinite(b) && Math.trunc(a / 1000) === Math.trunc(b / 1000);
+  }
+  if (target.expectedRestartCount !== undefined && entry.restartCount !== target.expectedRestartCount) {
+    return false;
+  }
+  return true;
+}
+
+export function issueCrashEvidenceFromQuery(
+  target: IssueCrashTarget | null,
+  query: CrashEvidenceQueryLike,
+  openLogs?: ReturnType<typeof useOptionalOpenLogs>,
+): IssueCrashEvidence | undefined {
+  if (!target) return undefined;
+  const onRetry = () => { void query.refetch(); };
+
+  if (query.error) {
+    if (isSuppressedCrashEvidenceError(query.error)) {
+      return undefined;
+    }
+    if (!query.data) {
+      return { status: "error", onRetry, retrying: query.isFetching };
+    }
+  }
+
+  if (query.data) {
+    if (query.data.podName !== target.podName || query.data.namespace !== target.namespace) {
+      return undefined;
+    }
+    const entry = target.preferredContainer
+      ? query.data.evidence.find((e) => e.container === target.preferredContainer)
+      : query.data.evidence.length === 1 && !query.data.truncated
+        ? query.data.evidence[0]
+        : undefined;
+    if (!entry || !matchesTargetRun(target, entry) || !isIssueDisplayableCrashEvidence(entry)) {
+      return undefined;
+    }
+    return {
+      status: "ok",
+      podName: query.data.podName,
+      namespace: query.data.namespace,
+      containers: query.data.containers,
+      initContainers: query.data.initContainers,
+      entry,
+      onOpenLogs: openLogs
+        ? (params) => {
+            openLogs({
+              namespace: params.namespace,
+              podName: params.podName,
+              containerName: params.containerName,
+              containers: params.containers,
+              initContainers: params.initContainers,
+              previous: params.previous,
+            });
+          }
+        : undefined,
+    };
+  }
+
+  return undefined;
 }
 
 /** Maps the correlation request for the open issue onto what the row renders.
@@ -23,14 +176,10 @@ export function issueExpansionFromQuery(issue: Issue, query: CorrelationQuery): 
     if (status === "user_forbidden" || status === "read_error") {
       return { recentChanges: { status: "unavailable", reason: status }, onRetry, retrying };
     }
-    // An issue Radar doesn't correlate comes back unchanged, with no
-    // correlation and no status; the row then shows no Recent changes section.
     const fresh = status === "not_found"
       ? undefined
       : query.data.issues?.find((candidate) => candidate.id === issue.id);
     if (!fresh) return { recentChanges: { status: "not_found" } };
-    // An ineligible issue comes back as the list has it. Overriding the row with
-    // it would only freeze the row on that copy once later refreshes fail.
     if (!fresh.correlation && !fresh.correlated_changes && !fresh.no_recent_changes) {
       return { recentChanges: { status: "loaded" } };
     }
@@ -49,19 +198,71 @@ export function issueExpansionFromQuery(issue: Issue, query: CorrelationQuery): 
   return { recentChanges: { status: "loading" } };
 }
 
+export interface UseIssueExpansionOptions {
+  /** Skip fetching crash-log evidence (e.g. inside a Pod's own detail drawer,
+   *  where PodRenderer's container cards already own Pod crash-log excerpts). */
+  disableCrashEvidence?: boolean;
+}
+
 /**
  * Wires a host's issue list (IssuesView or ResourceIssuesSection) to the
- * correlation request: the list reports its open row, this fetches for that
- * one issue, and the open row renders the fresh answer. `onNotFound` refreshes
- * the host's list when the open issue is no longer in the subject's answer.
+ * correlation request and lazy crash-log evidence for the expanded row.
  */
-export function useIssueExpansion(onNotFound?: () => void) {
+export function useIssueExpansion(onNotFound?: () => void, options?: UseIssueExpansionOptions) {
   const [openIssue, setOpenIssue] = useState<Issue | null>(null);
   const query = useIssueCorrelation(openIssue, openIssue !== null);
   const { data, error, isFetching, refetch, dataUpdatedAt } = query;
-  const expansion = useMemo(
+
+  const baseExpansion = useMemo(
     () => (openIssue ? issueExpansionFromQuery(openIssue, { data, error, isFetching, dataUpdatedAt, refetch }) : undefined),
     [openIssue, data, error, isFetching, dataUpdatedAt, refetch],
+  );
+
+  const { support: crashEvidenceSupport } = useRadarFeature("podCrashEvidence");
+  const crashTarget = useMemo(() => {
+    if (options?.disableCrashEvidence || baseExpansion?.recentChanges.status === "not_found") {
+      return null;
+    }
+    return resolveIssueCrashTarget(baseExpansion?.issue ?? openIssue);
+  }, [options?.disableCrashEvidence, baseExpansion, openIssue]);
+
+  const nsCaps = useNamespacedCapabilities(
+    crashEvidenceSupport === "supported" ? crashTarget?.namespace : undefined,
+  );
+  const crashEnabled =
+    crashEvidenceSupport === "supported" &&
+    Boolean(crashTarget) &&
+    nsCaps.canViewLogs &&
+    !nsCaps.logsUnknown;
+
+  const crashQuery = usePodCrashEvidence(
+    crashTarget?.namespace ?? "",
+    crashTarget?.podName ?? "",
+    crashTarget?.fingerprint ?? "",
+    crashEnabled,
+  );
+  const openLogs = useOptionalOpenLogs();
+
+  const crashEvidence = useMemo(
+    () =>
+      crashEnabled
+        ? issueCrashEvidenceFromQuery(
+            crashTarget,
+            {
+              data: crashQuery.data,
+              error: crashQuery.error,
+              isFetching: crashQuery.isFetching,
+              refetch: crashQuery.refetch,
+            },
+            openLogs,
+          )
+        : undefined,
+    [crashEnabled, crashTarget, crashQuery.data, crashQuery.error, crashQuery.isFetching, crashQuery.refetch, openLogs],
+  );
+
+  const expansion = useMemo(
+    () => (baseExpansion && crashEvidence ? { ...baseExpansion, crashEvidence } : baseExpansion),
+    [baseExpansion, crashEvidence],
   );
 
   const notFoundRef = useRef(onNotFound);

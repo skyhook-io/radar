@@ -282,10 +282,12 @@ func selectCrashRun(runs []classifiedLogRun) (int, string) {
 	var bestFatalStrength fatalStrength
 
 	lastErrorIdx := -1
+	lastCascadeCauseIdx := -1
 	lastWrapperIdx := -1
 	lastWarnIdx := -1
 	lastWeakIdx := -1
 	lastBareHeaderIdx := -1
+	lastTeardownIdx := -1
 	lastSourceEchoIdx := -1
 
 	for i := range runs {
@@ -298,6 +300,8 @@ func selectCrashRun(runs []classifiedLogRun) (int, string) {
 			}
 		case rankError:
 			lastErrorIdx = i
+		case rankCascadeCause:
+			lastCascadeCauseIdx = i
 		case rankWrapper:
 			lastWrapperIdx = i
 		case rankWarn:
@@ -306,6 +310,8 @@ func selectCrashRun(runs []classifiedLogRun) (int, string) {
 			lastWeakIdx = i
 		case rankBareHeader:
 			lastBareHeaderIdx = i
+		case rankTeardown:
+			lastTeardownIdx = i
 		case rankSourceEcho:
 			lastSourceEchoIdx = i
 		}
@@ -316,6 +322,8 @@ func selectCrashRun(runs []classifiedLogRun) (int, string) {
 		return bestFatalIdx, CrashLineFatalPattern
 	case lastErrorIdx >= 0:
 		return lastErrorIdx, CrashLineLastMatchedLine
+	case lastCascadeCauseIdx >= 0:
+		return lastCascadeCauseIdx, CrashLineLastMatchedLine
 	case lastWrapperIdx >= 0:
 		return lastWrapperIdx, CrashLineLastMatchedLine
 	case lastWarnIdx >= 0 && (lastBareHeaderIdx < 0 || lastWarnIdx > lastBareHeaderIdx):
@@ -326,6 +334,8 @@ func selectCrashRun(runs []classifiedLogRun) (int, string) {
 		return lastWarnIdx, CrashLineLastMatchedLine
 	case lastWeakIdx >= 0:
 		return lastWeakIdx, CrashLineLastMatchedLine
+	case lastTeardownIdx >= 0:
+		return lastTeardownIdx, CrashLineLastMatchedLine
 	case lastSourceEchoIdx >= 0:
 		return lastSourceEchoIdx, CrashLineLastMatchedLine
 	default:
@@ -362,6 +372,14 @@ func CrashExcerptWithAnchor(line, anchor string, maxRunes int) string {
 	}
 	if anchor != "" {
 		if idx := findAnchorByteOffset(line, anchor); idx >= 0 {
+			// If the anchor's first line already fits inside the opening prefix,
+			// preserve the start of the line (`msg` / key fields) rather than
+			// shifting right into trailing stack frames.
+			matchRune := utf8.RuneCountInString(line[:idx])
+			anchorSpan := min(utf8.RuneCountInString(firstLine(anchor)), max(48, (maxRunes*3)/4))
+			if matchRune+anchorSpan <= maxRunes-1 {
+				return truncateRunesSuffix(line, maxRunes)
+			}
 			return windowAroundByte(line, idx, maxRunes)
 		}
 	}
@@ -508,6 +526,8 @@ func mergeEvidence(a, b lineEvidence) lineEvidence {
 	}
 	out.dnsSymptom = out.dnsSymptom || b.dnsSymptom
 	out.wrapper = out.wrapper && b.wrapper
+	out.cascadeCause = (out.cascadeCause || b.cascadeCause) && out.wrapper
+	out.teardown = out.teardown && b.teardown
 	out.bareHeader = out.bareHeader && b.bareHeader
 	out.sourceEcho = out.sourceEcho && b.sourceEcho
 	out.destructor = out.destructor && b.destructor

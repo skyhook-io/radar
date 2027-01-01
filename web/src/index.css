@@ -127,15 +127,19 @@
   }
 }
 
-/* Global: pointer cursor for all interactive elements */
-button,
-[role="button"],
-a,
-label,
-select,
-summary,
-[tabindex]:not([tabindex="-1"]) {
-  cursor: pointer;
+/* Global: pointer cursor for all interactive elements. Layered inside @layer base
+   so Tailwind v4 cursor-* utilities (cursor-text, cursor-help, cursor-not-allowed)
+   always win over the default without fighting unlayered specificity. */
+@layer base {
+  button,
+  [role="button"],
+  a,
+  label,
+  select,
+  summary,
+  [tabindex]:not([tabindex="-1"]):not(pre) {
+    cursor: pointer;
+  }
 }
 
 /* ============================================

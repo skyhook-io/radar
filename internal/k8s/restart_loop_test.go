@@ -14,6 +14,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 )
 
 func restartLoopPod(now time.Time, cs corev1.ContainerStatus) *corev1.Pod {
@@ -281,17 +283,17 @@ func TestDetectProblems_RestartLoopPrecedence(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if got, ok := lookupProblem(problems, "Pod", "bad-liveness", livenessProbeInvalidReason); !ok || got.Fingerprint == "" || got.RestartLoop == nil || got.Severity != "critical" {
-		t.Fatalf("bad-liveness = %+v (found %v), want the fingerprinted invalid-probe row", got, ok)
+	if got, ok := lookupProblem(problems, "Pod", "bad-liveness", livenessProbeInvalidReason); !ok || got.Fingerprint == "" || got.RestartLoop == nil || got.Severity != "critical" || got.MessageSource != "" {
+		t.Fatalf("bad-liveness = %+v (found %v), want the fingerprinted invalid-probe row with empty MessageSource", got, ok)
 	}
-	if got, ok := lookupProblem(problems, "Pod", "image-sibling", "ImagePullBackOff"); !ok || got.RestartLoop != nil {
-		t.Fatalf("image-sibling = %+v (found %v), want the image pull row", got, ok)
+	if got, ok := lookupProblem(problems, "Pod", "image-sibling", "ImagePullBackOff"); !ok || got.RestartLoop != nil || got.MessageSource != "" {
+		t.Fatalf("image-sibling = %+v (found %v), want the image pull row with empty MessageSource", got, ok)
 	}
-	if got, ok := lookupProblem(problems, "Pod", "start-failure", crashLoopReason); !ok || got.RestartLoop == nil || !strings.Contains(got.RawMessage, "no such file") || !strings.Contains(got.Cause, "failing to start") {
-		t.Fatalf("start-failure = %+v (found %v), want a crashloop row carrying the runtime error", got, ok)
+	if got, ok := lookupProblem(problems, "Pod", "start-failure", crashLoopReason); !ok || got.RestartLoop == nil || !strings.Contains(got.RawMessage, "no such file") || !strings.Contains(got.Cause, "failing to start") || got.MessageSource != issuesapi.MessageSourceRadar {
+		t.Fatalf("start-failure = %+v (found %v), want a crashloop row carrying the runtime error and MessageSourceRadar", got, ok)
 	}
-	if got, ok := lookupProblem(problems, "Pod", "plain-loop", crashLoopReason); !ok || got.Severity != "critical" || got.RestartLoop == nil {
-		t.Fatalf("plain-loop = %+v (found %v), want a critical crashloop row on a ready tick", got, ok)
+	if got, ok := lookupProblem(problems, "Pod", "plain-loop", crashLoopReason); !ok || got.Severity != "critical" || got.RestartLoop == nil || got.RawMessage != "" || got.MessageSource != issuesapi.MessageSourceRadar {
+		t.Fatalf("plain-loop = %+v (found %v), want a critical crashloop row on a ready tick with MessageSourceRadar and empty RawMessage", got, ok)
 	}
 }
 

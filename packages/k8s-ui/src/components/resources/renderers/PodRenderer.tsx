@@ -1,5 +1,5 @@
 import { useState, type ReactNode, type JSX } from 'react'
-import { Server, HardDrive, Terminal as TerminalIcon, FileText, Activity, CirclePlay, FolderOpen, List, Eye, EyeOff, Shield, Info, HeartPulse } from 'lucide-react'
+import { Server, HardDrive, Terminal as TerminalIcon, FileText, Activity, CirclePlay, FolderOpen, List, Eye, EyeOff, Shield, Info, HeartPulse, RotateCcw } from 'lucide-react'
 import { clsx } from 'clsx'
 import { PolicySection } from './PolicySection'
 import type { PolicyResourceResponse } from '../../../types/policy'
@@ -22,14 +22,17 @@ import { NamespaceLimitRangeLink } from './LimitRangeRenderer'
 import { SecondaryNetworksSection } from './SecondaryNetworksSection'
 import type { NetworkAttachmentLookups } from '../../../utils/multus'
 import type {
+  PodCrashEvidenceResponse,
   PodEnvironmentResponse,
   PodEnvironmentRevealResponse,
+  PodOpenLogsOptions,
   ResolvedEnvFrom,
   RBACSubjectResponse,
   RBACPolicyRule,
   Relationships,
   TimelineEvent,
 } from '../../../types'
+import { CrashLogExcerpt, crashEvidenceMatchesContainerStatus, crashLogsActionLabel } from './CrashLogExcerpt'
 import { Tooltip } from '../../ui/Tooltip'
 import { RadarUpgradeNote } from '../../ui/RadarUpgradeNote'
 import { getRadarUpgradeRequirement, type RadarUpgradeRequirement } from '../../../types/fetch-error'
@@ -94,7 +97,7 @@ interface PodRendererProps {
   nodeFaults?: Issue[]
   onNavigate?: (ref: { kind: string; namespace: string; name: string }) => void
   /** When provided, container-level Logs buttons call this instead of onOpenLogsPanel */
-  onOpenLogs?: (podName: string, containerName: string) => void
+  onOpenLogs?: (podName: string, containerName: string, options?: PodOpenLogsOptions) => void
   /** Host-wired for pending pods on Karpenter clusters: opens the Capacity
    *  Demand view, which groups pending pods by scheduling signature and
    *  evaluates every NodePool against them. */
@@ -108,7 +111,13 @@ interface PodRendererProps {
   onOpenEphemeralTerminal?: (name: string, image: string) => void
   /** Further actions on a running debug container, beside Open terminal. */
   renderEphemeralActions?: (name: string) => ReactNode
-  onOpenLogsPanel?: (params: { namespace: string; podName: string; containers: string[]; containerName?: string; initContainers?: string[] }) => void
+  onOpenLogsPanel?: (params: { namespace: string; podName: string; containers: string[]; containerName?: string; initContainers?: string[]; previous?: boolean }) => void
+  /** Server-analyzed crash-log evidence for eligible failing containers on this Pod. */
+  crashEvidence?: PodCrashEvidenceResponse
+  crashEvidenceLoading?: boolean
+  crashEvidenceError?: Error | null
+  onRetryCrashEvidence?: () => void
+  retryingCrashEvidence?: boolean
   // Port forward render prop
   renderPortAction?: (props: { namespace: string; podName: string; port: number; protocol: string; disabled?: boolean }) => ReactNode
   // Metrics data injection
@@ -345,6 +354,11 @@ export function PodRenderer({
   onOpenEphemeralTerminal,
   renderEphemeralActions,
   onOpenLogsPanel,
+  crashEvidence,
+  crashEvidenceLoading,
+  crashEvidenceError,
+  onRetryCrashEvidence,
+  retryingCrashEvidence,
   renderPortAction,
   metrics,
   metricsHistory,
@@ -457,9 +471,13 @@ export function PodRenderer({
     }
   }
 
-  const handleOpenLogs = (containerName?: string) => {
+  const handleOpenLogs = (containerName?: string, options?: PodOpenLogsOptions) => {
     if (onOpenLogsOverride && podName && containerName) {
-      onOpenLogsOverride(podName, containerName)
+      if (options?.previous !== undefined) {
+        onOpenLogsOverride(podName, containerName, options)
+      } else {
+        onOpenLogsOverride(podName, containerName)
+      }
       return
     }
     if (namespace && podName) {
@@ -469,8 +487,104 @@ export function PodRenderer({
         containers: getLogContainerNames(data),
         containerName,
         initContainers: getInitContainerNames(data),
+        ...(options?.previous !== undefined ? { previous: options.previous } : {}),
       })
     }
+  }
+
+  const crashEvidenceMatchesPod = Boolean(
+    crashEvidence &&
+    (!data?.metadata?.uid || !crashEvidence.podUID || crashEvidence.podUID === data.metadata.uid),
+  )
+  const crashEvidenceByContainer = new Map(
+    crashEvidenceMatchesPod
+      ? (crashEvidence?.evidence ?? []).map((entry) => [entry.container, entry])
+      : [],
+  )
+  const allMainContainersTerminated =
+    containers.length > 0 &&
+    containers.every((c: any) =>
+      containerStatuses.some((s: any) => s.name === c.name && Boolean(s.state?.terminated)),
+    )
+
+  const renderContainerCrashEvidence = (
+    containerName: string,
+    status: any,
+    activelyFailing: boolean,
+    isOOM: boolean,
+  ) => {
+    const entry = crashEvidenceByContainer.get(containerName)
+    if (entry && crashEvidenceMatchesContainerStatus(entry, status)) {
+      return (
+        <CrashLogExcerpt
+          entry={entry}
+          activelyFailing={activelyFailing}
+          neutralHeading={entry.exitCode === 0}
+          canViewLogs={canViewLogs}
+          onOpenLogs={(previous) => handleOpenLogs(containerName, { previous })}
+          onRetry={onRetryCrashEvidence}
+          retrying={retryingCrashEvidence}
+        />
+      )
+    }
+    if (!activelyFailing || isOOM) return null
+    if (crashEvidenceLoading) {
+      return (
+        <div className="mt-1.5 text-xs text-theme-text-tertiary" data-crash-evidence="loading">
+          Checking crash log…
+        </div>
+      )
+    }
+    if (crashEvidenceError) {
+      const openPrevious = !status?.state?.terminated
+      const logSource = openPrevious ? 'previous' : 'current'
+      return (
+        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-theme-text-tertiary" data-crash-evidence="error">
+          <span>{"Couldn't read crash log."}</span>
+          {onRetryCrashEvidence && (
+            <button
+              type="button"
+              onClick={onRetryCrashEvidence}
+              disabled={retryingCrashEvidence}
+              className="inline-flex items-center gap-1 font-medium text-accent-text hover:underline disabled:opacity-60"
+            >
+              <RotateCcw className="w-3 h-3" aria-hidden />
+              Retry
+            </button>
+          )}
+          {canViewLogs && (
+            <button
+              type="button"
+              onClick={() => handleOpenLogs(containerName, { previous: openPrevious })}
+              className="font-medium text-accent-text hover:underline"
+              data-crash-open-logs={logSource}
+            >
+              {crashLogsActionLabel(logSource)}
+            </button>
+          )}
+        </div>
+      )
+    }
+    if (!entry && crashEvidenceMatchesPod && crashEvidence?.truncated) {
+      const openPrevious = !status?.state?.terminated
+      const logSource = openPrevious ? 'previous' : 'current'
+      return (
+        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-theme-text-tertiary" data-crash-evidence="truncated">
+          <span>Previews are limited to 4 failing containers.</span>
+          {canViewLogs && (
+            <button
+              type="button"
+              onClick={() => handleOpenLogs(containerName, { previous: openPrevious })}
+              className="font-medium text-accent-text hover:underline"
+              data-crash-open-logs={logSource}
+            >
+              {crashLogsActionLabel(logSource)}
+            </button>
+          )}
+        </div>
+      )
+    }
+    return null
   }
 
   // Render image name — clickable when renderImageBrowser is provided
@@ -870,6 +984,13 @@ export function PodRenderer({
                         )}
                       </div>
                     )}
+                    {renderContainerCrashEvidence(
+                      container.name,
+                      status,
+                      (isFailed || state?.waiting?.reason === 'CrashLoopBackOff') &&
+                        !(container.restartPolicy === 'Always' && Boolean(state?.terminated) && allMainContainersTerminated),
+                      state?.terminated?.reason === 'OOMKilled' || (!state?.terminated && status?.lastState?.terminated?.reason === 'OOMKilled'),
+                    )}
                     {(container.resources?.requests || container.resources?.limits || vpaRecommendation?.targets[container.name]) && (() => {
                       const initAppliedDiffers = hasActiveResize && hasResourceRequirementsDiff(container.resources, status?.resources)
                       const vpaTarget = vpaRecommendation?.targets[container.name]
@@ -1092,6 +1213,14 @@ export function PodRenderer({
                         )
                       })()}
                     </div>
+                  )}
+                  {renderContainerCrashEvidence(
+                    container.name,
+                    status,
+                    currentWaiting?.reason === 'CrashLoopBackOff' || Boolean(currentTerminated && !terminatedOk),
+                    currentTerminated
+                      ? currentTerminated.reason === 'OOMKilled'
+                      : lastTermination?.reason === 'OOMKilled',
                   )}
                   {container.ports && container.ports.length > 0 && (
                     <div className="flex items-center gap-2 flex-wrap">

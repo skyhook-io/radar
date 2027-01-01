@@ -38,6 +38,7 @@ import type {
   NamespaceCollection,
   NodeAllocatedResources,
   NodePodSumCoverage,
+  PodCrashEvidenceResponse,
   TopNodeMetrics,
   SetWorkloadImagesResult,
   WorkloadImageInventory,
@@ -4283,6 +4284,52 @@ export function usePodEnvironment(namespace: string, podName: string, enabled = 
     enabled: enabled && Boolean(namespace && podName),
     staleTime: 10000,
   })
+}
+
+export function isSuppressedCrashEvidenceError(error: unknown): boolean {
+  if (!error) return false;
+  if (error instanceof RadarFeatureUnsupportedError) return true;
+  const status = (error as { status?: unknown } | null)?.status;
+  return status === 401 || status === 403 || status === 404 || status === 409;
+}
+
+export function usePodCrashEvidence(
+  namespace: string,
+  podName: string,
+  fingerprint: string,
+  enabled = true,
+) {
+  const { support, guard, gatedKey } = useRadarFeature('podCrashEvidence');
+  const queryClient = useQueryClient();
+  const podScopePrefix = ['pod-crash-evidence', getApiBase(), namespace, podName] as const;
+  return useQuery<PodCrashEvidenceResponse | null>({
+    queryKey: [...podScopePrefix, fingerprint, ...gatedKey],
+    queryFn: async ({ signal }) => {
+      try {
+        return await guard(() => fetchJSON<PodCrashEvidenceResponse>(
+          `/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(podName)}/crash-evidence`,
+          signal,
+        ));
+      } catch (err) {
+        if (!signal?.aborted && isSuppressedCrashEvidenceError(err)) {
+          // Clear cached excerpts for this Pod across all mounted surfaces
+          // without removing active observers (avoids refetch loops on 403).
+          queryClient.setQueriesData<PodCrashEvidenceResponse | null>(
+            { queryKey: podScopePrefix },
+            null,
+          );
+        }
+        throw err;
+      }
+    },
+    retry: shouldRetryRadarQuery,
+    enabled: enabled && support === 'supported' && Boolean(namespace && podName),
+    staleTime: (q) =>
+      q.state.data === null ||
+      q.state.data?.evidence?.some((e) => e.status === 'error' || e.status === 'unavailable')
+        ? 0
+        : 30_000,
+  });
 }
 
 export function useRevealPodEnvironment() {

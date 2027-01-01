@@ -301,6 +301,8 @@ export interface PodRestartSummary {
     reason?: string
     exitCode?: number
     finishedAt?: string
+    /** True when the reported exit comes from `lastState.terminated` (previous run). */
+    previous?: boolean
   } | null
 }
 
@@ -320,10 +322,27 @@ export function getPodRestartSummary(data: any): PodRestartSummary {
   let totalRestarts = 0
   let lastExit: PodRestartSummary['lastExit'] = null
   let latestMs = -1
+  const allMainTerminated =
+    containers.length > 0 &&
+    containers.every((c: any) => statuses.some((s) => s.name === c.name && Boolean(s.state?.terminated)))
 
   for (const st of allStatuses) {
     totalRestarts += st.restartCount || 0
-    const term = st.lastState?.terminated || st.state?.terminated
+    if (sidecarNames.has(st.name) && st.state?.terminated && allMainTerminated) {
+      // Kubelet stops native sidecars (often SIGKILL/137) after all main
+      // containers finish; don't let teardown mask the main container's exit.
+      continue
+    }
+    const curTerm = st.state?.terminated
+    const prevTerm = st.lastState?.terminated
+    // Prefer a failing current termination over an older lastState failure;
+    // when a container retried and then exited cleanly (Completed/0), keep
+    // lastState so the earlier crash exit stays surfaced and links to previous.
+    const curIsFailure = Boolean(curTerm && (curTerm.exitCode !== 0 || curTerm.reason === 'Error'))
+    const prevIsFailure = Boolean(prevTerm && (prevTerm.exitCode !== 0 || prevTerm.reason === 'Error'))
+    const usePrev = Boolean(prevTerm && !curIsFailure && (prevIsFailure || !curTerm))
+    const previous = usePrev
+    const term = usePrev ? prevTerm : (curTerm || prevTerm)
     if (term && (term.exitCode !== 0 || (st.restartCount || 0) > 0)) {
       const ms = term.finishedAt ? new Date(term.finishedAt).getTime() : 0
       if (!lastExit || ms >= latestMs) {
@@ -333,6 +352,7 @@ export function getPodRestartSummary(data: any): PodRestartSummary {
           reason: term.reason,
           exitCode: term.exitCode,
           finishedAt: term.finishedAt,
+          previous,
         }
       }
     }

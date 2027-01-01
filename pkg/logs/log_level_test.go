@@ -224,3 +224,26 @@ func TestFilterLogs_StructuredSeverityParity(t *testing.T) {
 		}
 	})
 }
+
+func TestStripANSI(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"plain line", "plain line"},
+		{"\x1b[31mFATAL:\x1b[0m crash", "FATAL: crash"},
+		{"\x1b[?25l\x1b[1;33mWARN\x1b[0m hidden cursor\x1b[?25h", "WARN hidden cursor"},
+		{"\x1b[38:2::255:0:0mFATAL:\x1b[0m\x1b(B truecolor", "FATAL: truecolor"},
+		{"\x1b]8;;https://example.com\x07click\x1b]8;;\x07 error", "click error"},
+		{"\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\ boom", "link boom"},
+		// Unclosed OSC must not swallow the following line up to a later BEL/ST.
+		{"\x1b]8;;unclosed\nFATAL: real error\n\x1b]8;;\x07tail", "]8;;unclosed\nFATAL: real error\ntail"},
+		// Bare ESC bytes are removed so they cannot split tokens before redaction.
+		{"Bearer \x1btoken", "Bearer token"},
+	}
+	for _, tc := range cases {
+		if got := StripANSI(tc.in); got != tc.want {
+			t.Fatalf("StripANSI(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

@@ -5,7 +5,7 @@ import { summarizeSchedulerMessage } from '../resources/resource-primitives'
 import { issueRowKey } from './issue-row-key'
 export { issueRowKey } from './issue-row-key'
 import { Fragment, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
-import { AlertOctagon, AlertTriangle, ArrowRight, CircleCheck, Clock, Eraser, ExternalLink, History, Layers, Terminal, Workflow, Zap } from 'lucide-react';
+import { AlertOctagon, AlertTriangle, ArrowRight, CircleCheck, Clock, Eraser, ExternalLink, FileText, History, Layers, Terminal, Workflow, Zap } from 'lucide-react';
 import { CardSection, ClusterName, Disclosure, EmptyState, KIND_CHIP_CLASS, TerminalBlock } from '../ui';
 import { Collapse, CollapseChevron, useDisclosure } from '../ui/Collapse';
 import { Tooltip } from '../ui/Tooltip';
@@ -41,7 +41,8 @@ import {
 } from './types';
 import { SEVERITY_RAIL_HEADER_INSET_CLASS, SeverityRail } from '../ui/SeverityRail';
 import { ResourceLine } from './ResourceLine';
-import { IssueRecentChanges, changeAgo, recentChangesReplaceChangeContext, type IssueExpansion, type IssueTimelineLinks } from './IssueRecentChanges';
+import { IssueRecentChanges, changeAgo, recentChangesReplaceChangeContext, type IssueCrashEvidence, type IssueExpansion, type IssueTimelineLinks } from './IssueRecentChanges';
+import { crashLogsActionLabel, crashRunLabel, crashSelectionHeading } from '../resources/renderers/CrashLogExcerpt';
 import { rowChangeVerb } from './change-verb';
 
 // Leading severity glyph — the at-a-glance severity cue on every row: critical =
@@ -267,9 +268,28 @@ export function useOpenIssueNotice(
   openRef.current = open;
   const notify = useRef(onOpenIssueChange);
   notify.current = onOpenIssueChange;
-  // The subject is part of the key: a grouped issue can move to another
-  // member (a Job series when its oldest run is deleted).
-  const noticeKey = open ? `${rowKey(open)}#${issueOccurrence(open)}#${open.kind}/${open.namespace}/${open.name}` : null;
+  // The subject and representative crash target are part of the key: a grouped
+  // issue can move to another member (a Job series when its oldest run is
+  // deleted) or advance to a newer pod/restart while the row stays open.
+  const soleMember =
+    open?.members?.length === 1
+      ? `${open.members[0].kind}/${open.members[0].namespace ?? ''}/${open.members[0].name}`
+      : String(open?.members?.length ?? 0);
+  const noticeKey = open
+    ? [
+        rowKey(open),
+        issueOccurrence(open),
+        `${open.kind}/${open.namespace}/${open.name}`,
+        open.representative_pod ?? '',
+        open.members_truncated ? '1' : '0',
+        soleMember,
+        open.last_terminated_reason ?? '',
+        open.restart_count ?? '',
+        open.restart_loop?.container ?? '',
+        open.restart_loop?.restart_count ?? '',
+        open.restart_loop?.last_finished_at ?? '',
+      ].join('#')
+    : null;
   useEffect(() => {
     notify.current?.(openRef.current);
     // Covers the list unmounting with a row open (a filter that empties it,
@@ -701,6 +721,13 @@ export function IssueRow({
                 issue={issue}
                 source={diagnosisSource}
                 hideChangeContext={recentChangesReplaceChangeContext(issue, expandedIssue)}
+                crashEvidence={expandedIssue?.crashEvidence ? (
+                  <IssueCrashEvidenceSection
+                    issue={issue}
+                    crashEvidence={expandedIssue.crashEvidence}
+                    diagnosisOverridden={Boolean(diagnosisSource?.cause)}
+                  />
+                ) : null}
                 recentChanges={expandedIssue ? (
                   <IssueRecentChanges issue={issue} expansion={expandedIssue} resourceHref={resourceHref} onResourceClick={onResourceClick} {...timelineLinks} />
                 ) : null}
@@ -748,6 +775,7 @@ export function IssueRow({
 function Diagnosis({
   issue,
   source,
+  crashEvidence,
   recentChanges,
   hideChangeContext,
   resourceHref,
@@ -756,7 +784,9 @@ function Diagnosis({
 }: {
   issue: Issue;
   source?: IssueDiagnosisSource;
-  /** The Recent changes section, placed right under What's wrong. */
+  /** Optional crash-log evidence section, placed right under What's wrong. */
+  crashEvidence?: ReactNode;
+  /** The Recent changes section, placed right under What's wrong (and crash log). */
   recentChanges?: ReactNode;
   /** Leaves change_context out of the meta line: Recent changes states it. */
   hideChangeContext?: boolean;
@@ -764,17 +794,40 @@ function Diagnosis({
   onResourceClick?: (ref: IssueResourceRef) => void;
   ResourceLinkIcon: ComponentType<{ className?: string }>;
 }) {
+  const loop = issue.restart_loop;
+  const loopExitCode = loop?.last_exit_code;
+  const exitCodeAlreadyInProse =
+    loopExitCode !== undefined &&
+    !source?.cause &&
+    issue.reason === 'CrashLoopBackOff' &&
+    causeMentionsExitCode(issue.cause, loopExitCode);
+  // When restart_loop is present, keep restart count, reason, and exit code
+  // paired from the same looping container rather than mixing pod-wide counts
+  // or termination reasons (which on multi-container structural probe issues
+  // can belong to another container).
+  const displayRestarts = loop ? loop.restart_count : issue.restart_count;
+  const lastReason = loop ? loop.last_reason : issue.last_terminated_reason;
+  const lastExitMeta = lastReason
+    ? loopExitCode !== undefined && !exitCodeAlreadyInProse
+      ? `last exit: ${lastReason} (exit ${loopExitCode})`
+      : `last exit: ${lastReason}`
+    : loopExitCode !== undefined && !exitCodeAlreadyInProse
+      ? `last exit code ${loopExitCode}`
+      : null;
   const crash =
-    issue.restart_count || issue.last_terminated_reason
+    displayRestarts || lastExitMeta
       ? [
-          issue.restart_count ? `${issue.restart_count} restart${issue.restart_count === 1 ? '' : 's'}` : null,
-          issue.last_terminated_reason ? `last exit: ${issue.last_terminated_reason}` : null,
-          issue.restart_loop?.workload_pods && issue.restart_loop.workload_pods > 1
-            ? `${issue.restart_loop.looping_pods} of ${issue.restart_loop.workload_pods} pods looping`
+          loop?.container && (source?.cause || issue.reason !== 'CrashLoopBackOff')
+            ? `container ${loop.container}`
             : null,
-          issue.restart_loop?.startup_probe_failure ? 'startup probe failures seen' : null,
-          issue.restart_loop?.liveness_probe_failure ? 'liveness probe failures seen' : null,
-          issue.restart_loop?.readiness_probe_failure ? 'readiness probe failures seen' : null,
+          displayRestarts ? `${displayRestarts} restart${displayRestarts === 1 ? '' : 's'}` : null,
+          lastExitMeta,
+          loop?.workload_pods && loop.workload_pods > 1
+            ? `${loop.looping_pods} of ${loop.workload_pods} pods looping`
+            : null,
+          loop?.startup_probe_failure ? 'startup probe failures seen' : null,
+          loop?.liveness_probe_failure ? 'liveness probe failures seen' : null,
+          loop?.readiness_probe_failure ? 'readiness probe failures seen' : null,
         ]
           .filter(Boolean)
           .join(' · ')
@@ -899,6 +952,8 @@ function Diagnosis({
         {meta.length > 0 ? <p className="text-xs leading-relaxed text-theme-text-tertiary tabular-nums">{meta.join(' · ')}</p> : null}
       </CardSection>
 
+      {crashEvidence}
+
       {recentChanges}
 
       {chaosFact ? (
@@ -994,6 +1049,114 @@ function ConditionalCleanup({ cleanup }: { cleanup: IssueConditionalCleanup }) {
           ))}
         </div>
       </Disclosure>
+    </CardSection>
+  );
+}
+
+function causeMentionsExitCode(cause: string | undefined, code: number): boolean {
+  if (!cause) return false;
+  return new RegExp(`\\bexit code ${code}\\b`).test(cause);
+}
+
+function IssueCrashEvidenceSection({
+  issue,
+  crashEvidence,
+  diagnosisOverridden,
+}: {
+  issue: Issue;
+  crashEvidence: IssueCrashEvidence;
+  diagnosisOverridden?: boolean;
+}) {
+  if (crashEvidence.status === 'error') {
+    return (
+      <CardSection icon={FileText} label="Log excerpt">
+        <p className="text-xs leading-relaxed text-theme-text-secondary" data-crash-evidence="error">
+          {"Couldn't read container log."}
+          {crashEvidence.onRetry ? (
+            <button
+              type="button"
+              className="ml-1 text-xs font-medium text-accent-text hover:underline disabled:opacity-60"
+              onClick={crashEvidence.onRetry}
+              disabled={crashEvidence.retrying}
+            >
+              Retry
+            </button>
+          ) : null}
+        </p>
+      </CardSection>
+    );
+  }
+
+  const { entry, podName, namespace, containers, initContainers, onOpenLogs } = crashEvidence;
+  const probeTriggered = Boolean(
+    issue.restart_loop?.liveness_probe_failure || issue.restart_loop?.startup_probe_failure,
+  );
+  const neutral = probeTriggered || entry.exitCode === 0;
+  const heading = crashSelectionHeading(entry.logLineSelection, neutral);
+  const run = crashRunLabel(entry.logSource);
+  const isWorkloadRollup = issue.kind !== 'Pod' || issue.name !== podName;
+  const isSidecar = Boolean(issue.restart_loop?.sidecar && issue.restart_loop.container === entry.container);
+  const isInit = !isSidecar && (initContainers?.includes(entry.container) ?? false);
+  // Only omit container name / exit code when WHAT'S WRONG directly above is
+  // Radar's own CrashLoopBackOff loop diagnosis naming the exact same container
+  // and exit code; otherwise keep them explicit so non-loop failures, mismatched
+  // containers/exit codes, structural probe diagnoses, and host overrides never
+  // drop attribution.
+  const loopDiagnosisShown = Boolean(
+    issue.restart_loop && issue.cause && !diagnosisOverridden && issue.reason === 'CrashLoopBackOff',
+  );
+  const alreadyNamedContainer = loopDiagnosisShown && issue.restart_loop?.container === entry.container;
+  const alreadyNamedExitCode =
+    alreadyNamedContainer &&
+    entry.exitCode !== undefined &&
+    issue.restart_loop?.last_exit_code === entry.exitCode &&
+    causeMentionsExitCode(issue.cause, entry.exitCode);
+  const containerLabel = isSidecar
+    ? `sidecar container ${entry.container}`
+    : isInit
+      ? `init container ${entry.container}`
+      : `container ${entry.container}`;
+  const eyebrowParts: string[] = [];
+  if (isWorkloadRollup) eyebrowParts.push(podName);
+  if (!alreadyNamedContainer || isInit || isSidecar) eyebrowParts.push(containerLabel);
+  eyebrowParts.push(run);
+  if (entry.exitCode !== undefined && !alreadyNamedExitCode) {
+    eyebrowParts.push(`exit ${entry.exitCode}`);
+  }
+  const attribution = `· ${eyebrowParts.join(' · ')}`;
+
+  const openLogsAction = onOpenLogs ? (
+    <button
+      type="button"
+      onClick={() =>
+        onOpenLogs({
+          namespace,
+          podName,
+          containerName: entry.container,
+          containers,
+          initContainers,
+          previous: entry.logSource === 'previous',
+        })
+      }
+      className="inline-flex items-center gap-1 text-xs font-medium text-accent-text hover:underline"
+      data-crash-open-logs={entry.logSource}
+    >
+      {crashLogsActionLabel(entry.logSource)}
+      <ArrowRight className="h-3 w-3 shrink-0" aria-hidden />
+    </button>
+  ) : null;
+
+  return (
+    <CardSection
+      icon={FileText}
+      label={heading}
+      labelExtra={attribution}
+      action={openLogsAction}
+      tone={entry.logLineSelection === 'fatal_pattern' && !neutral ? 'warn' : 'neutral'}
+    >
+      <div data-crash-evidence={entry.logLineSelection}>
+        <TerminalBlock>{entry.logLine}</TerminalBlock>
+      </div>
     </CardSection>
   );
 }

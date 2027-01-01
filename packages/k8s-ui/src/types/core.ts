@@ -292,6 +292,8 @@ export interface FeatureCapabilities {
   podDebugProfiles?: boolean
   podDebugStop?: boolean
   podEnvironment?: boolean
+  /** GET /api/pods/{namespace}/{name}/crash-evidence */
+  podCrashEvidence?: boolean
   policyResource?: boolean
   workloadHistory?: boolean
   workloadSource?: boolean
@@ -2356,3 +2358,82 @@ export type NodeAllocatedResources =
       limits?: never
       unlimitedPods?: never
     })
+
+/** Confidence token returned by pkg/logs.AnalyzeLogs (descending confidence). */
+export type CrashLineSelection =
+  | 'fatal_pattern'
+  | 'last_matched_line'
+  | 'traceback_header_only'
+  | 'log_tail'
+
+export type CrashLogSource = 'previous' | 'current'
+
+interface ContainerCrashEvidenceBase {
+  container: string
+  /** Container run inspected; always populated so callers can describe empty/unavailable/too_large runs. */
+  logSource: CrashLogSource
+  /** Container restart count when analyzed (always emitted, including 0 on failed Jobs). */
+  restartCount: number
+  /** RFC 3339 timestamp of the termination being explained when reported by Kubernetes. */
+  finishedAt?: string
+  /** Termination exit code when reported by Kubernetes (0 is preserved). */
+  exitCode?: number
+  /** Termination reason when present, else waiting reason (e.g. CrashLoopBackOff). */
+  reason?: string
+}
+
+export interface ContainerCrashEvidenceOk extends ContainerCrashEvidenceBase {
+  status: 'ok'
+  logLine: string
+  logLineSelection: CrashLineSelection
+}
+
+export interface ContainerCrashEvidenceNonOk extends ContainerCrashEvidenceBase {
+  status: 'empty' | 'unavailable' | 'too_large' | 'error'
+  logLine?: never
+  logLineSelection?: never
+}
+
+export type ContainerCrashEvidence = ContainerCrashEvidenceOk | ContainerCrashEvidenceNonOk
+
+/** Wire response for GET /api/pods/{namespace}/{name}/crash-evidence. */
+export interface PodCrashEvidenceResponse {
+  podName: string
+  namespace: string
+  /** UID of the exact Pod instance inspected so clients can reject stale evidence. */
+  podUID: string
+  /** All selectable containers on the Pod (init first, then main, spec order). */
+  containers: string[]
+  /** Subset of `containers` that are init containers. */
+  initContainers?: string[]
+  /** Analyzed crash evidence for eligible failing containers (capped at 4). */
+  evidence: ContainerCrashEvidence[]
+  /** True when more than 4 eligible failing containers existed on the Pod. */
+  truncated?: boolean
+}
+
+/** Targeted navigation request to open or update a Pod logs viewer on a specific container & run. */
+export interface LogsRunRequest {
+  container: string
+  previous: boolean
+  nonce: number
+  /** When true, only apply if the viewer is currently showing Previous logs
+   *  (used by ordinary Logs clicks on reused tabs so live/stopped streams and
+   *  user-selected ranges stay untouched). */
+  onlyIfPrevious?: boolean
+}
+
+/** Target descriptor passed when opening logs from an inline crash excerpt. */
+export interface CrashLogsTarget {
+  namespace: string
+  podName: string
+  containerName: string
+  containers: string[]
+  initContainers?: string[]
+  previous: boolean
+}
+
+/** Optional run selection passed to container-level `onOpenLogs` callbacks. */
+export interface PodOpenLogsOptions {
+  previous?: boolean
+}

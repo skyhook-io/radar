@@ -13,12 +13,12 @@ const state = vi.hoisted(() => ({
   fleet: { data: undefined as IssuesResponse | undefined, isLoading: false, error: null as Error | null, dataUpdatedAt: 0, refetch: vi.fn() },
   subject: { data: undefined as SubjectIssuesResponse | undefined, isLoading: false, error: null as Error | null, dataUpdatedAt: 0, refetch: vi.fn() },
 }))
-vi.mock('../../api/client', () => ({ useCapabilities: () => ({ data: undefined }), useApplications: state.applications, useIssues: () => state.fleet, useSchedulingBlockerMembers: () => ({ isPending: true }), useSubjectIssues: () => state.subject, useIssueCorrelation: () => ({ data: undefined, error: null, isFetching: false, dataUpdatedAt: 0, refetch: vi.fn() }), useIssueRowChanges: () => undefined, useClusterInfo: () => ({ data: undefined }), useAuthMe: () => ({ isPending: false, data: undefined }), useRadarVersion: () => undefined }))
+vi.mock('../../api/client', () => ({ useCapabilities: () => ({ data: undefined }), useApplications: state.applications, useIssues: () => state.fleet, useSchedulingBlockerMembers: () => ({ isPending: true }), useSubjectIssues: () => state.subject, useIssueCorrelation: () => ({ data: undefined, error: null, isFetching: false, dataUpdatedAt: 0, refetch: vi.fn() }), useIssueRowChanges: () => undefined, usePodCrashEvidence: () => ({ data: undefined, error: null, isFetching: false, refetch: vi.fn() }), useRadarFeature: () => ({ support: 'unsupported', guard: (fn: any) => fn(), gatedKey: [] }), useClusterInfo: () => ({ data: undefined }), useAuthMe: () => ({ isPending: false, data: undefined }), useRadarVersion: () => undefined }))
 // The Radar Cloud hints are off here; their gating has its own tests.
 vi.mock('../cloudHints/cloudHints', () => ({ useCloudHintsEnabled: () => false }))
 vi.mock('../diagnose/DiagnoseContext', () => ({ useDiagnose: () => ({ setupState: 'ready', unavailableReason: '' }) }))
 vi.mock('../../api/apiResources', () => ({ useAPIResources: () => ({ data: undefined }), karpenterCapacityAvailable: () => false }))
-vi.mock('../../contexts/CapabilitiesContext', () => ({ useCapabilitiesContext: () => ({}) }))
+vi.mock('../../contexts/CapabilitiesContext', () => ({ useCapabilitiesContext: () => ({}), useNamespacedCapabilities: () => ({ canViewLogs: false, logsUnknown: false }) }))
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ connection: { state: 'connected' } }) }))
 vi.mock('../diagnose/LocalDiagnoseAction', () => ({ IssueDiagnoseButton: () => null }))
 

@@ -8,14 +8,14 @@ import { hasPrometheusCharts } from '../../../api/prometheusCharts'
 import { PodRenderer as BasePodRenderer } from '@skyhook-io/k8s-ui/components/resources/renderers/PodRenderer'
 import type { CopyHandler } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
 import { getPodNetworks, uniqueNetworkAttachmentRefs } from '@skyhook-io/k8s-ui/utils/multus'
-import type { PodEnvironmentRevealResponse, Relationships, ResolvedEnvFrom, TimelineEvent } from '@skyhook-io/k8s-ui'
+import { podCrashEvidenceFingerprint, type PodEnvironmentRevealResponse, type PodOpenLogsOptions, type Relationships, type ResolvedEnvFrom, type TimelineEvent } from '@skyhook-io/k8s-ui'
 import { useMemo, type ReactNode } from 'react'
 import { PodOverviewPrometheusCharts, PodRecentLogsPreview, getLatestSeriesSample } from './PodOverviewWidgets'
 import { useNavigate } from 'react-router-dom'
 import { useOpenTerminal, useOpenLogs } from '../../dock'
 import { useCapabilitiesContext, useNamespacedCapabilities } from '../../../contexts/CapabilitiesContext'
 import { useIsFeatureDisabled } from '../../../context/NavCustomization'
-import { getVisibleLiveMetrics, isLiveMetricsUnavailable, shouldFetchLiveMetrics, usePodEnvironment, usePodMetrics, useNodeFaults, usePodMetricsHistory, usePrometheusResourceMetrics, usePrometheusStatus, useRadarFeature, useResourceEvents, useResources, useRevealPodEnvironment } from '../../../api/client'
+import { getVisibleLiveMetrics, isLiveMetricsUnavailable, isSuppressedCrashEvidenceError, shouldFetchLiveMetrics, usePodCrashEvidence, usePodEnvironment, usePodMetrics, useNodeFaults, usePodMetricsHistory, usePrometheusResourceMetrics, usePrometheusStatus, useRadarFeature, useResourceEvents, useResources, useRevealPodEnvironment } from '../../../api/client'
 import { toSecretsStoreRead } from '../../../api/secretsStore'
 import {
   SECRETS_STORE_GROUP, SECRET_PROVIDER_CLASSES, SECRET_PROVIDER_CLASS_POD_STATUSES, getSecretsStoreVolumes,
@@ -37,7 +37,7 @@ interface PodRendererProps {
   onCopy: CopyHandler
   copied: string | null
   onNavigate?: (ref: { kind: string; namespace: string; name: string }) => void
-  onOpenLogs?: (podName: string, containerName: string) => void
+  onOpenLogs?: (podName: string, containerName: string, options?: PodOpenLogsOptions) => void
   resolvedEnvFrom?: ResolvedEnvFrom
   relationships?: Relationships
   trackedBy?: string
@@ -99,8 +99,25 @@ export function PodRenderer({
 
   // Capabilities (namespace-scoped: re-checks RBAC if globally denied)
   const nsCaps = useNamespacedCapabilities(namespace)
-  const { canViewLogs, showPortForward } = nsCaps
+  const { canViewLogs, logsUnknown, showPortForward } = nsCaps
   const { canExec, canOpenEphemeralTerminal } = usePodDetailAccess(data, nsCaps)
+
+  // Lazy server-analyzed crash-log excerpts for actively failing containers.
+  const crashFingerprint = useMemo(() => podCrashEvidenceFingerprint(data), [data])
+  const crashEvidenceEnabled = Boolean(crashFingerprint) && !(expanded && view === 'config') && canViewLogs && !logsUnknown
+  const crashEvidenceQuery = usePodCrashEvidence(
+    namespace ?? '',
+    podName ?? '',
+    crashFingerprint,
+    crashEvidenceEnabled,
+  )
+  const crashEvidenceRevokedOrMissing = isSuppressedCrashEvidenceError(crashEvidenceQuery.error)
+  const visibleCrashEvidence =
+    crashEvidenceEnabled && !crashEvidenceRevokedOrMissing ? (crashEvidenceQuery.data ?? undefined) : undefined
+  const visibleCrashEvidenceError =
+    crashEvidenceEnabled && crashEvidenceQuery.error && !crashEvidenceRevokedOrMissing
+      ? (crashEvidenceQuery.error as Error)
+      : null
 
   // Metrics
   const metricsHistoryQuery = usePodMetricsHistory(namespace, podName)
@@ -280,6 +297,11 @@ export function PodRenderer({
       }) : undefined}
       renderEphemeralActions={container => <StopDebugContainer pod={data.metadata} container={container} />}
       onOpenLogsPanel={(params) => openLogsPanel(params)}
+      crashEvidence={visibleCrashEvidence}
+      crashEvidenceLoading={crashEvidenceEnabled && crashEvidenceQuery.isPending && crashEvidenceQuery.fetchStatus === 'fetching'}
+      crashEvidenceError={visibleCrashEvidenceError}
+      onRetryCrashEvidence={() => { void crashEvidenceQuery.refetch() }}
+      retryingCrashEvidence={crashEvidenceQuery.isFetching}
       renderPortAction={({ namespace: ns, podName: pod, port, protocol, disabled }) => (
         <PortForwardInlineButton
           namespace={ns}
