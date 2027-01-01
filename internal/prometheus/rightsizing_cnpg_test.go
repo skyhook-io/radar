@@ -145,8 +145,12 @@ func TestCNPGSharedBuffers(t *testing.T) {
 func TestCNPGRightsizingWorkloadDefaults(t *testing.T) {
 	bare := &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"namespace": "shop", "name": "pg", "annotations": map[string]any{"cnpg.io/hibernation": "on"}}, "spec": map[string]any{}}}
 	workload, err := cnpgRightsizingWorkload(bare)
-	if err != nil || workload.replicas != 1 || !workload.scaledToZero || len(workload.containers) != 1 || workload.containers[0].memReq != nil {
+	if err != nil || workload.replicas != 0 || !workload.scaledToZero || len(workload.containers) != 1 || workload.containers[0].memReq != nil {
 		t.Errorf("workload = %+v, %v", workload, err)
+	}
+	bare.SetAnnotations(nil)
+	if workload, err = cnpgRightsizingWorkload(bare); err != nil || workload.replicas != 1 || workload.scaledToZero {
+		t.Errorf("running workload = %+v, %v", workload, err)
 	}
 }
 
