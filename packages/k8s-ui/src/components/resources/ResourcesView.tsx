@@ -10176,8 +10176,11 @@ function ServiceCell({ resource, column }: { resource: any; column: string }) {
       return <TruncatedText text={getServiceSelector(resource)} className="text-sm text-theme-text-secondary" />
     }
     case 'endpoints': {
-      // The audit's serviceNoMatchingPods check resolves the selector against
-      // live pods and is the only badge-worthy finding a Service can carry.
+      // getServiceEndpointsStatus can't see live pods, so it optimistically
+      // reports "Active" for any service with a selector. The audit's
+      // serviceNoMatchingPods check DOES resolve the selector against live pods —
+      // the only badge-worthy finding a Service can carry — so when it fired,
+      // trust it over the guess instead of showing a false-green "Active".
       const meta = resource.metadata || {}
       const flagged = auditBadges?.[`${meta.namespace || ''}/${meta.name}`]
       if (flagged && flagged.danger + flagged.warning > 0) {
@@ -10188,13 +10191,6 @@ function ServiceCell({ resource, column }: { resource: any; column: string }) {
         )
       }
       const { status, color } = getServiceEndpointsStatus(resource)
-      if (status === '-') {
-        return (
-          <Tooltip content="This list doesn't check endpoints. Open the Service for details.">
-            <span className="text-sm text-theme-text-secondary">-</span>
-          </Tooltip>
-        )
-      }
       return (
         <span className={clsx('badge', color)}>
           {status}

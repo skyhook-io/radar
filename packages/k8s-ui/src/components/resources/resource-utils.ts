@@ -1378,8 +1378,8 @@ export function getServiceEndpointsStatus(service: any): { status: string; color
   if (!hasSelector) {
     return { status: 'None', color: 'status-unknown' }
   }
-  // The Service alone doesn't say whether its selector matches any pods.
-  return { status: '-', color: 'status-unknown' }
+  // If it has a selector, it should have endpoints (we assume active since we can't check endpoints from service alone)
+  return { status: 'Active', color: 'status-healthy' }
 }
 
 // ============================================================================
