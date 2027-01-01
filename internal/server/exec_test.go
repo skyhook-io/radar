@@ -478,6 +478,31 @@ func TestDefaultExecContainer(t *testing.T) {
 	}
 }
 
+func TestTerminalText(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		chunks, want []string
+	}{
+		{"plain text is not held back", []string{"$ ", "ls"}, []string{"$ ", "ls"}},
+		{"whole characters are not held back", []string{"é", "界", "🚀"}, []string{"é", "界", "🚀"}},
+		{"cut after one byte", []string{"a\xf0", "\x9f\x9a\x80b"}, []string{"a", "🚀b"}},
+		{"cut after two bytes", []string{"a\xf0\x9f", "\x9a\x80b"}, []string{"a", "🚀b"}},
+		{"cut after three bytes", []string{"a\xf0\x9f\x9a", "\x80b"}, []string{"a", "🚀b"}},
+		{"cut twice", []string{"\xe7", "\x95", "\x8c"}, []string{"", "", "界"}},
+		{"bytes of another encoding pass through", []string{"caf\xe9", "\r\n"}, []string{"caf", "\xe9\r\n"}},
+		{"continuation bytes alone pass through", []string{"\x80\x80\x80\x80"}, []string{"\x80\x80\x80\x80"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var text terminalText
+			for i, chunk := range tc.chunks {
+				if got := text.next([]byte(chunk)); got != tc.want[i] {
+					t.Errorf("chunk %d = %q, want %q", i, got, tc.want[i])
+				}
+			}
+		})
+	}
+}
+
 func TestPodTerminalStream(t *testing.T) {
 	run := func(t *testing.T, stream func(context.Context, remotecommand.StreamOptions) error) (*websocket.Conn, context.CancelFunc, <-chan struct{}) {
 		t.Helper()
@@ -556,6 +581,33 @@ func TestPodTerminalStream(t *testing.T) {
 		case <-time.After(terminalCloseTimeout + time.Second):
 			t.Fatal("terminal stayed open past the close deadline")
 		}
+	})
+	t.Run("characters split between chunks arrive whole", func(t *testing.T) {
+		want := "├── café 界 🚀\r\n"
+		conn, _, done := run(t, func(_ context.Context, opts remotecommand.StreamOptions) error {
+			for i := range len(want) {
+				if _, err := io.WriteString(opts.Stdout, want[i:i+1]); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		var got strings.Builder
+		for {
+			var msg TerminalMessage
+			if err := conn.ReadJSON(&msg); err != nil {
+				if !websocket.IsCloseError(err, websocket.CloseNormalClosure) {
+					t.Fatal(err)
+				}
+				break
+			}
+			got.WriteString(msg.Data)
+		}
+		if got.String() != want {
+			t.Fatalf("output = %q, want %q", got.String(), want)
+		}
+		wait(t, done)
 	})
 	t.Run("missing shell before any terminal output", func(t *testing.T) {
 		conn, _, done := run(t, func(context.Context, remotecommand.StreamOptions) error {
