@@ -280,10 +280,7 @@ func (b *SSEBroadcaster) watchDeferredSync(adm k8s.Admission) <-chan struct{} {
 				return
 			}
 			log.Printf("SSE broadcaster: deferred informers synced, broadcasting topology update")
-			b.Broadcast(SSEEvent{
-				Event: "deferred_ready",
-				Data:  map[string]any{},
-			})
+			b.broadcastDeferredReady()
 			b.requestTopologyBroadcast()
 			close(warmupDone)
 		case <-b.stopCh:
@@ -291,6 +288,12 @@ func (b *SSEBroadcaster) watchDeferredSync(adm k8s.Admission) <-chan struct{} {
 		}
 	}()
 	return warmupDone
+}
+
+// broadcastDeferredReady tells every client that something finished loading. It
+// doesn't say what, which not every client may know.
+func (b *SSEBroadcaster) broadcastDeferredReady() {
+	b.Broadcast(SSEEvent{Event: "deferred_ready", Data: map[string]any{}})
 }
 
 // registerConnectionStateCallback registers for connection state changes
@@ -400,6 +403,7 @@ func (b *SSEBroadcaster) watchResourceChanges(adm k8s.Admission, warmupDone <-ch
 	if changes == nil {
 		return
 	}
+	kindLoaded := conn.CustomKindLoaded()
 
 	// Debounce strategy:
 	// - During warmup: critical informers that didn't make the patience
@@ -417,7 +421,25 @@ func (b *SSEBroadcaster) watchResourceChanges(adm k8s.Admission, warmupDone <-ch
 	debounceTimer := time.NewTimer(0)
 	defer debounceTimer.Stop()
 	<-debounceTimer.C // drain initial timer
-	pendingUpdate := false
+	pendingUpdate, announceLoaded := false, false
+	// Schedule debounced topology update. Re-evaluate debounce on
+	// every reset so a cluster that grows past a ladder threshold
+	// starts coalescing more aggressively without restart, and so
+	// a namespace switch (which changes the active client groups
+	// and therefore the next broadcast's max estimate) settles
+	// within one debounce cycle.
+	scheduleTopology := func() {
+		if !pendingUpdate {
+			dur := warmupDebounce
+			select {
+			case <-warmupDone:
+				dur = topologyDebounceFor(b.lastBroadcastMaxEstimated.Load(), cache)
+			default:
+			}
+			debounceTimer.Reset(dur)
+			pendingUpdate = true
+		}
+	}
 
 	for {
 		select {
@@ -454,27 +476,20 @@ func (b *SSEBroadcaster) watchResourceChanges(adm k8s.Admission, warmupDone <-ch
 				}, namespace, group, resource, change.Kind)
 			}
 
-			// Schedule debounced topology update. Re-evaluate debounce on
-			// every reset so a cluster that grows past a ladder threshold
-			// starts coalescing more aggressively without restart, and so
-			// a namespace switch (which changes the active client groups
-			// and therefore the next broadcast's max estimate) settles
-			// within one debounce cycle.
-			if !pendingUpdate {
-				dur := warmupDebounce
-				select {
-				case <-warmupDone:
-					dur = topologyDebounceFor(b.lastBroadcastMaxEstimated.Load(), cache)
-				default:
-				}
-				debounceTimer.Reset(dur)
-				pendingUpdate = true
-			}
+			scheduleTopology()
+
+		case <-kindLoaded:
+			announceLoaded = true
+			scheduleTopology()
 
 		case <-debounceTimer.C:
 			if pendingUpdate {
 				pendingUpdate = false
 				b.requestTopologyBroadcast()
+				if announceLoaded && !admissionRetired(adm) {
+					announceLoaded = false
+					b.broadcastDeferredReady()
+				}
 			}
 		}
 	}
@@ -501,6 +516,7 @@ func streamsChangeFrame(change k8s.ResourceChange) bool {
 		return change.Kind == "Pod" ||
 			(change.Kind == "VerticalPodAutoscaler" && change.Group == "autoscaling.k8s.io") ||
 			gitopsChangeGroups[change.Group] ||
+			(change.Group == "cluster.x-k8s.io" && change.Resource == "clusters") ||
 			sveltos.IsWatchedResource(change.Group, change.Resource)
 	case change.Operation == "update":
 		// Their open pages show resize steps and error messages that no diff

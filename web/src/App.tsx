@@ -76,6 +76,7 @@ import type { DiagnosticsFocus } from './components/ui/DiagnosticsOverlay'
 import { useEventSource } from './hooks/useEventSource'
 import { useResetViewsOnContextChange } from './hooks/useResetViewsOnContextChange'
 import { debugNamespaceLog, refetchOnResourceEvents, resourceEventKey, useNamespaces, useNamespaceScope, useSetActiveNamespace, isAppliedNamespaceSwitch, useAuthMe, useAuditBadges, useClusterInfo, useCapabilities, useRadarFeature } from './api/client'
+import { refreshAfterKindsLoaded } from './api/loadedKinds'
 import { createVPAInvalidator, isVPAOwnerQueryInNamespace, type VPAEvent, type VPAInvalidator } from './api/podVPA'
 import { useGPUSidebarDiscovery } from './api/gpus'
 import { createWorkloadSourceInvalidator, type WorkloadSourceInvalidator } from './api/workloadSource'
@@ -1699,13 +1700,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     },
     onConnectionStateChange: updateConnectionFromSSE,
     onDeferredReady: () => {
-      // Deferred informers (secrets, events, configmaps, etc.) have finished syncing.
-      // Refetch dashboard so counts, warning events, and cert health fill in, and
-      // fetched graphs, which only the Topology screen gets streamed.
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] })
-      queryClient.invalidateQueries({ queryKey: ['topology'] })
-      queryClient.invalidateQueries({ queryKey: ['architecture', getApiBase()] }, { cancelRefetch: false })
-      queryClient.invalidateQueries({ queryKey: ['gitops-insights'] })
+      refreshAfterKindsLoaded(queryClient, vpaInvalidatorRef.current, getApiBase())
     },
     onK8sEvent: handleK8sEvent,
   }, forceNamespaceFilter, showPolicyEffect, mainView === 'topology' && topologyMode !== 'architecture')

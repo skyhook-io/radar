@@ -332,7 +332,7 @@ func (c *Client) observeCacheChange(source kubernetes.Interface, change k8s.Reso
 		if change.Kind == "Pod" {
 			kind = k8score.Pods
 		}
-		if !c.cache.IsKindReady(kind) {
+		if change.Existing || !c.cache.IsKindReady(kind) {
 			return
 		}
 	}

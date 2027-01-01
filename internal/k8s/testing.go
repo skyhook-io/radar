@@ -257,7 +257,8 @@ func initTestResourceCache(client kubernetes.Interface, scopes map[string]k8scor
 // InitTestResourceCacheFromConfig installs a cache built from cfg as given, for
 // tests whose informers must stay loading (a namespace that never answers, a
 // deadline that has to fire). NewResourceCache still waits for the kinds not in
-// DeferredTypes, forever unless cfg sets SyncTimeout.
+// DeferredTypes, forever unless cfg sets SyncTimeout, or PatienceWindow with a
+// MinimalSet that syncs.
 func InitTestResourceCacheFromConfig(cfg k8score.CacheConfig) error {
 	state := testCacheState()
 	core, err := k8score.NewResourceCache(cfg)

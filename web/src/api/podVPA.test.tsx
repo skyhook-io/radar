@@ -409,6 +409,20 @@ it('schedules a trailing refetch when VPA add arrives during an initial owner or
   expect(listCalls).toBe(2)
 })
 
+it('refreshes every namespace when the VPAs finish loading', () => {
+  const client = new QueryClient()
+  const keys = {
+    owner: ['resource', 'deployments', 'shop', 'web', 'apps'],
+    filteredList: ['resources', 'verticalpodautoscalers', VPA_GROUP, ['shop']],
+    otherOwner: ['resource', 'services', 'shop', 'web', ''],
+    otherGroupList: ['resources', 'verticalpodautoscalers', 'example.com', ['shop']],
+  }
+  for (const key of Object.values(keys)) client.setQueryData(key, {})
+  createVPAInvalidator().invalidate(client, [{ group: VPA_GROUP, namespace: '', name: '', structural: true }])
+  const stale = Object.entries(keys).filter(([, key]) => client.getQueryState(key)?.isInvalidated).map(([name]) => name)
+  expect(stale).toEqual(['owner', 'filteredList'])
+})
+
 it('suppresses pending trailing refetches after reset', async () => {
   let ownerCalls = 0
   let resolveFirstOwner!: (response: Response) => void

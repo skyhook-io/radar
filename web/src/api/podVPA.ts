@@ -28,6 +28,7 @@ export interface VPARecommendation {
 
 export interface VPAEvent {
   group?: string
+  /** '' for every namespace, when the cluster's VPAs may have just loaded. */
   namespace: string
   name: string
   structural: boolean
@@ -41,15 +42,15 @@ export interface VPAInvalidator {
 
 type QueryLike = { queryKey: readonly unknown[]; state: { error: unknown } }
 
-/** Whether a cached ['resource', ...] query in `namespace` is a VPA-targetable
- * workload that should refresh when a VPA in that namespace changes. */
+/** Whether a cached ['resource', ...] query in `namespace` ('' for any) is a
+ * VPA-targetable workload that should refresh when a VPA there changes. */
 export function isVPAOwnerQueryInNamespace(
   query: QueryLike,
   namespace: string,
   apiBase?: string,
 ): boolean {
   const [prefix, kind, ns, , group, scope] = query.queryKey
-  if (prefix !== 'resource' || typeof kind !== 'string' || ns !== namespace) return false
+  if (prefix !== 'resource' || typeof kind !== 'string' || (namespace !== '' && ns !== namespace)) return false
   const target = VPA_TARGET_GROUPS[kind]
   if (!target) return false
   const queryGroup = typeof group === 'string' && group !== '' ? group : undefined
@@ -80,8 +81,8 @@ export function isVPADetailQueryMatch(
   return namedKeys.has(`${String(ns ?? '')}/${String(name ?? '')}`)
 }
 
-/** Whether a cached VPA list query overlaps the changed VPA namespaces in the
- * same cluster and API group. Supports both ResourcesView's `string[]`
+/** Whether a cached VPA list query overlaps the changed VPA namespaces ('' for
+ * all) in the same cluster and API group. Supports both ResourcesView's `string[]`
  * namespace key and useResources' comma-joined string key. */
 export function isVPAListQueryMatch(
   query: { queryKey: readonly unknown[] },
@@ -99,6 +100,7 @@ export function isVPAListQueryMatch(
   }
   const scope = typeof fifth === 'string' && fifth !== 'summary' ? fifth : undefined
   if (apiBase && scope !== undefined && scope !== apiBase) return false
+  if (namespaces.has('')) return true
   if (Array.isArray(nsKey)) {
     return nsKey.length === 0 || nsKey.some(ns => typeof ns === 'string' && namespaces.has(ns))
   }
@@ -203,7 +205,7 @@ export function createVPAInvalidator(): VPAInvalidator {
           }
           named.add(`${event.namespace}/${event.name}`)
         }
-        if (group === VPA_GROUP && event.namespace) {
+        if (group === VPA_GROUP) {
           vpaOwnerNamespaces.add(event.namespace)
         }
         if (event.structural) {

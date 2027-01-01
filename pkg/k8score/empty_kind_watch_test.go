@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,7 +54,9 @@ func newEmptyKindCache(t *testing.T, lazy bool) (*DynamicResourceCache, *emptyKi
 		}
 		list := &unstructured.UnstructuredList{Object: map[string]any{"apiVersion": "example.com/v1", "kind": "WidgetList"}}
 		list.SetResourceVersion(api.rv)
-		list.Items = append(list.Items, api.objects...)
+		for i := range api.objects {
+			list.Items = append(list.Items, *api.objects[i].DeepCopy())
+		}
 		return true, list, nil
 	})
 	dyn.PrependWatchReactor("widgets", func(action k8stesting.Action) (bool, watch.Interface, error) {
@@ -155,6 +158,8 @@ func TestEmptyKindIsWatchedWithoutInformerAndReadsEmpty(t *testing.T) {
 
 func TestEmptyKindPromotesOnFirstObjectAndSendsItLive(t *testing.T) {
 	d, api, changes := newEmptyKindCache(t, true)
+	var firstLists atomic.Int32
+	d.config.OnFirstList = func(schema.GroupVersionResource) { firstLists.Add(1) }
 	if err := d.EnsureWatching(emptyKindGVR); err != nil {
 		t.Fatalf("EnsureWatching: %v", err)
 	}
@@ -181,13 +186,16 @@ func TestEmptyKindPromotesOnFirstObjectAndSendsItLive(t *testing.T) {
 	}
 	select {
 	case c := <-changes:
-		if c.Name != "first" || c.Operation != OpAdd {
+		if c.Name != "first" || c.Operation != OpAdd || c.Existing {
 			t.Fatalf("change = %+v, want the add of first", c)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the first object was not sent as a live change")
 	}
 	handled.Wait()
+	if n := firstLists.Load(); n != 0 {
+		t.Fatalf("OnFirstList called %d times for objects sent live", n)
+	}
 }
 
 func TestEmptyKindRelistsAfterWatchError(t *testing.T) {

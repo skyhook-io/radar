@@ -31,6 +31,14 @@ type connectionDynamicCache struct {
 	cancel   context.CancelFunc
 	promoted atomic.Pointer[DynamicResourceCache]
 	pending  []func()
+	loaded   chan struct{}
+}
+
+// CustomKindLoaded receives after a custom resource's first list reaches the
+// cache: what was drawn without it is out of date. Kinds that load before the
+// one reader, the SSE broadcaster, looks again are reported together.
+func (conn *Connection) CustomKindLoaded() <-chan struct{} {
+	return conn.dynamicCacheState().loaded
 }
 
 func (conn *Connection) dynamicCacheState() *connectionDynamicCache {
@@ -44,7 +52,7 @@ func (conn *Connection) dynamicCacheState() *connectionDynamicCache {
 		return state
 	}
 	lifetime, cancel := context.WithCancel(context.Background())
-	state := &connectionDynamicCache{lifetime: lifetime, cancel: cancel, pending: slices.Clone(crdCompleteSubscribers)}
+	state := &connectionDynamicCache{lifetime: lifetime, cancel: cancel, pending: slices.Clone(crdCompleteSubscribers), loaded: make(chan struct{}, 1)}
 	conn.dynamicCache.Store(state)
 	return state
 }
@@ -129,6 +137,15 @@ func (conn *Connection) initDynamicResourceCache(changeCh chan k8score.ResourceC
 			HideAttachmentMetadata: RunsAsServer(),
 			DebugEvents:            DebugEvents,
 		}
+		if changeCh != nil {
+			loaded := conn.dynamicCacheState().loaded
+			cfg.OnFirstList = func(schema.GroupVersionResource) {
+				select {
+				case loaded <- struct{}{}:
+				default: // one is already waiting to be read
+				}
+			}
+		}
 		conn.configureDynamicCallbacks(&cfg)
 		core, err := k8score.NewDynamicResourceCache(cfg)
 		if err != nil {
@@ -160,7 +177,7 @@ func (conn *Connection) configureDynamicCallbacks(cfg *k8score.DynamicCacheConfi
 	}
 	cfg.OnChange = func(change ResourceChange, obj, oldObj any) {
 		if lifetime.Err() == nil && extractUnstructured(obj) != nil {
-			history.recordToTimelineStore(binding, cluster, change.Kind, change.Namespace, change.Name, change.UID, change.Operation, oldObj, obj, change.Diff, true)
+			history.recordToTimelineStore(binding, cluster, change.Kind, change.Namespace, change.Name, change.UID, change.Operation, oldObj, obj, change.Diff, true, change.Existing)
 		}
 	}
 	cfg.OnDrop = func(kind, ns, name, reason, op string) {

@@ -11,7 +11,10 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/topology"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
@@ -382,6 +385,52 @@ func TestSSEChangeReaderFollowsServingAdmission(t *testing.T) {
 	readChange("on-new-admission")
 	if len(changesA) != 1 {
 		t.Fatal("a reader consumed a change from admission A after retirement")
+	}
+}
+
+func TestSSELoadedKindRefreshesScreens(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	k8s.InstallTestConnection("sse-test", nil, nil, nil)
+	if err := k8s.InitTestResourceCacheFromConfig(k8score.CacheConfig{Client: fake.NewClientset(), ResourceTypes: map[string]bool{}}); err != nil {
+		t.Fatal(err)
+	}
+	gvr := schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
+	app := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
+		"metadata": map[string]any{"name": "web", "namespace": "argocd"},
+	}}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "ApplicationList"}, app)
+	if err := k8s.InitTestStreamingDynamicResourceCache(dyn, []k8s.APIResource{{Group: gvr.Group, Version: gvr.Version, Kind: "Application", Name: gvr.Resource, Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}}}); err != nil {
+		t.Fatal(err)
+	}
+	conn := k8s.Current()
+	t.Cleanup(func() { k8s.CloseTestConnectionCaches(conn) })
+	adm := admitTestConnection(t, conn.ContextName())
+	t.Cleanup(k8s.RetireServingConnection)
+	b := NewSSEBroadcaster()
+	t.Cleanup(b.Stop)
+	events := make(chan SSEEvent, 4)
+	b.clients[events] = ClientInfo{}
+	// Already warm: the end of a warmup refreshes the topology too.
+	warmupDone := make(chan struct{})
+	close(warmupDone)
+	go b.watchResourceChanges(adm, warmupDone)
+
+	if err := conn.DynamicResourceCache().EnsureWatching(gvr); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-b.topoTrigger:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no topology refresh after a kind loaded")
+	}
+	select {
+	case event := <-events:
+		if got := event.Event + " " + string(event.Data.(json.RawMessage)); got != "deferred_ready {}" {
+			t.Fatalf("frame = %s, want a deferred_ready that names nothing", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("open screens were not told that a kind loaded")
 	}
 }
 

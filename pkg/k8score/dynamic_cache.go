@@ -53,16 +53,19 @@ type informerKey struct {
 	ns  string
 }
 
-// informerEntry is one running informer plus its lifecycle handle. synced is
-// guarded by DynamicResourceCache.mu.
+// slowFirstList is how long a kind's first list may take before its objects
+// are sent as live changes to a consumer without OnFirstList.
+const slowFirstList = 30 * time.Second
+
+// informerEntry is one running informer plus its lifecycle handle.
 type informerEntry struct {
 	informer  entryInformer
 	cancel    context.CancelFunc
-	synced    bool
 	startedAt time.Time
 	// watchingSince is when the cache began observing this scope: startedAt,
 	// or for an informer that replaced an emptyKindWatch, when that watch began.
 	watchingSince time.Time
+	firstListSlow atomic.Bool
 }
 
 // entryInformer is what reads use of an entry's informer: a client-go
@@ -95,6 +98,7 @@ type DynamicResourceCache struct {
 	nsFactories        map[string]dynamicinformer.DynamicSharedInformerFactory // one per watched namespace, lazily created
 	informers          map[informerKey]*informerEntry
 	informerGeneration uint64
+	slowFirstList      time.Duration
 	// fallbackResolved marks GVRs whose "all namespaces" scope was already
 	// probed and fanned out across the fallback namespaces. Without it every
 	// all-namespaces read of a fallback-scoped GVR would re-probe cluster-wide
@@ -198,6 +202,7 @@ func NewDynamicResourceCache(cfg DynamicCacheConfig) (*DynamicResourceCache, err
 		workflowListSlot: make(chan struct{}, 1),
 		cancelStop:       cancelStop,
 		informers:        make(map[informerKey]*informerEntry),
+		slowFirstList:    slowFirstList,
 		config:           cfg,
 		discoveryStatus:  CRDDiscoveryIdle,
 		discoveryDone:    make(chan struct{}),
@@ -766,14 +771,13 @@ func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResour
 	}
 	entry.watchingSince = entry.startedAt
 	if replaces != nil {
-		entry.synced = true
 		entry.watchingSince = replaces.watchingSince
 	}
 	d.informers[key] = entry
 	delete(d.observations, gvr)
 
 	kind := d.gvrToKind(gvr)
-	d.addDynamicChangeHandlers(informer, kind, gvr)
+	d.addDynamicChangeHandlers(informer, kind, gvr, replaces == nil, &entry.firstListSlow)
 	// Re-apply handlers registered via AddGVRChangeHandler so informers created
 	// lazily (per-namespace watches, or a cluster-wide one replacing them) still
 	// feed derived caches.
@@ -797,25 +801,30 @@ func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResour
 	log.Printf("Started watching dynamic resource: %s.%s/%s (%s) (total dynamic informers: %d)", gvr.Resource, gvr.Group, gvr.Version, scopeDesc, informerCount)
 
 	go func() {
-		syncCtx, syncCancel := context.WithTimeout(ctx, 30*time.Second)
-		defer syncCancel()
-
-		if !cache.WaitForCacheSync(syncCtx.Done(), informer.HasSynced) {
+		report := d.config.OnFirstList != nil && replaces == nil
+		synced := informer.HasSyncedChecker().Done()
+		slow := time.NewTimer(d.slowFirstList)
+		defer slow.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-synced:
+		case <-slow.C:
+			entry.firstListSlow.Store(true)
+			log.Printf("Warning: cache sync timeout for %v (%s)", gvr, scopeDesc)
+			if !report {
+				return
+			}
 			select {
 			case <-ctx.Done():
 				return
-			default:
-				log.Printf("Warning: cache sync timeout for %v (%s)", gvr, scopeDesc)
+			case <-synced:
 			}
-		} else {
-			log.Printf("Dynamic resource synced: %s.%s/%s (%s)", gvr.Resource, gvr.Group, gvr.Version, scopeDesc)
 		}
-
-		d.mu.Lock()
-		if e := d.informers[key]; e != nil {
-			e.synced = true
+		log.Printf("Dynamic resource synced: %s.%s/%s (%s)", gvr.Resource, gvr.Group, gvr.Version, scopeDesc)
+		if report && ctx.Err() == nil {
+			d.safeCallback("OnFirstList", func() { d.config.OnFirstList(gvr) })
 		}
-		d.mu.Unlock()
 	}()
 }
 
@@ -1638,21 +1647,22 @@ func (d *DynamicResourceCache) safeCallback(name string, fn func()) {
 	fn()
 }
 
-func (d *DynamicResourceCache) addDynamicChangeHandlers(inf cache.SharedIndexInformer, kind string, gvr schema.GroupVersionResource) {
-	_, _ = inf.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj any) {
-			d.enqueueDynamicChange(kind, gvr, obj, nil, OpAdd)
+func (d *DynamicResourceCache) addDynamicChangeHandlers(inf cache.SharedIndexInformer, kind string, gvr schema.GroupVersionResource, firstListExisted bool, firstListSlow *atomic.Bool) {
+	_, _ = inf.AddEventHandler(cache.ResourceEventHandlerDetailedFuncs{
+		AddFunc: func(obj any, isInInitialList bool) {
+			existing := isInInitialList && firstListExisted
+			d.enqueueDynamicChange(kind, gvr, obj, nil, OpAdd, existing, existing && (d.config.OnFirstList != nil || !firstListSlow.Load()))
 		},
 		UpdateFunc: func(oldObj, newObj any) {
-			d.enqueueDynamicChange(kind, gvr, newObj, oldObj, OpUpdate)
+			d.enqueueDynamicChange(kind, gvr, newObj, oldObj, OpUpdate, false, false)
 		},
 		DeleteFunc: func(obj any) {
-			d.enqueueDynamicChange(kind, gvr, obj, nil, OpDelete)
+			d.enqueueDynamicChange(kind, gvr, obj, nil, OpDelete, false, false)
 		},
 	})
 }
 
-func (d *DynamicResourceCache) enqueueDynamicChange(kind string, gvr schema.GroupVersionResource, obj any, oldObj any, op string) {
+func (d *DynamicResourceCache) enqueueDynamicChange(kind string, gvr schema.GroupVersionResource, obj any, oldObj any, op string, existing, holdBack bool) {
 	u, ok := obj.(*unstructured.Unstructured)
 	if !ok {
 		if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
@@ -1679,18 +1689,8 @@ func (d *DynamicResourceCache) enqueueDynamicChange(kind string, gvr schema.Grou
 
 	// During initial sync, still fire OnChange (for historical recording)
 	// but skip the channel send (no SSE flood).
-	isSyncAdd := false
-	if op == OpAdd {
-		d.mu.RLock()
-		synced := d.gvrSyncedLocked(gvr, namespace)
-		d.mu.RUnlock()
-
-		if !synced {
-			isSyncAdd = true
-			if d.config.DebugEvents {
-				log.Printf("[DEBUG] Dynamic initial sync add event: %s/%s/%s (recording historical only)", kind, namespace, name)
-			}
-		}
+	if holdBack && d.config.DebugEvents {
+		log.Printf("[DEBUG] Dynamic initial sync add event: %s/%s/%s (recording historical only)", kind, namespace, name)
 	}
 
 	var diff *DiffInfo
@@ -1707,6 +1707,7 @@ func (d *DynamicResourceCache) enqueueDynamicChange(kind string, gvr schema.Grou
 		Diff:      diff,
 		Group:     gvr.Group,
 		Resource:  gvr.Resource,
+		Existing:  existing,
 	}
 
 	// Always fire OnChange (even during sync adds — Radar uses this for timeline)
@@ -1714,8 +1715,7 @@ func (d *DynamicResourceCache) enqueueDynamicChange(kind string, gvr schema.Grou
 		d.safeCallback("OnChange", func() { d.config.OnChange(change, obj, oldObj) })
 	}
 
-	// Skip channel send during initial sync
-	if isSyncAdd {
+	if holdBack {
 		return
 	}
 
@@ -1796,8 +1796,7 @@ func (d *DynamicResourceCache) distinctGVRsLocked() []schema.GroupVersionResourc
 // from namespace-scoped informers — the one matching a specific ns, or all of
 // the matching namespace-scoped informer for a specific ns. e.informer is
 // immutable after creation, so the returned entries are safe to read outside
-// the lock (e.synced is not touched here). Returns nil when nothing covers
-// (gvr, ns).
+// the lock. Returns nil when nothing covers (gvr, ns).
 //
 // ns == "" means cluster-wide and is served ONLY by a cluster-wide informer —
 // it deliberately does NOT union whatever per-namespace informers happen to
@@ -1862,19 +1861,6 @@ func indexerItems(entries []*informerEntry, namespace string) ([]any, error) {
 		}
 	}
 	return items, nil
-}
-
-// gvrSyncedLocked reports whether the informer holding objects of gvr in
-// namespace has finished its initial sync (cluster-wide informer first, else
-// the namespace-scoped one). Caller must hold d.mu.
-func (d *DynamicResourceCache) gvrSyncedLocked(gvr schema.GroupVersionResource, namespace string) bool {
-	if e, ok := d.informers[informerKey{gvr: gvr}]; ok {
-		return e.synced
-	}
-	if e, ok := d.informers[informerKey{gvr: gvr, ns: namespace}]; ok {
-		return e.synced
-	}
-	return false
 }
 
 // getByKeyFromEntries returns the first store object matching key across the
@@ -2451,7 +2437,7 @@ func (d *DynamicResourceCache) listBlocking(ctx context.Context, gvr schema.Grou
 	}
 	if len(pending) > 0 {
 		ctx, cancel := context.WithTimeout(ctx, timeout)
-		cache.WaitForCacheSync(ctx.Done(), pending...)
+		waitForSync(ctx.Done(), pending...)
 		cancel()
 	}
 
@@ -2522,7 +2508,7 @@ func (d *DynamicResourceCache) get(gvr schema.GroupVersionResource, namespace, n
 	if !found && !entriesSynced(entries) {
 		ctx, cancel := context.WithTimeout(context.Background(), d.ObjectReadSyncWait())
 		for _, e := range entries {
-			cache.WaitForCacheSync(ctx.Done(), e.informer.HasSynced)
+			waitForSync(ctx.Done(), e.informer.HasSynced)
 		}
 		cancel()
 
@@ -2713,7 +2699,7 @@ func (d *DynamicResourceCache) WarmupParallel(gvrs []schema.GroupVersionResource
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	if !cache.WaitForCacheSync(ctx.Done(), syncFuncs...) {
+	if !waitForSync(ctx.Done(), syncFuncs...) {
 		log.Printf("Warning: not all dynamic caches synced within timeout")
 	} else {
 		log.Printf("All %d dynamic resources synced", len(syncFuncs))
@@ -3260,7 +3246,7 @@ func (d *DynamicResourceCache) WaitForSync(gvr schema.GroupVersionResource, time
 	for _, e := range entries {
 		syncFuncs = append(syncFuncs, e.informer.HasSynced)
 	}
-	return cache.WaitForCacheSync(ctx.Done(), syncFuncs...)
+	return waitForSync(ctx.Done(), syncFuncs...)
 }
 
 // WaitForSyncContext waits, at most until ctx ends, for the watches covering
@@ -3274,7 +3260,7 @@ func (d *DynamicResourceCache) WaitForSyncContext(ctx context.Context, gvr schem
 	for _, e := range entries {
 		syncFuncs = append(syncFuncs, e.informer.HasSynced)
 	}
-	return cache.WaitForCacheSync(ctx.Done(), syncFuncs...)
+	return waitForSync(ctx.Done(), syncFuncs...)
 }
 
 // IsSynced checks if a resource's cache(s) are synced (non-blocking). It

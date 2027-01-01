@@ -405,7 +405,7 @@ func (t *runningCodeTracker) observeChange(_ kubernetes.Interface, change Resour
 	}
 	switch change.Kind {
 	case "Pod":
-		t.observePod(change.Operation, obj, oldObj)
+		t.observePod(change.Operation, obj, oldObj, change.Existing)
 	case "ReplicaSet":
 		t.maybeRescanBaselineOnReplicaSetSync()
 		// Zero-lock fast path when no Pods are waiting on an unseen ReplicaSet.
@@ -452,7 +452,7 @@ func (t *runningCodeTracker) isPreStartPod(pod *corev1.Pod) bool {
 	return pod.CreationTimestamp.Time.Before(t.startedAt.Add(-runningCodeBaselineSkewMargin))
 }
 
-func (t *runningCodeTracker) observePod(op string, obj, oldObj any) {
+func (t *runningCodeTracker) observePod(op string, obj, oldObj any, existing bool) {
 	pod := unwrapPod(obj)
 	if pod == nil || pod.UID == "" {
 		return
@@ -489,7 +489,9 @@ func (t *runningCodeTracker) observePod(op string, obj, oldObj any) {
 		return
 	}
 
-	baseline := !t.isSynced() || (op == k8score.OpAdd && t.isPreStartPod(pod))
+	// A first list comes in no particular order, so it says nothing about which
+	// of its Pods' versions came last.
+	baseline := existing || !t.isSynced() || (op == k8score.OpAdd && t.isPreStartPod(pod))
 
 	root, pendingRSName, pendingRSUID, resolved := t.resolvePodRoot(pod)
 	if !resolved {

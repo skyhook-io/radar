@@ -75,6 +75,11 @@ type ResourceChange struct {
 	// Resource is the plural REST name (e.g. "secrets", "deployments").
 	Group    string
 	Resource string
+
+	// Existing marks an add from a watch's first list: the object was there
+	// before that watch started, however recently it was created. Not set for
+	// Kubernetes Events.
+	Existing bool
 }
 
 // DiffInfo contains the diff details for an update operation.
@@ -198,9 +203,12 @@ type CacheConfig struct {
 	NamespaceScoped bool
 	Namespace       string
 
-	// SuppressInitialAdds, when true, suppresses all "add" operations
-	// during the initial sync phase. The OnChange callback will not be
-	// called for adds until IsSyncComplete() returns true.
+	// SuppressInitialAdds, when true, keeps what the initial sync loads from
+	// OnChange, for a consumer that reads the store once IsSyncComplete()
+	// returns true. Before that no add reaches OnChange. After it, a first
+	// list's objects do only for kinds that were still loading (deferred or
+	// slow). Some of a slow kind's may have arrived before it and not been
+	// delivered, so read its store too once it has synced.
 	// In Radar mode this is false (Radar's callback decides per-add).
 	// In connector mode this is true.
 	SuppressInitialAdds bool
@@ -389,6 +397,14 @@ type DynamicCacheConfig struct {
 	// OnChange is called for each change after it is recorded. It receives
 	// the ResourceChange plus the raw new and old objects. May be nil.
 	OnChange func(change ResourceChange, obj, oldObj any)
+
+	// OnFirstList is called when an informer's first list is in the store, once
+	// per watched namespace when a kind is read through several. That list's
+	// objects are not on Changes; when this is nil, some or all of a list that
+	// took over 30 seconds are. Not called for a kind watched without an
+	// informer because it is empty (WatchEmptyKindsLazily): what its watch then
+	// finds arrives on Changes. May be nil.
+	OnFirstList func(gvr schema.GroupVersionResource)
 
 	// OnDrop is called when a change cannot be sent to the channel.
 	// Parameters: kind, namespace, name, reason, operation. May be nil.

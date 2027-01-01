@@ -688,6 +688,25 @@ func TestGKEFrontendPodReadyInvalidatesSupplementWithConventionalConnection(t *t
 	}
 }
 
+// A first list's Services can still be reaching observers once the kind is ready.
+func TestExistingServicesAreNotCreations(t *testing.T) {
+	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "gmp-public", Name: "frontend"}, Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "frontend"}, Ports: []corev1.ServicePort{{Port: 9090}}}}
+	cs := fake.NewClientset(svc)
+	if err := k8s.InitScopedTestResourceCache(cs, map[string]k8score.ResourceScope{k8score.Services: {Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetResourceCache)
+	c := &Client{k8sClient: cs, cache: k8s.GetResourceCache(), baseURL: "http://ordinary", gkeChecked: time.Now()}
+	c.observeCacheChange(cs, k8s.ResourceChange{Kind: "Service", Operation: "add", Existing: true}, svc, nil)
+	if c.gkeChecked.IsZero() {
+		t.Fatal("a Service that was already there invalidated discovery")
+	}
+	c.observeCacheChange(cs, k8s.ResourceChange{Kind: "Service", Operation: "add"}, svc, nil)
+	if !c.gkeChecked.IsZero() {
+		t.Fatal("a created Service did not invalidate discovery")
+	}
+}
+
 func TestGKEExplicitOrdinaryEndpointRemainsAuthoritative(t *testing.T) {
 	var nativeProbes atomic.Int32
 	var failConventional atomic.Bool
