@@ -109,14 +109,7 @@ const AuditView = lazyNamed(() => import('./components/audit/AuditView'), 'Audit
 const IssuesPane = lazyNamed(() => import('./components/issues/IssuesPane'), 'IssuesPane')
 const WorkloadViewRoute = lazyNamed(() => import('./components/workload/WorkloadView'), 'WorkloadViewRoute')
 const CompareViewRoute = lazyNamed(() => import('./components/compare/CompareViewRoute'), 'CompareViewRoute')
-let resourceDetailDrawerPromise: Promise<typeof import('./components/resources/ResourceDetailDrawer')> | null = null
-function loadResourceDetailDrawer() {
-  return (resourceDetailDrawerPromise ??= import('./components/resources/ResourceDetailDrawer').catch((err) => {
-    resourceDetailDrawerPromise = null
-    throw err
-  }))
-}
-const ResourceDetailDrawer = lazyNamed(loadResourceDetailDrawer, 'ResourceDetailDrawer')
+const ResourceDetailDrawer = lazyNamed(() => import('./components/resources/ResourceDetailDrawer'), 'ResourceDetailDrawer')
 const HelmReleaseDrawer = lazyNamed(() => import('./components/helm/HelmReleaseDrawer'), 'HelmReleaseDrawer')
 const DiagnoseSurface = lazyNamed(() => import('./components/diagnose/DiagnoseSurface'), 'DiagnoseSurface')
 const BottomDock = lazyNamed(() => import('./components/dock/BottomDock'), 'BottomDock')
@@ -1261,6 +1254,22 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // a drawer only ever sits over a real content surface.
   const contentReady = !isSwitching && !authMePending && !identityRefusal &&
     !(authMe?.authEnabled && !authMe?.username) && connection.state === 'connected' && !failedSwitch
+
+  // Fetched once the page has settled, so the first open starts at the click
+  // instead of waiting for the chunk.
+  useEffect(() => {
+    if (!contentReady) return
+    const preload = () => {
+      for (const overlay of [ResourceDetailDrawer, HelmReleaseDrawer, ShortcutHelpOverlay, DiagnosticsOverlay]) overlay.preload()
+    }
+    // Safari has no requestIdleCallback.
+    if (!('requestIdleCallback' in window)) {
+      const timer = setTimeout(preload, 500)
+      return () => clearTimeout(timer)
+    }
+    const idle = requestIdleCallback(preload, { timeout: 2000 })
+    return () => cancelIdleCallback(idle)
+  }, [contentReady])
 
   // The last context that was connected, so a screen about a cluster that
   // won't connect can offer a way back to it.
@@ -2883,13 +2892,6 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       {(contentReady || shellDuringSync) && <div
         className={phoneScroll ? 'flex-1 flex overflow-x-auto overflow-y-hidden' : 'flex-1 flex overflow-hidden'}
         inert={expandedView}
-        onPointerDownCapture={(e) => {
-          if (resourceDetailDrawerPromise || mainView !== 'resources') return
-          if (e.pointerType === 'touch' || e.button !== 0) return
-          if (!(e.target instanceof Element)) return
-          if (!e.target.closest('tbody tr') || e.target.closest('button, a, input, [role="checkbox"]')) return
-          void loadResourceDetailDrawer().catch(() => {})
-        }}
       >
         {/* A view without a phone layout keeps its desktop width on a phone and
             scrolls sideways; `contents` leaves every other layout untouched. */}
