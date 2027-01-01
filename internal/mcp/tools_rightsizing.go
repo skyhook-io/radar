@@ -988,11 +988,11 @@ func rightsizingRowActionable(fit prometheuspkg.RightsizingFit) bool {
 	return false
 }
 
-// mcpScanAuthorizer answers scope questions for the impersonated MCP caller.
 func resolveRightsizingScanScope(ctx context.Context, namespaces []string) prometheuspkg.RightsizingScanScope {
 	return prometheuspkg.ResolveScanScope(prometheuspkg.RightsizingScanKinds(k8s.BoundOrCurrent(ctx).Discovery()), namespaces, mcpScanAuthorizer{ctx: ctx})
 }
 
+// mcpScanAuthorizer answers scope questions for the impersonated MCP caller.
 type mcpScanAuthorizer struct {
 	ctx context.Context
 }

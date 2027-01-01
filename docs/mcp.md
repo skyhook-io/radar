@@ -929,12 +929,14 @@ treating it as current.
 
 ### `recommendationReason` — why a row carries no recommendation
 
-`get_rightsizing` rows may set `recommendedRequest: null`. The accompanying `recommendationReason` says why, and two of the values mean Radar **deliberately declined** to recommend rather than lacking the evidence to try. Reporting those as "no recommendation available" loses the reasoning that produced them:
+`get_rightsizing` rows may set `recommendedRequest: null`. The accompanying `recommendationReason` says why, and some of the values mean Radar **deliberately declined** to recommend rather than lacking the evidence to try. Reporting those as "no recommendation available" loses the reasoning that produced them:
 
 | Reason | Meaning |
 |--------|---------|
 | `hpa_managed` | An HPA manages this resource. Review its target before changing the request — the two controls interact. |
 | `oom_evidence` | A lower memory request is **withheld** because the container has OOM evidence in the window. Cutting it is the wrong move even though usage looks low. |
+| `below_shared_buffers` | CloudNativePG refuses a memory request below the Cluster's `shared_buffers`, and usage doesn't support that much, so the lower suggestion is **withheld**. Lowering `shared_buffers` comes first. |
+| `cluster_scope_required` | Through Radar Hub, this metrics store doesn't say which Kubernetes cluster its samples come from, so CloudNativePG Clusters weren't measured. Configure the Prometheus cluster scope. Not a verdict of correctly sized. |
 | `oom_evidence_unavailable` | Radar could not verify recent OOM history, so it withheld a memory reduction rather than recommend one blind. |
 | `hpa_evidence_unavailable` | Radar could not verify HPA ownership. It withholds reductions and flags proposed increases for review. |
 | `recommended_request_exceeds_limit` | The evidence-based request would exceed the container's current limit; the limit is the thing to review first. |

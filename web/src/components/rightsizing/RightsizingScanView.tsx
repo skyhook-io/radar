@@ -702,6 +702,8 @@ function warningMessage(code: string): string {
     return 'At least one live Pod encountered a runtime error while applying an in-place resource resize.'
   if (code === 'pod_resize_pending')
     return 'At least one live Pod has a pending or in-progress in-place resource resize.'
+  if (code === 'cluster_scope_required')
+    return 'CloudNativePG Clusters were not measured: configure the Prometheus cluster scope.'
   if (code === 'oom_evidence_unavailable')
     return 'Radar could not verify restart history for some containers, so it withheld their memory reductions.'
   if (code.endsWith('_query_failed'))
