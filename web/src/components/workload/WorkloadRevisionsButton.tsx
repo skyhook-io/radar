@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { RevisionHistoryDialog } from '@skyhook-io/k8s-ui'
 import { useWorkloadRevisions } from '../../api/client'
 import { kindToPluralWithGroup } from '../../utils/navigation'
+import { DialogPresence } from '@skyhook-io/k8s-ui/components/ui/DialogPresence'
 
 type Workload = { kind: string; group?: string; namespace: string; name: string }
 
@@ -19,7 +20,7 @@ export function WorkloadRevisionsButton({ kind, group, namespace, name }: Worklo
   return (
     <>
       <button type="button" aria-label={`Revisions for ${name}`} className="text-xs font-medium text-accent-text hover:underline" onClick={() => setOpenTarget(target)}>Revisions</button>
-      {openTarget === target && <ReadOnlyRevisions kind={plural} namespace={namespace} name={name} onClose={() => setOpenTarget(null)} />}
+      <DialogPresence>{openTarget === target && <ReadOnlyRevisions kind={plural} namespace={namespace} name={name} onClose={() => setOpenTarget(null)} />}</DialogPresence>
     </>
   )
 }

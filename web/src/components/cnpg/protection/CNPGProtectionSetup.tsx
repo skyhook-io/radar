@@ -28,6 +28,7 @@ import { CNPGScheduleRepairDialog } from './CNPGScheduleRepairButton'
 import { ClusterActionDialog } from '../actions/CNPGClusterActions'
 import type { SelectedResource } from '../../../types'
 import { cnpgResource } from '../shared'
+import { DialogPresence } from '@skyhook-io/k8s-ui/components/ui/DialogPresence'
 
 export function CNPGProtectionSetup({
   namespace,
@@ -78,17 +79,19 @@ export function CNPGProtectionSetup({
           </button>
         </DialogPortal>
       ) : (
-        open && (
-          <ProtectionGuide
-            namespace={namespace}
-            name={name}
-            onClose={close}
-            onInspect={onInspect}
-            onOpenYaml={onOpenYaml}
-            onOpenOperator={onOpenOperator}
-            onOpenArchivingRepair={onOpenArchivingRepair}
-          />
-        )
+        <DialogPresence>
+          {open && (
+            <ProtectionGuide
+              namespace={namespace}
+              name={name}
+              onClose={close}
+              onInspect={onInspect}
+              onOpenYaml={onOpenYaml}
+              onOpenOperator={onOpenOperator}
+              onOpenArchivingRepair={onOpenArchivingRepair}
+            />
+          )}
+        </DialogPresence>
       )}
     </>
   )
