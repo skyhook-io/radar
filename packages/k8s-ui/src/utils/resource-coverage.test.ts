@@ -135,6 +135,14 @@ describe("Secrets in Radar's own namespace", () => {
     expect(resourceCoverageNotice(mixed, 'Secrets')).toBe('Partial results. Radar read read-a; your permissions exclude Secrets in team-b.')
     expect(resourceNarrowedNotice(mixed)).toBe(line)
   })
+  it('do not hide that Radar collects Secrets only in some namespaces', () => {
+    const both: ResourceReadCoverage = { ...collected, status: 'partial', gaps: [own] }
+    expect(resourceCoverageNotice(both, 'Secrets')).toBeUndefined()
+    expect(resourceNarrowedNotice(both)).toBe(`Radar collects this kind only in 12 namespaces: alpha, beta, gamma and 9 more. ${line}`)
+    const warned = { ...both, gaps: [own, { code: 'radar_forbidden' }] }
+    expect(resourceCoverageNotice(warned, 'Secrets')).toContain('Radar read alpha, beta, gamma and 9 more;')
+    expect(resourceNarrowedNotice(warned)).toBe(line)
+  })
   it('do not silence a partial answer that gives no gaps', () => {
     expect(resourceCoverageNotice({ ...coverage, gaps: [] }, 'Secrets')).toContain('Partial results')
   })

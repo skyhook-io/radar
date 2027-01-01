@@ -1,5 +1,5 @@
 import type { ReadNameSet } from '../types/read-coverage'
-import type { ResourceCoverage } from '../types/resource-coverage'
+import type { ResourceCoverage, ResourceReadCoverage } from '../types/resource-coverage'
 import { pluralNoun, pluralize } from './pluralize'
 
 // Only a partial answer is qualified. Unknown coverage (an older Radar, or a
@@ -73,15 +73,22 @@ export function resourceCoverageNotice(coverage: ResourceCoverage | undefined, k
 }
 
 /**
- * What Radar leaves out by design: its own protected namespace, or, in a
- * complete answer, the namespaces it doesn't collect. The other narrowings (the
- * caller's access and Radar's pin) already show in the namespace picker, so
- * they get no note.
+ * What Radar leaves out by design: its own protected namespace, and the
+ * namespaces it doesn't collect, unless a warning already says what was read.
+ * The other narrowings (the caller's access and Radar's pin) already show in
+ * the namespace picker, so they get no note.
  */
 export function resourceNarrowedNotice(coverage: ResourceCoverage | undefined): string | undefined {
-  const own = coverage?.status === 'partial' ? coverage.gaps.find(isProtectedGap) : undefined
-  if (own) return `Secrets in ${own.namespaces?.names?.join(', ') || "Radar's namespace"} aren't listed: Radar protects its own namespace.`
-  if (coverage?.status !== 'complete' || !coverage.narrowedBy?.includes('namespace_collection')) return undefined
+  if (!coverage || coverage.status === 'unknown') return undefined
+  const own = coverage.gaps.find(isProtectedGap)
+  const ownNotice = own && `Secrets in ${own.namespaces?.names?.join(', ') || "Radar's namespace"} aren't listed: Radar protects its own namespace.`
+  const onlyOwn = own && coverage.gaps.every(isProtectedGap)
+  const collection = coverage.status === 'complete' || onlyOwn ? collectionNotice(coverage) : undefined
+  return [collection, ownNotice].filter(Boolean).join(' ') || undefined
+}
+
+function collectionNotice(coverage: ResourceReadCoverage): string | undefined {
+  if (!coverage.narrowedBy?.includes('namespace_collection')) return undefined
   const namespaces = coverage.scope.namespaces
   if (!namespaces) return 'Radar collects this kind only in some namespaces.'
   const preview = namespacePreview(namespaces)
