@@ -1190,6 +1190,54 @@
           "deletionTimestamp": "2026-12-31T12:30:00Z"
         }
       }
+    },
+    {
+      "name": "switching nodes in a live migration",
+      "synthetic": true,
+      "want": "Running",
+      "level": "neutral",
+      "reason": "",
+      "object": {
+        "status": {
+          "phase": "Running",
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "False",
+              "reason": "PodTerminating",
+              "message": "virt-launcher pod is terminating"
+            }
+          ],
+          "migrationState": {
+            "startTimestamp": "2026-01-01T00:00:00Z"
+          }
+        }
+      }
+    },
+    {
+      "name": "not ready after a finished migration",
+      "synthetic": true,
+      "want": "Running",
+      "level": "degraded",
+      "reason": "PodTerminating",
+      "object": {
+        "status": {
+          "phase": "Running",
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "False",
+              "reason": "PodTerminating",
+              "message": "virt-launcher pod is terminating"
+            }
+          ],
+          "migrationState": {
+            "startTimestamp": "2026-01-01T00:00:00Z",
+            "endTimestamp": "2026-01-01T00:01:00Z",
+            "completed": true
+          }
+        }
+      }
     }
   ]
 }

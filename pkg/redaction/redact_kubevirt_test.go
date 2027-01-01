@@ -4,13 +4,15 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"sigs.k8s.io/yaml"
 )
 
 func TestRedactCloudInit(t *testing.T) {
 	template := `{"spec":{"volumes":[
-		{"name":"a","cloudInitNoCloud":{"userData":"#cloud-config\nruncmd: [SENTINEL]","networkData":"SENTINEL","secretRef":{"name":"keep-me"}}},
+		{"name":"a","cloudInitNoCloud":{"userData":"#cloud-config\nruncmd: [SENTINEL]","networkData":"SENTINEL","secretRef":{"name":"keep-a-secret"}}},
 		{"name":"b","cloudInitConfigDrive":{"userDataBase64":"U0VOVElORUw=","networkDataBase64":"U0VOVElORUw="}},
-		{"name":"c","persistentVolumeClaim":{"claimName":"keep-me-too"}}]}}`
+		{"name":"c","persistentVolumeClaim":{"claimName":"keep-a-claim"}}]}}`
 	for name, manifest := range map[string]string{
 		"VirtualMachine": `{"apiVersion":"kubevirt.io/v1","kind":"VirtualMachine",
 			"metadata":{"annotations":{"kubectl.kubernetes.io/last-applied-configuration":"SENTINEL"}},"spec":{"template":` + template + `}}`,
@@ -20,9 +22,20 @@ func TestRedactCloudInit(t *testing.T) {
 		"Flux Helm values":       `{"apiVersion":"helm.toolkit.fluxcd.io/v2","kind":"HelmRelease","spec":{"values":{"vm":` + template + `}}}`,
 		"Argo CD Helm values":    `{"apiVersion":"argoproj.io/v1alpha1","kind":"Application","spec":{"source":{"helm":{"valuesObject":{"vm":` + template + `}}}}}`,
 		"start revision":         `{"apiVersion":"apps/v1","kind":"ControllerRevision","data":{"spec":{"template":` + template + `}}}`,
+		"Argo CD Helm values text": `{"apiVersion":"argoproj.io/v1alpha1","kind":"Application",
+			"spec":{"source":{"helm":{"values":` + yamlText(t, `{"vm":`+template+`}`) + `}}},
+			"status":{"history":[{"source":{"helm":{"values":` + yamlText(t, `{"vm":`+template+`}`) + `}}}]}}`,
+		"Argo CD Helm parameter": `{"apiVersion":"argoproj.io/v1alpha1","kind":"Application","spec":{"a":` + template + `,
+			"source":{"helm":{"parameters":[{"name":"vm.cloudInitNoCloud.userData","value":"SENTINEL"}]}}}}`,
+		"Flux patches": `{"apiVersion":"kustomize.toolkit.fluxcd.io/v1","kind":"Kustomization","spec":{"patches":[{"patch":` + yamlText(t, template) + `}]}}`,
+		"text with several documents": `{"apiVersion":"v1","kind":"ConfigMap","data":{"all":` +
+			quote("a: 1\n---\n"+unquote(t, yamlText(t, template))+"\n---\nb: 2") + `}}`,
+		"list of texts":  `{"apiVersion":"argoproj.io/v1alpha1","kind":"Application","spec":{"patches":[` + yamlText(t, template) + `]}}`,
+		"chart template": `{"apiVersion":"v1","kind":"ConfigMap","data":{"a":` + quote("{{ if .x }}\ncloudInitNoCloud:\n  userData: SENTINEL\n{{ end }}") + `,"b":` + yamlText(t, template) + `}}`,
+		"foreign group":  `{"apiVersion":"kro.run/v1alpha1","kind":"ResourceGraphDefinition","spec":{"resources":[{"template":` + template + `}]}}`,
 		// The live object moved its cloud-init to a Secret; the applied copy hasn't.
 		"old applied copy": `{"apiVersion":"kubevirt.io/v1","kind":"VirtualMachine","metadata":{"annotations":{"kubectl.kubernetes.io/last-applied-configuration":"SENTINEL"}},
-			"spec":{"template":{"spec":{"volumes":[{"cloudInitNoCloud":{"secretRef":{"name":"keep-me"}}},{"persistentVolumeClaim":{"claimName":"keep-me-too"}}]}}}}`,
+			"spec":{"template":{"spec":{"volumes":[{"cloudInitNoCloud":{"secretRef":{"name":"keep-a-secret"}}},{"persistentVolumeClaim":{"claimName":"keep-a-claim"}}]}}}}`,
 		"list": `{"apiVersion":"v1","kind":"List","items":[{"apiVersion":"kubevirt.io/v1","kind":"VirtualMachine","spec":{"template":` + template + `}}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -37,13 +50,48 @@ func TestRedactCloudInit(t *testing.T) {
 					t.Errorf("%s survived: %s", leak, raw)
 				}
 			}
-			for _, kept := range []string{`"keep-me"`, `"keep-me-too"`} {
+			for _, kept := range []string{"keep-a-secret", "keep-a-claim"} {
 				if !strings.Contains(string(raw), kept) {
 					t.Errorf("%s was removed: %s", kept, raw)
 				}
 			}
 		})
 	}
+}
+
+func TestRedactCloudInitKeepsUnrelatedText(t *testing.T) {
+	const applied = "kubectl.kubernetes.io/last-applied-configuration"
+	const message = "admission webhook denied the request: volumes[0].cloudInitNoCloud: must have at least one userdatasource set"
+	obj := map[string]any{"apiVersion": "example.com/v1", "kind": "Thing",
+		"metadata": map[string]any{"annotations": map[string]any{applied: `{"kind":"Thing"}`}},
+		"status":   map[string]any{"message": message}}
+	RedactUnstructuredSecrets(obj)
+	if raw, _ := json.Marshal(obj); !strings.Contains(string(raw), "last-applied") || !strings.Contains(string(raw), message) {
+		t.Errorf("an object without cloud-init changed: %s", raw)
+	}
+}
+
+func quote(text string) string {
+	raw, _ := json.Marshal(text)
+	return string(raw)
+}
+
+func unquote(t *testing.T, raw string) (text string) {
+	t.Helper()
+	if err := json.Unmarshal([]byte(raw), &text); err != nil {
+		t.Fatal(err)
+	}
+	return text
+}
+
+// yamlText is a JSON string that holds the manifest as YAML.
+func yamlText(t *testing.T, manifest string) string {
+	t.Helper()
+	raw, err := yaml.JSONToYAML([]byte(manifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return quote(string(raw))
 }
 
 func TestRedactHelmValuesCloudInit(t *testing.T) {
@@ -58,5 +106,14 @@ func TestRedactHelmValuesCloudInit(t *testing.T) {
 		if raw, _ := json.Marshal(values); strings.Contains(string(raw), "SENTINEL") {
 			t.Errorf("%s: cloud-init survived: %s", name, raw)
 		}
+	}
+}
+
+func TestRedactHelmValuesUserDataKeys(t *testing.T) {
+	values := map[string]any{"vm": map[string]any{"userData": "SENTINEL", "extra_network_data": "SENTINEL", "userDataBase64": "SENTINEL", "userDataSecretRef": "keep-me"}}
+	RedactHelmValues(values)
+	raw, _ := json.Marshal(values)
+	if strings.Contains(string(raw), "SENTINEL") || !strings.Contains(string(raw), "keep-me") {
+		t.Errorf("got %s", raw)
 	}
 }

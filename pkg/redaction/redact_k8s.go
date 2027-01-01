@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 
+	"sigs.k8s.io/yaml"
+
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
@@ -126,15 +128,16 @@ func redactSecretFindings(obj map[string]any) {
 }
 
 // redactCloudInit blanks the inline cloud-init of KubeVirt volumes at any depth,
-// and drops the applied manifests that may keep an older copy. It is a script or
-// config that usually sets passwords and keys, often base64-encoded, so pattern
-// redaction is not enough. Secret references stay.
-func redactCloudInit(node any) {
+// also in YAML text such as an Application's Helm values, and reports whether
+// there was any. It is a script or config that usually sets passwords and keys,
+// often base64-encoded, so pattern redaction is not enough. Secret references
+// stay. The applied manifests that may keep another copy are dropped.
+func redactCloudInit(node any) (found bool) {
 	switch node := node.(type) {
 	case map[string]any:
-		dropAppliedCopies(node)
 		for key, value := range node {
 			if key == "cloudInitNoCloud" || key == "cloudInitConfigDrive" {
+				found = true
 				// Helm values may hold the source or a payload in any shape the chart renders.
 				source, ok := value.(map[string]any)
 				if !ok && value != nil {
@@ -147,11 +150,55 @@ func redactCloudInit(node any) {
 					}
 				}
 			}
-			redactCloudInit(value)
+			if text, ok := value.(string); ok {
+				if clean, changed := redactCloudInitText(text); changed {
+					node[key], found = clean, true
+				}
+				continue
+			}
+			found = redactCloudInit(value) || found
+		}
+		// An Argo CD Helm parameter: {name: vm.cloudInitNoCloud.userData, value: ...}.
+		if name, _ := node["name"].(string); node["value"] != nil && strings.Contains(name, "cloudInit") {
+			node["value"], found = HiddenValue, true
+		}
+		if found {
+			dropAppliedCopies(node)
 		}
 	case []any:
-		for _, value := range node {
-			redactCloudInit(value)
+		for i, value := range node {
+			if text, ok := value.(string); ok {
+				if clean, changed := redactCloudInitText(text); changed {
+					node[i], found = clean, true
+				}
+				continue
+			}
+			found = redactCloudInit(value) || found
 		}
 	}
+	return found
+}
+
+// redactCloudInitText is redactCloudInit for a string that holds YAML documents.
+func redactCloudInitText(text string) (string, bool) {
+	if !strings.Contains(text, "cloudInit") {
+		return text, false
+	}
+	found := false
+	docs := strings.Split(text, "\n---\n")
+	for i, raw := range docs {
+		var doc any
+		if err := yaml.Unmarshal([]byte(raw), &doc); err != nil {
+			// A chart template doesn't parse. One line is a message that names the field.
+			if strings.Contains(raw, "\n") && strings.Contains(raw, "cloudInit") {
+				docs[i], found = HiddenValue, true
+			}
+			continue
+		}
+		if redactCloudInit(doc) {
+			clean, _ := yaml.Marshal(doc)
+			docs[i], found = strings.TrimSuffix(string(clean), "\n"), true
+		}
+	}
+	return strings.Join(docs, "\n---\n"), found
 }

@@ -152,12 +152,20 @@ func running(obj *unstructured.Unstructured, text string) Status {
 	case "True":
 		return Status{Text: text, Level: health.LevelHealthy}
 	case "False":
-		if text == "Migrating" {
+		if text == "Migrating" || migrating(obj) {
 			return Status{Text: text, Level: health.LevelNeutral}
 		}
 		return failing(text, orDefault(ready.Reason, "NotReady"), ready.Message, ready.since)
 	}
 	return Status{Text: text, Level: health.LevelUnknown}
+}
+
+// migrating reports a live migration in progress, which a VMI records beside its
+// phase. KubeVirt moves Ready to the new launcher Pod during the switch.
+func migrating(obj *unstructured.Unstructured) bool {
+	start, _, _ := unstructured.NestedString(obj.Object, "status", "migrationState", "startTimestamp")
+	end, _, _ := unstructured.NestedString(obj.Object, "status", "migrationState", "endTimestamp")
+	return start != "" && end == ""
 }
 
 func paused(obj *unstructured.Unstructured) Status {

@@ -54,7 +54,13 @@ function running(data: any, text: string): KubeVirtStatus {
   const ready = condition(data, 'Ready')
   if (ready.status === 'True') return state(text, 'healthy')
   if (ready.status !== 'False') return { ...state(text, 'unknown'), message: "KubeVirt hasn't reported whether the guest is ready" }
-  return text === 'Migrating' ? state(text, 'neutral') : failing(text, ready.reason || 'NotReady', ready.message)
+  return text === 'Migrating' || migrating(data) ? state(text, 'neutral') : failing(text, ready.reason || 'NotReady', ready.message)
+}
+
+// A VMI records a live migration beside its phase.
+function migrating(data: any): boolean {
+  const migration = data.status?.migrationState
+  return !!nonEmptyString(migration?.startTimestamp) && !nonEmptyString(migration?.endTimestamp)
 }
 
 /** Kubelet's message when the pause is the only readiness gate that fails. Mirrors pkg/conditions. */

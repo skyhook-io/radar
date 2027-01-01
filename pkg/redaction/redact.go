@@ -193,6 +193,7 @@ func helmKeySensitivity(key string) (sensitive, reference bool) {
 	for _, suffix := range []string{
 		"password", "passwd", "passphrase", "token", "apikey", "apitoken",
 		"accesskey", "secretkey", "privatekey", "clientsecret", "credentials",
+		"userdata", "userdatabase64", "networkdata", "networkdatabase64", // cloud-init
 	} {
 		if strings.HasSuffix(norm, suffix) {
 			return true, false
@@ -348,6 +349,7 @@ func redactOwnCredentialFields(obj map[string]any) {
 	}
 	redactUpgradePlanEnvs(obj)
 	redactCredentialCRDs(obj)
+	redactCloudInit(obj) // any kind can embed a VM: Helm values, kro graphs, Crossplane objects
 	apiVersion, _ := obj["apiVersion"].(string)
 	switch resourceid.GroupFromAPIVersion(apiVersion) {
 	case kagentGroup:
@@ -355,13 +357,8 @@ func redactOwnCredentialFields(obj map[string]any) {
 		RedactKagentLiterals(obj, kind)
 	case "helm.cattle.io":
 		stripK3sHelmValues(obj)
-	case "kubevirt.io", "pool.kubevirt.io", "snapshot.kubevirt.io",
-		"helm.toolkit.fluxcd.io", "argoproj.io": // these two carry the Helm values of charts that create VMs
-		redactCloudInit(obj)
-	case "apps":
-		if obj["kind"] == "ControllerRevision" { // KubeVirt keeps a copy of each started VM's spec in one
-			redactCloudInit(obj["data"])
-		}
+	case "kubevirt.io":
+		dropAppliedCopies(obj) // may keep the cloud-init the live object has moved to a Secret
 	}
 }
 
