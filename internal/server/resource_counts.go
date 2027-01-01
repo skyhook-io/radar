@@ -207,9 +207,10 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 	// Access is resolved once for the counts and once for what the coverage
 	// describes, and can change in between. With every namespace in scope, the
 	// ones to count are those Radar knows of, which is all of them only once the
-	// connected cache has listed the cluster's.
+	// connected cache has loaded the cluster's Namespaces and Secrets.
 	wholeScope := readsAll(namespaces, requestTarget.namespaces) &&
-		(namespaces != nil || cache == conn.ResourceCache() && cache.IsKindReady(k8score.Namespaces) && cache.IsKindClusterWide(k8score.Namespaces))
+		(namespaces != nil || cache == conn.ResourceCache() && cache.IsKindReady(k8score.Secrets) &&
+			cache.IsKindReady(k8score.Namespaces) && cache.IsKindClusterWide(k8score.Namespaces))
 
 	permissions := cache.PermissionResult()
 	for _, kl := range k8score.AllKindListers() {

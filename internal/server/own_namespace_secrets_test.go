@@ -116,13 +116,14 @@ func TestOnlyProtectedSecretsUnread(t *testing.T) {
 		}
 
 		for _, tc := range []struct {
-			name, user string
-			namespaces []string
+			name, user, query string
+			namespaces        []string
 		}{
-			{"access to beta ended before the scan", "alpha-only", []string{"alpha", "beta", "radar"}},
-			{"Radar is pinned to its own namespace", "admin", []string{"radar"}},
+			{"access to beta ended before the scan", "alpha-only", "?namespaces=alpha,beta,radar", []string{"alpha", "beta", "radar"}},
+			{"Radar is pinned to its own namespace", "admin", "?namespaces=alpha,beta,radar", []string{"radar"}},
+			{"with no namespaces named, access to beta ended before the scan", "alpha-only", "", []string{"beta", "radar"}},
 		} {
-			r := requestWithUser("GET", "/api/audit?namespaces=alpha,beta,radar", &auth.User{Username: tc.user})
+			r := requestWithUser("GET", "/api/audit"+tc.query, &auth.User{Username: tc.user})
 			if env.srv.auditResults(r, k8s.GetResourceCache(), tc.namespaces).OnlyProtectedSecretsUnread {
 				t.Errorf("%s: only Radar's own namespace is reported unread", tc.name)
 			}
@@ -149,12 +150,25 @@ func TestOnlyProtectedSecretsUnread(t *testing.T) {
 		env.srv.seedUserPerms("admin", nil, secretPerms(nil, map[string]bool{"": true, "alpha": true}))
 		r := requestWithUser("GET", "/api/audit", &auth.User{Username: "admin"})
 		cache := k8s.GetResourceCache()
+		countsSay := func() bool {
+			resp := env.authGet(t, "/api/resource-counts", "admin", "")
+			defer resp.Body.Close()
+			var got ResourceCountsResponse
+			if err := json.NewDecoder(resp.Body).Decode(&got); err != nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("resource counts: status %d, %v", resp.StatusCode, err)
+			}
+			return got.OnlyProtectedSecretsUnread
+		}
 		during := getCachedResults(cache, nil, env.srv.auditOptions(r))
+		countsDuring := countsSay()
 		if cache.IsKindReady(k8score.Secrets) {
 			t.Fatal("Secrets loaded before the scan")
 		}
 		waitForReadiness(t, k8score.Secrets, k8score.KindReady)
 		after := env.srv.auditResults(r, cache, nil)
+		if countsAfter := countsSay(); countsDuring || !countsAfter {
+			t.Errorf("resource counts: %v while Secrets loaded, %v after, want false then true", countsDuring, countsAfter)
+		}
 		if during.OnlyProtectedSecretsUnread || after.OnlyProtectedSecretsUnread || !slices.Contains(after.MissingInputs, "secrets") {
 			t.Errorf("during = %v, after = %v, missing %v; want Secrets missing for more than Radar's own namespace", during.OnlyProtectedSecretsUnread, after.OnlyProtectedSecretsUnread, after.MissingInputs)
 		}

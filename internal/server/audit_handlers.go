@@ -127,15 +127,18 @@ func getCachedResults(cache *k8s.ResourceCache, namespaces []string, opts *audit
 	return results.(*bp.ScanResults)
 }
 
-// auditResults is the cached scan for a request. A namespace the request named
-// but the caller can't see was never part of the scan, so then the scan can't
-// say that only Radar's own namespace went unread. The scan's scope is resolved
-// apart from namespaces, so either can have dropped it.
+// auditResults is the cached scan for a request. A namespace the request asked
+// for but access checks dropped was never part of the scan, so then the scan
+// can't say that only Radar's own namespace went unread. The scan's scope is
+// resolved apart from namespaces, so either can have dropped it.
 func (s *Server) auditResults(r *http.Request, cache *k8s.ResourceCache, namespaces []string) *bp.ScanResults {
 	opts := s.auditOptions(r)
 	results := getCachedResults(cache, namespaces, opts)
-	requested := parseNamespaces(r.URL.Query())
-	if results != nil && results.OnlyProtectedSecretsUnread && requested != nil && !(readsAll(namespaces, requested) && readsAll(opts.Scope.Namespaces, requested)) {
+	asked := parseNamespaces(r.URL.Query())
+	if asked == nil {
+		asked = namespaces
+	}
+	if results != nil && results.OnlyProtectedSecretsUnread && !(readsAll(namespaces, asked) && readsAll(opts.Scope.Namespaces, asked)) {
 		scoped := *results
 		scoped.OnlyProtectedSecretsUnread = false
 		return &scoped
