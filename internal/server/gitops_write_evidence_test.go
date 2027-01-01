@@ -737,6 +737,52 @@ func TestGitOpsWriteEvidenceUsesServerManager(t *testing.T) {
 	}
 }
 
+func TestGitOpsWriteEvidenceStaysInsideTheNamespacePin(t *testing.T) {
+	inside := evidenceTarget(t, nil, nil)
+	inside.SetAnnotations(map[string]string{"argocd.argoproj.io/tracking-id": "argocd_server:apps/Deployment:prod/api"})
+	outside := inside.DeepCopy()
+	outside.SetNamespace("elsewhere")
+	app := evidenceArgoApp(map[string]any{"automated": map[string]any{"selfHeal": true}}, nil)
+	app.SetAPIVersion("argoproj.io/v1alpha1")
+	app.SetKind("Application")
+	app.SetNamespace("argocd")
+	app.SetName("server")
+	app.SetUID("app-server")
+	app.Object["status"] = map[string]any{"resources": []any{map[string]any{"group": "apps", "kind": "Deployment", "namespace": "prod", "name": "api"}}}
+	k8s.ForceNamespaceScope = true
+	k8s.SetFallbackNamespace("prod")
+	t.Cleanup(func() {
+		k8s.ForceNamespaceScope = false
+		k8s.SetFallbackNamespace("")
+	})
+	seedCNPGWorkspace(t, []k8s.APIResource{
+		{Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true, Verbs: []string{"get", "list", "watch", "delete"}},
+		{Group: "argoproj.io", Version: "v1alpha1", Kind: "Application", Name: "applications", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch", "delete"}},
+	}, inside, outside, app)
+	ask := func(namespace string) *httptest.ResponseRecorder {
+		req := gitOpsWriteEvidenceRequest{
+			writeEvidenceRef: writeEvidenceRef{Kind: "Deployment", Group: "apps", Namespace: namespace, Name: "api"},
+			Paths:            []string{"spec.replicas"},
+			Owner:            &writeEvidenceRef{Kind: "Application", Group: "argoproj.io", Namespace: "argocd", Name: "server"},
+		}
+		w := httptest.NewRecorder()
+		(&Server{}).handleGitOpsWriteEvidence(w, httptest.NewRequest(http.MethodPost, "/api/gitops/write-evidence", strings.NewReader(mustJSON(t, req))))
+		return w
+	}
+
+	if w := ask("elsewhere"); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "outside Radar's --namespace-scope pin") {
+		t.Errorf("outside the pin: %d %s", w.Code, w.Body.String())
+	}
+	w := ask("prod")
+	var resp gitOpsWriteEvidenceResponse
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil {
+		t.Fatalf("inside the pin: %d %s", w.Code, w.Body.String())
+	}
+	if resp.Owner == nil || resp.Policy == nil || resp.Policy.SelfHeal == nil || !*resp.Policy.SelfHeal {
+		t.Errorf("an owner outside the pin still gives its policy: %s", w.Body.String())
+	}
+}
+
 func TestWriteEvidenceFluxPluralOwnerPolicy(t *testing.T) {
 	ksOwner := &topology.ResourceRef{Kind: "kustomizations", Group: "kustomize.toolkit.fluxcd.io", Namespace: "flux-system", Name: "apps"}
 	if _, ok := gitOpsOwnerGVR(nil, ksOwner); !ok {

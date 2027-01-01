@@ -177,6 +177,12 @@ func (s *Server) handleGitOpsWriteEvidence(w http.ResponseWriter, r *http.Reques
 		s.writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown kind %q in group %q", req.Kind, req.Group))
 		return
 	}
+	// Only the object itself: its GitOps owner usually lives in the controller's
+	// namespace, and only its policy says whether the write will be reverted.
+	if failure := outsideNamespacePin(conn, req.Namespace); failure != nil {
+		s.writeReadFailure(w, req.Kind, failure, nil)
+		return
+	}
 	dyn := s.getDynamicClientForRequest(r)
 	if dyn == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "kubernetes client not available")
