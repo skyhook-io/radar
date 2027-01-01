@@ -13,6 +13,7 @@ import {
   mergeStartupSignal,
   middleTruncate,
   runningElapsedLabel,
+  timelineProgress,
   toolDurationLabel,
   toolErrorReason,
   upsertTool,
@@ -27,6 +28,7 @@ import type {
   ExecutionProfile,
 } from "../../api/diagnose";
 import { investigationEvidenceSourceId } from "./investigationEvidence";
+import { investigationRunningLabel } from "./toolCallLabel";
 import { ThemeProvider } from "../../context/ThemeContext";
 
 const noop = vi.fn();
@@ -330,6 +332,21 @@ describe("explanation placement", () => {
 });
 
 describe("appendThinking", () => {
+  it("keeps the beginning of long uninterrupted reasoning", () => {
+    const sentences = Array.from(
+      { length: 120 },
+      (_, i) => `Step ${i + 1}: comparing the rollout with its events. `,
+    );
+    const timeline = sentences.reduce(
+      (items, sentence) => appendThinking(items, sentence, false),
+      [] as ReturnType<typeof appendThinking>,
+    );
+    expect(sentences.join("").length).toBeGreaterThan(4_000);
+    expect(timeline).toEqual([
+      { kind: "thinking", text: sentences.join(""), animate: false },
+    ]);
+  });
+
   it("separates adjacent bold reasoning headings without changing ordinary chunks", () => {
     const first = appendThinking([], "**Inspecting workload**", false);
     const headings = appendThinking(first, "**Reading crash logs**", false);
@@ -521,6 +538,79 @@ describe("Timeline reasoning density", () => {
     );
 
     expect(html).toContain("height:47px");
+  });
+});
+
+describe("Timeline and the agent's own tool loading", () => {
+  const toolSearch = {
+    kind: "tool" as const,
+    id: "loading",
+    tool: "ToolSearch",
+    status: "done",
+  };
+
+  it("leaves the row out, and out of the running label", () => {
+    const html = renderToStaticMarkup(
+      <Timeline
+        items={[
+          { ...toolSearch, status: "running" },
+          { kind: "tool", id: "logs", tool: "get_pod_logs", status: "done" },
+        ]}
+        running
+      />,
+    );
+    expect(html).not.toMatch(/tool ?search/i);
+    expect(html).toContain("Working…");
+  });
+
+  it("does not bring the finished call before it back into the status line", () => {
+    const logs = {
+      kind: "tool" as const,
+      id: "logs",
+      tool: "get_pod_logs",
+      status: "done",
+    };
+    const label = (items: TimelineItem[], quietFor = 0) =>
+      investigationRunningLabel({
+        ...timelineProgress(items),
+        quietFor,
+        elapsedSeconds: 9,
+      });
+    expect(label([logs]).current).toBe("Reading logs for pod…");
+    expect(label([logs, { ...toolSearch, status: "running" }])).toEqual({
+      current: "Investigating…",
+      meta: "1 call · 9s",
+    });
+    expect(label([logs, toolSearch]).current).toBe("Investigating…");
+    for (const items of [[toolSearch], [logs, toolSearch]])
+      expect(label(items, 8000).current).toBe("Waiting for an update…");
+    expect(
+      label([{ ...logs, status: "running" }, toolSearch]).current,
+    ).toBe("Reading logs for pod…");
+  });
+
+  it("folds finished reasoning while a hidden step runs", () => {
+    const html = (items: TimelineItem[]) =>
+      renderToStaticMarkup(<Timeline items={items} running />);
+    const thinking: TimelineItem = { kind: "thinking", text: "Plan." };
+    expect(html([thinking])).not.toContain("height:47px");
+    expect(html([thinking, { ...toolSearch, status: "running" }])).toContain(
+      "height:47px",
+    );
+  });
+
+  it("still shows the startup status when nothing else has happened", () => {
+    const html = renderToStaticMarkup(
+      <Timeline items={[toolSearch]} running agentLabel="Claude Code" />,
+    );
+    expect(html).toContain("Starting investigation…");
+  });
+
+  it("keeps a failed one", () => {
+    const html = renderToStaticMarkup(
+      <Timeline items={[{ ...toolSearch, isError: true }]} running={false} />,
+    );
+    expect(html).toMatch(/tool ?search/i);
   });
 });
 
@@ -1143,7 +1233,7 @@ describe("ResultCard conclusion states", () => {
     expect(html).toContain("Evidence coverage is limited.");
     expect(html).not.toContain("Some evidence could not be summarized");
     expect(html).toContain("border-amber-500/30");
-    expect(html).toContain("text-amber-500");
+    expect(html).toContain("text-warning-text");
     expect(html).not.toContain("border-emerald-500/30");
     expect(html).not.toContain("text-emerald-500");
     expect(html).not.toContain(">No active problems found</div>");

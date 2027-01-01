@@ -17,15 +17,14 @@ import {
 
 /**
  * Why a placement could not render. Each is shown at the sentence it belongs
- * to — a vanished marker would leave the assertion standing with no sign that
- * its support failed — and counted once per evidence item, however many
- * markers point at it.
+ * to: a vanished marker would leave the assertion standing with no sign that
+ * its support failed.
  */
 export type StoryPlacementLoss =
   | "invalid" // no such index, or not a number Radar recognises
   | "unlinked" // the server could not bind the item's ref
   | "unplaced" // bound, but resolves to no single observation
-  | { kind: "nocard"; sourceId: string }; // bound, but Radar renders no card for that call
+  | { kind: "nocard"; sourceId: string; label: string }; // bound, but Radar renders no card for that call
 
 export interface StoryPlacementTarget {
   item: InvestigationCaseItem;
@@ -56,7 +55,6 @@ export interface StoryPlacements {
   byIndex: Map<number, StoryPlacementResolution>;
   placedAt: Map<number, number>;
   placedCount: number;
-  lostItems: number;
 }
 
 export function resolveStoryPlacements(
@@ -69,7 +67,6 @@ export function resolveStoryPlacements(
   // The segment position that renders each placed index's card; a repeated
   // marker for the same index is a reference back to it, not a second card.
   const placedAt = new Map<number, number>();
-  const lostIndexes = new Set<number>();
   let placedCount = 0;
   // A marker on its own line places its card there. A marker inside a
   // sentence places the card under that paragraph when nothing else does:
@@ -88,7 +85,6 @@ export function resolveStoryPlacements(
     const resolved = resolveItem(index);
     if (isLoss(resolved)) {
       byIndex.set(index, { kind: "lost", reason: resolved });
-      lostIndexes.add(index);
       return undefined;
     }
     byIndex.set(index, { kind: "reference", target: resolved });
@@ -182,7 +178,6 @@ export function resolveStoryPlacements(
     byIndex,
     placedAt,
     placedCount,
-    lostItems: lostIndexes.size,
   };
 }
 
@@ -242,6 +237,7 @@ function LostSupport({
   onViewSource?: (sourceId: string) => void;
 }) {
   if (typeof reason !== "string") {
+    const text = `${reason.label} in Activity`;
     return (
       // A result with no card is not a loss the reader must weigh; the
       // sentence above already makes its claim. One quiet link to the raw
@@ -258,10 +254,10 @@ function LostSupport({
             onClick={() => onViewSource(reason.sourceId)}
             className="hover:text-accent-text hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
           >
-            Result in Activity
+            {text}
           </button>
         ) : (
-          "Result in Activity"
+          text
         )}
       </span>
     );
@@ -309,6 +305,10 @@ function ReferenceChip({
   );
 }
 
+// A card further down than this would push the next steps off the screen.
+const MAX_PREVIEW_PARAGRAPHS = 2;
+const HEADING_ONLY_RE = /^ {0,3}#{1,6}[ \t][^\n]*$/;
+
 const STORY_PROSE_CLASS =
   "text-sm leading-relaxed text-theme-text-primary [overflow-wrap:anywhere] [&_code]:font-normal [&_h2]:mb-1 [&_h2]:mt-3 [&_h2]:text-xs [&_h2]:font-semibold [&_h2]:uppercase [&_h2]:tracking-wide [&_h2]:text-theme-text-tertiary [&_h3]:text-sm [&_li]:text-theme-text-primary [&_p]:my-1.5 [&_p]:text-theme-text-primary [&_p:first-child]:mt-0 [&_p:last-child]:mb-0";
 
@@ -317,11 +317,12 @@ const STORY_PROSE_CLASS =
  * prose is the agent's; every placed card is rendered by the host from Radar's
  * record, so a reader checks each sentence against the fact beneath it.
  *
- * Collapsed by default to a bounded preview: the paragraph before the first
- * placed card, line-clamped, plus that card in compact form — never a sliced
- * card, and never more than the agent's prose decides. The fold bounds the
- * scroll to the next steps below it; it does not decide what matters, which is
- * why the summary and the unresolved list live above it.
+ * Collapsed by default to a bounded preview that starts where the story
+ * starts: the paragraphs up to the first placed card, line-clamped, plus that
+ * card in compact form when it comes early, otherwise the opening paragraph
+ * alone. The fold bounds the scroll to the next steps below it; it does not
+ * decide what matters, which is why the summary and the unresolved list live
+ * above it.
  */
 export function AnalysisStory({
   placements: story,
@@ -364,31 +365,21 @@ export function AnalysisStory({
       segment.kind === "placement" &&
       story.byIndex.get(segment.index)?.kind === "placed",
   );
-  // The preview is the prose immediately before the first placed card plus
-  // that card; with nothing placed, the first prose block. Everything else
-  // is what "Expand" reveals.
-  const firstProseAt = story.segments.findIndex(
-    (segment) => segment.kind === "prose",
-  );
-  // With nothing placed, the preview is the first paragraph — and the
+  const isParagraph = (segment: StorySegment) =>
+    segment.kind === "prose" && !HEADING_ONLY_RE.test(segment.markdown);
+  const openingAt = Math.max(story.segments.findIndex(isParagraph), 0);
+  // Without an early card, the preview is the opening paragraph — and the
   // placement right after it when there is one, so a citation Radar could
   // not render is visible as such rather than hidden behind the fold.
   const previewEnd =
-    firstPlacedAt >= 0
+    firstPlacedAt >= 0 &&
+    story.segments.slice(0, firstPlacedAt).filter(isParagraph).length <=
+      MAX_PREVIEW_PARAGRAPHS
       ? firstPlacedAt
-      : firstProseAt >= 0 &&
-          story.segments[firstProseAt + 1]?.kind === "placement"
-        ? firstProseAt + 1
-        : firstProseAt;
-  const previewStart =
-    firstPlacedAt > 0 && story.segments[firstPlacedAt - 1]?.kind === "prose"
-      ? firstPlacedAt - 1
-      : firstPlacedAt >= 0
-        ? firstPlacedAt
-        : Math.max(firstProseAt, 0);
-  const hiddenSegments =
-    story.segments.length - (previewEnd - previewStart + 1);
-  const foldable = hiddenSegments > 0 || previewStart > 0 || !!trailing;
+      : story.segments[openingAt + 1]?.kind === "placement"
+        ? openingAt + 1
+        : openingAt;
+  const foldable = story.segments.length > previewEnd + 1 || !!trailing;
   const linkRendererAt = (position: number) => (href: string | undefined) => {
     const index = storyReferenceIndex(href);
     if (index === undefined) return null;
@@ -460,21 +451,34 @@ export function AnalysisStory({
       </div>
     );
   };
-  // The preview stays mounted in both states; what the fold hides sits in
-  // animated collapses on either side of it, mounted on first open so the
-  // collapsed page carries no hidden prose.
-  const before = story.segments
-    .slice(0, previewStart)
-    .map((segment, position) => renderSegment(segment, position, false));
+  // The preview stays mounted in both states; what the fold hides sits in an
+  // animated collapse below it, mounted on first open so the collapsed page
+  // carries no hidden prose.
   const folded = foldable && !open;
   const preview = story.segments
-    .slice(previewStart, previewEnd + 1)
-    .map((segment, offset) =>
-      renderSegment(segment, previewStart + offset, folded),
-    );
+    .slice(0, previewEnd + 1)
+    .map((segment, position) => renderSegment(segment, position, folded));
   // The hint that more follows: the first two lines of the hidden paragraph
   // after the preview, faded out. It points at what the fold hides instead of
   // greying text the reader can already see.
+  const resolutions = [...story.byIndex];
+  const hiddenCards = resolutions.filter(
+    ([index, { kind }]) =>
+      kind === "placed" && story.placedAt.get(index)! > previewEnd,
+  ).length;
+  // These two are counted over the whole story: a clamped preview paragraph can
+  // cut off either one.
+  const withoutCard = new Set(
+    resolutions.flatMap(([, resolution]) =>
+      resolution.kind === "lost" && typeof resolution.reason === "object"
+        ? [resolution.reason.sourceId]
+        : [],
+    ),
+  ).size;
+  const unverified = resolutions.some(
+    ([, resolution]) =>
+      resolution.kind === "lost" && typeof resolution.reason === "string",
+  );
   const teaser =
     folded && story.segments[previewEnd + 1]?.kind === "prose"
       ? story.segments[previewEnd + 1]
@@ -492,11 +496,6 @@ export function AnalysisStory({
       className={clsx("space-y-2", className)}
     >
       <div id={regionId}>
-        {before.length > 0 ? (
-          <Collapse open={open} mountLazily>
-            <div className="space-y-2 pb-2">{before}</div>
-          </Collapse>
-        ) : null}
         <div className="space-y-2">{preview}</div>
         {teaser && teaser.kind === "prose" ? (
           // The inert inner block keeps the teaser out of the tab order and
@@ -517,11 +516,11 @@ export function AnalysisStory({
                   const index = storyReferenceIndex(href);
                   const resolution =
                     index === undefined ? undefined : story.byIndex.get(index);
+                  if (resolution?.kind === "lost")
+                    return <LostSupport reason={resolution.reason} />;
                   return (
                     <span>
-                      {resolution && resolution.kind !== "lost"
-                        ? (resolution.target.item.observation?.title ?? "")
-                        : ""}
+                      {resolution?.target.item.observation?.title ?? ""}
                     </span>
                   );
                 }}
@@ -541,20 +540,13 @@ export function AnalysisStory({
           </Collapse>
         ) : null}
       </div>
-      {story.lostItems > 0 ? (
-        <p className="text-[11px] text-theme-text-tertiary">
-          {story.lostItems === 1
-            ? "1 cited result could not be shown here."
-            : `${story.lostItems} cited results could not be shown here.`}
-        </p>
-      ) : null}
       {foldable ? (
         <button
           type="button"
           aria-expanded={open}
           aria-controls={regionId}
           onClick={() => setOpen(!open)}
-          className="flex w-full items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-medium text-accent-text hover:bg-theme-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          className="flex w-full flex-wrap items-center justify-center gap-x-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-accent-text hover:bg-theme-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
         >
           <ChevronDown
             aria-hidden
@@ -565,6 +557,27 @@ export function AnalysisStory({
             )}
           />
           {open ? "Collapse" : "Expand"}
+          {folded && hiddenCards > 0 ? (
+            <span className="font-normal text-theme-text-secondary">
+              · {hiddenCards} {hiddenCards < story.placedCount && "more "}
+              {hiddenCards === 1 ? "result" : "results"}
+            </span>
+          ) : null}
+          {folded && withoutCard > 0 ? (
+            <span className="font-normal text-theme-text-secondary">
+              · {withoutCard} {withoutCard === 1 ? "result" : "results"} in
+              Activity
+            </span>
+          ) : null}
+          {folded && unverified ? (
+            <span
+              data-story-unverified
+              className="inline-flex items-center gap-1 font-normal text-warning-text"
+            >
+              · <AlertTriangle aria-hidden className="h-3 w-3 shrink-0" />
+              Some citations unverified
+            </span>
+          ) : null}
         </button>
       ) : null}
     </section>

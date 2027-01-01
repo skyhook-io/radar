@@ -1,5 +1,8 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { projectInvestigationEvidence } from "./index";
+import { assessmentLimitLines } from "../investigationEvidencePresentation";
 import { failedStepMessage } from "./builder";
 import {
   completeLogProof,
@@ -2422,6 +2425,93 @@ describe("honest zero and partial-result states", () => {
       "unknown",
       "truncated",
     ]);
+    expect(
+      result.limitations
+        .slice(1)
+        .map((item) => `${item.source}: ${item.message}`),
+    ).toEqual([
+      "Permission needed to read: the Secrets it uses",
+      "Not listed in full: what refers to it",
+    ]);
+  });
+
+  it("names what a resource context left out in plain words, grouped by why", () => {
+    const result = project([
+      tool("resource", "get_resource", {
+        resource: {
+          apiVersion: "apps/v1",
+          kind: "Deployment",
+          metadata: { name: "api", namespace: "shop" },
+        },
+        resourceContext: {
+          tier: "basic",
+          omitted: [
+            { field: "managedBy", reason: "rbac_denied" },
+            { field: "uses.secrets", reason: "rbac_denied" },
+            { field: "uses.pvcs", reason: "rbac_denied" },
+            { field: "scaledBy.managedBy", reason: "unavailable" },
+            { field: "serviceSummary.selectedPods", reason: "cache_cold" },
+            { field: "somethingNew.nested", reason: "unavailable" },
+            { field: "referencedBy", reason: "budget_exceeded" },
+          ],
+        },
+      }),
+    ]);
+    expect(assessmentLimitLines(result.limitations)).toEqual({
+      open: [
+        "Permission needed to read: what manages this resource · the Secrets and volume claims it uses",
+        "Radar couldn't fully read: what manages its autoscaler · other details about this resource",
+        "Data unavailable when Radar checked: the Pods behind the Service",
+      ],
+      routine: ["Not listed in full: what refers to it"],
+    });
+  });
+
+  it("has an exact name for every path Radar can leave out", () => {
+    const paths: string[] = JSON.parse(
+      readFileSync(
+        fileURLToPath(
+          new URL(
+            "../../../../../pkg/resourcecontext/testdata/omitted_fields.json",
+            import.meta.url,
+          ),
+        ),
+        "utf8",
+      ),
+    );
+    const nameOf = (...fields: string[]) =>
+      project([
+        tool("resource", "get_resource", {
+          resource: {
+            apiVersion: "apps/v1",
+            kind: "Deployment",
+            metadata: { name: "api", namespace: "shop" },
+          },
+          resourceContext: {
+            tier: "basic",
+            omitted: fields.map((field) => ({ field, reason: "rbac_denied" })),
+          },
+        }),
+      ])
+        .limitations.filter((item) => item.source.startsWith("Permission"))
+        .map((item) => item.message)
+        .join(" · ");
+    const names = [...paths, "subgraph.nodes"].map((path) => nameOf(path));
+    expect(names).not.toContain("");
+    expect(names).not.toContain("other details about this resource");
+    expect(new Set(names).size).toBe(names.length);
+    expect(nameOf("exposes", "backends")).toBe("what it routes to");
+    expect(nameOf("selectedBy")).toBe(
+      "its network policies or PodDisruptionBudgets",
+    );
+    expect(nameOf("protects")).toBe("the workloads it selects");
+    expect(nameOf("reflection.mirrors")).toBe("its copies");
+    expect(nameOf("appReferences.removedServiceEnv")).toBe(
+      "the Services its removed environment variables named",
+    );
+    expect(nameOf("jobSummary.containerCompletionSplit")).toBe(
+      "which containers finished and which still run",
+    );
   });
 
   it("projects the bounded get_topology summary without inventing causality", () => {

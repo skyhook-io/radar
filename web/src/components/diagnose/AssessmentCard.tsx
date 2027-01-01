@@ -99,7 +99,7 @@ export function ResultCard({
   assessmentRoutineLimits?: string[];
   assessmentCopy?: Pick<AssessmentCopyRadar, "context" | "receipts">;
   healthSignals?: InvestigationHealthSignal[];
-  onRevealSource?: (sourceId: string) => void;
+  onRevealSource?: (sourceId: string, groupId?: string) => void;
   onCheckStatus?: () => void;
   animate?: boolean;
   /** Additional navigation placed in the assessment action row. */
@@ -311,6 +311,7 @@ function AssessmentHeadline({
   routineLimits = [],
   signals,
   flags,
+  notice,
   copy,
 }: {
   diagnosis: Diagnosis;
@@ -322,13 +323,15 @@ function AssessmentHeadline({
   routineLimits?: string[];
   /** Adverse Radar cards the agent explained, with its position; first in Still open. */
   signals?: { text: string; onReveal?: () => void }[];
-  /** Adverse Radar cards nothing explains; shown above a healthy verdict, copied with it. */
+  /** Adverse Radar cards nothing explains; shown with a healthy verdict, copied with it. */
   flags?: string[];
+  /** Radar findings the reader should check against the answer, right under it. */
+  notice?: ReactNode;
   /** Context and receipts for the channel copy. */
   copy?: Pick<AssessmentCopyRadar, "context" | "receipts">;
 }) {
   const summary = diagnosis.summary?.trim();
-  if (!summary) return null;
+  if (!summary) return notice ?? null;
   // One block for everything that qualifies the answer: what the agent left
   // open and what Radar could not read. The rest of the page states the
   // answer; this is the only place it argues with itself.
@@ -389,6 +392,7 @@ function AssessmentHeadline({
           {diagnosis.rootCause}
         </AIMarkdown>
       ) : null}
+      {notice}
       {stillOpen ? (
         <div
           data-assessment-unresolved
@@ -1324,7 +1328,7 @@ function healthFlagSentence(flag: {
 }): string {
   return flag.status === "contradiction"
     ? `The agent calls ${flag.title} a ${flag.role} and still reports healthy`
-    : `Radar flagged ${flag.title} · no explanation is linked to it`;
+    : `Radar also flagged ${flag.title} · check that the answer covers it`;
 }
 
 export function AllClearCard({
@@ -1363,7 +1367,7 @@ export function AllClearCard({
   assessmentCopy?: Pick<AssessmentCopyRadar, "context" | "receipts">;
   /** Adverse Radar cards with the agent's position on each (story shape). */
   healthSignals?: InvestigationHealthSignal[];
-  onRevealSource?: (sourceId: string) => void;
+  onRevealSource?: (sourceId: string, groupId?: string) => void;
 }) {
   const storyShape = diagnosisHasStoryShape(diagnosis);
   const report =
@@ -1384,12 +1388,42 @@ export function AllClearCard({
   const unexplainedConflict = evidenceConflict && !explained;
   // Story shape: the summary and the certainty word are the verdict; adverse
   // Radar cards the agent explained become lines in Still open, and only a
-  // card the agent's verdict never addressed (or contradicts) keeps a header
-  // that names it — so the reader knows exactly how it relates to the answer.
+  // card the agent's verdict never addressed (or contradicts) keeps a notice
+  // that names it. A contradiction undercuts the answer, so it comes first; an
+  // unaddressed card often just means the agent cited nothing, so it follows.
   const signals = healthSignals ?? [];
   const flagged = signals.filter(
     (signal) =>
       signal.status === "unaddressed" || signal.status === "contradiction",
+  );
+  const renderFlag = (flag: InvestigationHealthSignal) => (
+    <div
+      key={`${flag.groupId ?? flag.title}-${flag.status}`}
+      data-health-flag={flag.status}
+      className="rounded-md border border-amber-500/40 bg-amber-500/5 px-2.5 py-2 text-xs text-theme-text-primary"
+    >
+      <div className="flex items-center gap-1.5 font-semibold text-warning-text">
+        <AlertTriangle className="h-3.5 w-3.5" aria-hidden />
+        {healthFlagSentence(flag)}
+      </div>
+      <p className="mt-1 text-theme-text-secondary">
+        {flag.status === "contradiction"
+          ? "Read the card before treating this as an all-clear."
+          : "Radar couldn't tell whether the agent explained it. If not, this isn't an all-clear."}
+        {flag.sourceId && onRevealSource ? (
+          <>
+            {" "}
+            <button
+              type="button"
+              onClick={() => onRevealSource(flag.sourceId!, flag.groupId)}
+              className="font-medium text-accent-text hover:underline"
+            >
+              View the card
+            </button>
+          </>
+        ) : null}
+      </p>
+    </div>
   );
   const stillOpenSignals = signals
     .filter(
@@ -1402,7 +1436,7 @@ export function AllClearCard({
           : `Radar flagged ${signal.title} · the agent reads it as related, but not what matters here: ${signal.claim}`,
       onReveal:
         signal.sourceId && onRevealSource
-          ? () => onRevealSource(signal.sourceId!)
+          ? () => onRevealSource(signal.sourceId!, signal.groupId)
           : undefined,
     }));
   // The analysis disclosure (Activity's read-only copy of an earlier healthy
@@ -1429,35 +1463,9 @@ export function AllClearCard({
   if (storyShape) {
     return (
       <div className={`mt-3 space-y-2 ${animate ? "animate-result-in" : ""}`}>
-        {flagged.map((flag) => (
-          <div
-            key={`${flag.groupId ?? flag.title}-${flag.status}`}
-            data-health-flag={flag.status}
-            className="rounded-md border border-amber-500/40 bg-amber-500/5 px-2.5 py-2 text-xs text-theme-text-primary"
-          >
-            <div className="flex items-center gap-1.5 font-semibold text-amber-500">
-              <AlertTriangle className="h-3.5 w-3.5" aria-hidden />
-              {healthFlagSentence(flag)}
-            </div>
-            <p className="mt-1 text-theme-text-secondary">
-              {flag.status === "contradiction"
-                ? "Read the card before treating this as an all-clear."
-                : "It may be unrelated to what you asked, or missed. Open it before treating this as an all-clear."}
-              {flag.sourceId && onRevealSource ? (
-                <>
-                  {" "}
-                  <button
-                    type="button"
-                    onClick={() => onRevealSource(flag.sourceId!)}
-                    className="font-medium text-accent-text hover:underline"
-                  >
-                    View the card
-                  </button>
-                </>
-              ) : null}
-            </p>
-          </div>
-        ))}
+        {flagged
+          .filter((flag) => flag.status === "contradiction")
+          .map(renderFlag)}
         <AssessmentHeadline
           diagnosis={diagnosis}
           tone="healthy"
@@ -1467,6 +1475,9 @@ export function AllClearCard({
           routineLimits={assessmentRoutineLimits}
           copy={assessmentCopy}
           signals={stillOpenSignals}
+          notice={flagged
+            .filter((flag) => flag.status === "unaddressed")
+            .map(renderFlag)}
         />
         {trailing}
       </div>
@@ -1487,7 +1498,7 @@ export function AllClearCard({
           <div
             className={`flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide ${
               unexplainedConflict || explained || coverageLimited
-                ? "text-amber-500"
+                ? "text-warning-text"
                 : "text-emerald-500"
             }`}
           >

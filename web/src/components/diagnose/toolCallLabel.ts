@@ -150,6 +150,7 @@ export function prettyTool(tool: string): string {
 export function investigationRunningLabel({
   lastTool,
   reasoning,
+  onHiddenStep,
   untimed,
   calls,
   quietFor,
@@ -157,6 +158,8 @@ export function investigationRunningLabel({
 }: {
   lastTool?: { tool?: string; status?: string; summary?: string };
   reasoning?: boolean;
+  /** The latest step is one the page doesn't show, so there is nothing to name. */
+  onHiddenStep?: boolean;
   untimed?: boolean;
   calls: number;
   quietFor: number;
@@ -180,7 +183,7 @@ export function investigationRunningLabel({
     current = "Reasoning…";
   } else if (lastTool?.tool && recent) {
     current = `${describeToolCall(lastTool.tool, lastTool.summary)}…`;
-  } else if (lastTool?.tool || reasoning) {
+  } else if (!recent && (lastTool?.tool || reasoning || onHiddenStep)) {
     current = "Waiting for an update…";
   }
   return {

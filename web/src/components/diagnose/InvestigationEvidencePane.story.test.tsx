@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -109,7 +109,7 @@ describe("InvestigationEvidencePane under a story", () => {
     expect(html).toContain("data-story");
     expect(html).toContain('id="story-');
     expect(html).toContain("Captured results");
-    expect(html).toContain("1 shown above");
+    expect(html).toContain("1 in the analysis above");
     expect(html).toContain("In the analysis");
     expect(html).not.toContain(">Evidence<");
     // Next steps sit between the story and the inventory.
@@ -124,6 +124,92 @@ describe("InvestigationEvidencePane under a story", () => {
     expect(html).toMatch(
       /aria-expanded="false"[^>]*aria-controls="investigation-captured-results"/,
     );
+  });
+
+  it("opens the finding a link names when its call returned several", () => {
+    const several = projectInvestigationEvidence(
+      [
+        {
+          timeline: [
+            tool(
+              "issues",
+              "issues",
+              {
+                issues: [
+                  { ...crashIssue, cause: "Exit code 1 after startup." },
+                  {
+                    ...crashIssue,
+                    cause: "GET /ready returned 503.",
+                    id: "issue-api-probe",
+                    severity: "warning",
+                    category: "readiness",
+                    reason: "ReadinessFailing",
+                    message: "The readiness probe is failing.",
+                  },
+                ],
+                total: 2,
+                total_matched: 2,
+              },
+              { evidenceRef: ref },
+            ),
+          ],
+        },
+      ],
+      target,
+    );
+    const placed = resolveInvestigationCase(several, { evidence }, 0);
+    const source = several.sources[0];
+    const other = several.groups.find(
+      (group) => group.id !== source.primaryGroupId,
+    )!;
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const shown: string[] = [];
+    vi.useFakeTimers();
+    const reveal = (requestId: number, groupId?: string) => {
+      act(() =>
+        root.render(
+          <InvestigationEvidencePane
+            projection={several}
+            investigationCase={placed}
+            story={{ report: "It crashes.\n\n[[radar:evidence=0]]", evidence }}
+            collecting={false}
+            animateGroupIds={new Set()}
+            onViewSource={() => {}}
+            onViewActivity={() => {}}
+            revealRequest={{ sourceId: source.id, groupId, requestId }}
+            onRevealReady={(domId) => shown.push(domId)}
+          />,
+        ),
+      );
+      act(() => vi.runAllTimers());
+    };
+    const expanded = () =>
+      several.groups
+        .filter((group) =>
+          document
+            .getElementById(group.id)
+            ?.querySelector('[aria-expanded="true"]'),
+        )
+        .map((group) => group.id);
+
+    reveal(1, other.id);
+    expect(shown).toEqual([other.id]);
+    expect(expanded()).toEqual([other.id]);
+
+    reveal(2);
+    expect(
+      document.getElementById(shown[1])?.closest("[data-evidence-card]")?.id,
+    ).toBe(`story-${source.primaryGroupId}`);
+
+    // The story's copy can be a stub or an earlier read, so a named finding
+    // opens its full card even when the story shows it too.
+    reveal(3, source.primaryGroupId);
+    expect(shown[2]).toBe(source.primaryGroupId);
+    vi.useRealTimers();
+    act(() => root.unmount());
+    container.remove();
   });
 
   it("shows lost support at the sentence and opens the inventory when nothing was placed", () => {
@@ -189,7 +275,7 @@ describe("InvestigationEvidencePane under a story", () => {
       />,
     );
     expect(html).toContain('data-story-lost-support="nocard"');
-    expect(html).toContain("Result in Activity");
+    expect(html).toContain("Search results in Activity");
     expect(html).toContain("Recorded during this investigation");
     expect(html).toMatch(
       /aria-expanded="true"[^>]*aria-controls="investigation-captured-results"/,
@@ -244,7 +330,7 @@ describe("InvestigationEvidencePane under a story", () => {
     );
     expect(html).toContain('data-story-placement="0"');
     expect(html).not.toContain("data-story-lost-support");
-    expect(html).toContain("1 shown above");
+    expect(html).toContain("1 in the analysis above");
   });
 
   it("renders a cited earlier read as that read, labelled, when a newer one exists", () => {

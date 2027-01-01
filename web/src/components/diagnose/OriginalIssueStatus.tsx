@@ -5,12 +5,13 @@ import { categoryLabel } from "@skyhook-io/k8s-ui";
 import { getApiBase } from "../../api/config";
 import { useCurrentConnectionId } from "../../api/connectionBinding";
 import { DiagnoseError, getOriginalIssue, type OriginalIssueObservation, type RunSummary } from "../../api/diagnose";
+import { Tooltip } from "../ui/Tooltip";
+import { formatVisitTime } from "../issues/sinceLastVisit";
 import type { DiagnosisResourceRef } from "./diagnoseEvidenceTypes";
 
-const explanations: Record<OriginalIssueObservation['reason'], string> = {
-  detected: 'Radar currently detects this issue on the resource.',
+// Only the reasons that say more than the status beside the title.
+const explanations: Partial<Record<OriginalIssueObservation['reason'], string>> = {
   detected_again: 'The latest detection has a newer onset.',
-  healthy_target: 'Radar no longer detects the original issue on this resource.',
   unverified_origin: 'Radar could not verify which issue started this investigation.',
   incomplete_read: 'Radar received a partial list of issues for this resource.',
   unconfirmed_health: 'The issue was absent from the latest check. Resource health is still unconfirmed.',
@@ -54,10 +55,11 @@ export function OriginalIssueStatus({ run, query, onOpenResource }: {
   const observation = query.isError ? undefined : query.data;
   const { label, Icon, tone } = states[observation?.status ?? (query.isPending ? 'checking' : 'unknown')];
   const statusLabel = observation?.reason === 'recently_stable' ? 'Currently stable' : label;
-  const description = observation?.evidence || (observation && explanations[observation.reason])
-    || (query.isPending ? 'Reading the original issue from the cluster…' : 'Radar could not confirm the current state of this issue.');
+  const description = observation
+    ? observation.evidence || explanations[observation.reason]
+    : query.isPending ? undefined : 'Radar could not confirm the current state of this issue.';
   return (
-    <section aria-label="Original issue" className="rounded-lg border border-theme-border bg-theme-surface px-4 py-3">
+    <section aria-label="Original issue" className="rounded-lg border border-theme-border bg-theme-surface px-3 py-1.5">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <h3 className="text-sm font-semibold text-theme-text-primary">
           {observation?.category ? `Original issue · ${categoryLabel(observation.category)}` : "Original issue"}
@@ -65,20 +67,27 @@ export function OriginalIssueStatus({ run, query, onOpenResource }: {
         <span role="status" className={"inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium " + tone}>
           <Icon size={13} aria-hidden />{statusLabel}
         </span>
-      </div>
-      <p className="mt-1 text-sm text-theme-text-secondary">
-        {description}{observation?.reason === 'recently_stable' && observation.evidence && ' Check for recurrence before closing the incident.'}
-      </p>
-      <div className="mt-1 flex flex-wrap items-center gap-x-4 text-xs text-theme-text-secondary">
-        {observation?.checkedAt && <time dateTime={observation.checkedAt}>Checked {new Date(observation.checkedAt).toLocaleString()}</time>}
+        {observation?.checkedAt && (
+          <Tooltip content={new Date(observation.checkedAt).toLocaleString()}>
+            <time dateTime={observation.checkedAt} tabIndex={0} className="rounded text-xs text-theme-text-tertiary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
+              Checked {formatVisitTime(Date.parse(observation.checkedAt), Date.now())}
+              <span className="sr-only"> ({new Date(observation.checkedAt).toLocaleString()})</span>
+            </time>
+          </Tooltip>
+        )}
         {run.kind && run.name && onOpenResource && (
-          <button type="button" className="inline-flex min-h-8 items-center gap-1 font-medium text-accent-text hover:underline"
+          <button type="button" className="ml-auto inline-flex min-h-8 items-center gap-1 text-xs font-medium text-accent-text hover:underline"
             onClick={() => onOpenResource({ kind: run.kind, group: run.group, namespace: run.namespace, name: run.name })}>
             {observation?.reason === "target_changed" ? "View current " : "View "}{run.kind}<ArrowRight size={13} aria-hidden />
           </button>
         )}
-        {query.isError && <button type="button" className="min-h-8 font-medium text-accent-text hover:underline" onClick={() => void query.refetch()}>Retry</button>}
+        {query.isError && <button type="button" className="min-h-8 text-xs font-medium text-accent-text hover:underline" onClick={() => void query.refetch()}>Retry</button>}
       </div>
+      {description && (
+        <p className="pb-1 text-xs text-theme-text-secondary">
+          {description}{observation?.reason === 'recently_stable' && observation.evidence && ' Check for recurrence before closing the incident.'}
+        </p>
+      )}
     </section>
   );
 }

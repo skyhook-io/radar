@@ -109,6 +109,7 @@ export function EvidenceCard({
     onOpenResource,
     onOpenTimeline,
     revealSourceId,
+    revealGroupId,
     revealRequestId,
     citedOrderByGroup,
     expandedGroupIds,
@@ -254,6 +255,7 @@ export function EvidenceCard({
         )
       : null;
     if (
+      revealGroupId === group.id ||
       revealHistory ||
       (destination && elementRef.current?.contains(destination))
     ) {
@@ -262,7 +264,15 @@ export function EvidenceCard({
     }
     // chooseChart is rebuilt per render from the observation on screen.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [revealHistory, revealSourceId, revealRequestId, elementRef, setOpen]);
+  }, [
+    revealHistory,
+    revealSourceId,
+    revealGroupId,
+    group.id,
+    revealRequestId,
+    elementRef,
+    setOpen,
+  ]);
   useLayoutEffect(() => {
     if (storyReveal?.domId === domId) chooseChart(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -191,7 +191,7 @@ export function appendThinking(
     if (last?.kind === "thinking" && !(beginsBeat && priorBeatComplete)) {
       next[next.length - 1] = {
         ...last,
-        text: (last.text + block).slice(-4000),
+        text: last.text + block,
         animate: last.animate === true || animate,
       };
       continue;
@@ -443,9 +443,37 @@ function QuestionBubble({ text, actor }: { text: string; actor?: string }) {
   );
 }
 
+// ToolSearch is the agent CLI loading its own tool definitions, not a step of
+// the investigation. A failed one stays: it can explain missing tool calls.
+export function visibleTimeline(items: TimelineItem[]): TimelineItem[] {
+  return items.filter(
+    (item) =>
+      item.kind !== "tool" ||
+      item.tool !== "ToolSearch" ||
+      item.isError === true,
+  );
+}
+
+/** What the Findings status line says about a running turn. */
+export function timelineProgress(items: TimelineItem[]) {
+  const visible = visibleTimeline(items);
+  const calls = visible.filter((item) => item.kind === "tool");
+  // A hidden step still counts as activity, so without this the line would
+  // name the call before it as if it had just run.
+  const onHiddenStep = items.at(-1) !== visible.at(-1);
+  return {
+    calls: calls.length,
+    lastTool:
+      [...calls].reverse().find((call) => call.status === "running") ??
+      (onHiddenStep ? undefined : calls.at(-1)),
+    onHiddenStep,
+    reasoning: !onHiddenStep && visible.at(-1)?.kind === "thinking",
+  };
+}
+
 export function Timeline({
   progress,
-  items,
+  items: recorded,
   running,
   applyMode,
   followup,
@@ -472,6 +500,7 @@ export function Timeline({
     excerpt?: InvestigationSourceExcerpt;
   };
 }) {
+  const items = visibleTimeline(recorded);
   const heading = applyMode
     ? "Applying fix"
     : followup
@@ -543,7 +572,7 @@ export function Timeline({
               key={i}
               text={it.text}
               animate={it.animate !== false}
-              live={running && i === items.length - 1}
+              live={running && it === recorded.at(-1)}
             />
           );
         }
@@ -1075,7 +1104,7 @@ function PayloadBlock({
         )}
       </pre>
       {truncated && (
-        <div className="mt-0.5 text-[10px] text-amber-500">
+        <div className="mt-0.5 text-[10px] text-warning-text">
           Capped at 32 KB — partial output.
         </div>
       )}
@@ -1152,7 +1181,7 @@ function ToolResultDialog({
             {title}
           </div>
           {truncated && (
-            <div className="text-[11px] text-amber-500">
+            <div className="text-[11px] text-warning-text">
               Capped at 32 KB — partial output.
             </div>
           )}

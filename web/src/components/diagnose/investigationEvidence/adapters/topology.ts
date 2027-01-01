@@ -1,6 +1,7 @@
 import {
   ProjectionBuilder,
   addNarrowHint,
+  addOmittedFieldLimitations,
   addTopologyLimitations,
   invalidPayload,
   relevanceForResource,
@@ -62,21 +63,7 @@ export function adaptNeighborhood(
       "truncated",
     );
   }
-  for (const raw of Array.isArray(value.omitted) ? value.omitted : []) {
-    const omitted = record(raw);
-    if (
-      !omitted ||
-      !nonEmptyString(omitted.field) ||
-      !nonEmptyString(omitted.reason)
-    )
-      continue;
-    builder.limit(
-      source,
-      omitted.field,
-      `Relationship context omitted: ${omitted.reason.replaceAll("_", " ")}.`,
-      omitted.reason === "budget_exceeded" ? "truncated" : "unknown",
-    );
-  }
+  addOmittedFieldLimitations(builder, source, value.omitted);
   builder.observe(
     `relationships:${root.group ?? ""}:${root.kind}:${root.namespace ?? ""}:${root.name}`,
     "relationships",

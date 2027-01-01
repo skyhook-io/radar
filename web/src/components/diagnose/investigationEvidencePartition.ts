@@ -232,10 +232,11 @@ export function investigationEvidenceRevealCollection(
   projection: InvestigationEvidenceProjection,
   sourceId: string,
   partition = partitionInvestigationEvidence(projection.groups),
+  groupId = projection.sources.find((item) => item.id === sourceId)
+    ?.primaryGroupId,
 ): Exclude<EvidenceCollection, "main"> | "coverage" | undefined {
-  const source = projection.sources.find((item) => item.id === sourceId);
-  const collection = source?.primaryGroupId
-    ? partition.collectionByGroup.get(source.primaryGroupId)
+  const collection = groupId
+    ? partition.collectionByGroup.get(groupId)
     : undefined;
   if (collection) return collection === "main" ? undefined : collection;
   if (

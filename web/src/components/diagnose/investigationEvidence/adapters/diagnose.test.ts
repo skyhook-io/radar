@@ -537,7 +537,12 @@ describe("semantic diagnose evidence projection", () => {
     expect(limitationText).toContain("not the container's full log history");
     expect(limitationText).toContain("part of the crash-cause candidates");
     expect(limitationText).toContain("received 1 of 3 event groups");
-    expect(limitationText).toContain("rbac denied");
+    expect(result.limitations).toContainEqual(
+      expect.objectContaining({
+        source: "Permission needed to read",
+        message: "the Secrets it uses",
+      }),
+    );
     expect(limitationText).toContain("referenced-by relationships");
     expect(limitationText).toContain("recent-change result limit");
     expect(result.coverage).toEqual({

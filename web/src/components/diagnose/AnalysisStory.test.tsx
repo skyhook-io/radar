@@ -43,7 +43,6 @@ describe("resolveStoryPlacements", () => {
     expect(story.byIndex.get(0)?.kind).toBe("placed");
     expect(story.byIndex.get(1)?.kind).toBe("reference");
     expect(story.placedCount).toBe(1);
-    expect(story.lostItems).toBe(0);
   });
 
   it("renders one card for a repeated block marker and keeps the paragraph when nothing places", () => {
@@ -241,7 +240,7 @@ describe("resolveStoryPlacements", () => {
     expect(ownLine).not.toContain('data-story-ref-direction="up"');
   });
 
-  it("caps placed cards and reports every distinct lost item once", () => {
+  it("caps placed cards and says why each lost item is lost", () => {
     const markers = Array.from(
       { length: 8 },
       (_, i) => `[[radar:evidence=${i}]]`,
@@ -256,8 +255,8 @@ describe("resolveStoryPlacements", () => {
       "[[radar:evidence=3]]\n\nx [[radar:evidence=3]] [[radar:evidence=4]]",
       resolver({ 3: "unlinked", 4: "unplaced" }),
     );
-    expect(lost.lostItems).toBe(2);
     expect(lost.byIndex.get(3)).toEqual({ kind: "lost", reason: "unlinked" });
+    expect(lost.byIndex.get(4)).toEqual({ kind: "lost", reason: "unplaced" });
   });
 });
 
@@ -283,20 +282,41 @@ describe("AnalysisStory", () => {
       />,
     );
 
-  it("previews the paragraph before the first placed card plus that card, compact, and nothing after", () => {
+  it("previews from the first paragraph through an early card, compact, and nothing after", () => {
     const html = render(
       "Intro paragraph.\n\nThe container dies on start.\n\n[[radar:evidence=0]]\n\nThen a second thought.\n\n[[radar:evidence=1]]",
     );
     expect(html).toContain("The container dies on start.");
     expect(html).toContain('data-placed="story-group-crash"');
     expect(html).toContain('data-compact="1"');
-    expect(html).not.toContain("Intro paragraph.");
+    expect(html).toContain("Intro paragraph.");
     // The paragraph behind the fold shows only as the faded, aria-hidden teaser.
     expect(html).toContain("data-story-teaser");
     expect(html.split("Then a second thought.").length).toBe(2);
     expect(html).not.toContain("story-group-chart");
     expect(html).toContain("Expand");
     expect(html).toContain('data-story-open="false"');
+  });
+
+  it("previews only the opening paragraph when the first card comes late", () => {
+    const html = render(
+      "## What happened\n\nOpening.\n\nSecond.\n\nThird.\n\n[[radar:evidence=0]]\n\nLast.",
+    );
+    expect(html).toContain("What happened");
+    expect(html).toContain("Opening.");
+    expect(html).toContain("Second.");
+    expect(html).toContain("data-story-teaser");
+    expect(html).not.toContain("Third.");
+    expect(html).not.toContain("story-group-crash");
+    expect(html).toContain("Expand");
+  });
+
+  it("does not count headings toward an early card", () => {
+    const html = render(
+      "## What happened\n\nOpening.\n\n## Why\n\nSecond.\n\n[[radar:evidence=0]]\n\nLast.",
+    );
+    expect(html).toContain("Second.");
+    expect(html).toContain("story-group-crash");
   });
 
   it("opens to the whole story with full cards, reference chips and visible lost support", () => {
@@ -308,8 +328,68 @@ describe("AnalysisStory", () => {
     expect(html).toContain('data-compact="0"');
     expect(html).toContain("Show Card crash");
     expect(html).toContain('data-story-lost-support="unlinked"');
-    expect(html).toContain("1 cited result could not be shown here.");
     expect(html).toContain("Collapse");
+  });
+
+  it("marks a failed citation in the faded paragraph too", () => {
+    const html = render(
+      "Intro.\n\n[[radar:evidence=0]]\n\nIt is safe [[radar:evidence=2]].\n\nMore.",
+    );
+    expect(html).toContain("data-story-teaser");
+    expect(html).toContain('data-story-lost-support="unlinked"');
+  });
+
+  it("says on the fold how many results it hides and that a citation failed", () => {
+    const report =
+      "Intro.\n\n[[radar:evidence=0]]\n\nSecond.\n\n[[radar:evidence=1]]\n\nIt is safe [[radar:evidence=2]].";
+    const folded = render(report);
+    expect(folded).toContain("· 1 more result<");
+    expect(folded).toContain("Some citations unverified");
+    const open = render(report, true);
+    expect(open).not.toContain("· 1 more result<");
+    expect(open).not.toContain("Some citations unverified");
+  });
+
+  it("counts results that have no card on their own, one per call", () => {
+    const nocard = {
+      kind: "nocard" as const,
+      sourceId: "search",
+      label: "Search results",
+    };
+    const fold = (report: string) =>
+      renderToStaticMarkup(
+        <AnalysisStory
+          placements={resolveStoryPlacements(
+            report,
+            resolver({ 0: target(0, "a"), 1: nocard, 2: nocard }),
+          )}
+          renderPlacement={() => null}
+          onReveal={vi.fn()}
+        />,
+      );
+    const late = fold(
+      "Intro.\n\n[[radar:evidence=0]]\n\nNone [[radar:evidence=1]]. Nor here [[radar:evidence=2]].",
+    );
+    expect(late).toContain("· 1 result in Activity<");
+    expect(late).not.toContain("more");
+    expect(
+      fold(`${"Long. ".repeat(200)}[[radar:evidence=1]].\n\nMore.`),
+    ).toContain("· 1 result in Activity<");
+    expect(
+      fold("One.\n\nTwo.\n\nThree.\n\nFour.\n\n[[radar:evidence=0]]"),
+    ).toContain("· 1 result<");
+  });
+
+  it("warns on the fold about a citation its clamped preview may cut off", () => {
+    expect(
+      render(`${"Long. ".repeat(200)}[[radar:evidence=2]].\n\nMore.`),
+    ).toContain("Some citations unverified");
+  });
+
+  it("leaves the fold plain when it hides neither", () => {
+    expect(
+      render("Intro.\n\n[[radar:evidence=0]]\n\nSecond."),
+    ).toContain("Expand</button>");
   });
 
   it("keeps trailing content behind the fold and folds for it alone", () => {

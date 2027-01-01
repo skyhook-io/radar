@@ -100,6 +100,8 @@ import {
   AssessmentSources,
   ApplyDialog,
   appendThinking,
+  timelineProgress,
+  visibleTimeline,
   mergeStartupSignal,
   upsertTool,
   type Turn,
@@ -108,13 +110,13 @@ import { NextStepJump, recommendedStepHeadline } from "./NextStepJump";
 import {
   investigationActivitySourceDomId,
   investigationEvidenceStepIdsByTurn,
-  investigationEvidenceSourceDomId,
   projectInvestigationEvidence,
   resolveInvestigationRootCauseEvidence,
 } from "./investigationEvidence";
 import { resolveInvestigationCase } from "./investigationCase";
 import {
   InvestigationEvidencePane,
+  type InvestigationRevealRequest,
   type InvestigationTimelineScope,
 } from "./InvestigationEvidencePane";
 import { partitionInvestigationEvidence } from "./investigationEvidencePartition";
@@ -457,10 +459,8 @@ export function InvestigationView({
   );
   const [unreadEvidence, setUnreadEvidence] = useState(false);
   const [evidenceUpdateAvailable, setEvidenceUpdateAvailable] = useState(false);
-  const [evidenceRevealRequest, setEvidenceRevealRequest] = useState<{
-    sourceId: string;
-    requestId: number;
-  }>();
+  const [evidenceRevealRequest, setEvidenceRevealRequest] =
+    useState<InvestigationRevealRequest>();
   const [activityRevealRequest, setActivityRevealRequest] = useState<{
     sourceId: string;
     requestId: number;
@@ -1659,7 +1659,7 @@ export function InvestigationView({
     },
     [],
   );
-  const viewEvidenceSource = useCallback((sourceId: string) => {
+  const viewEvidenceSource = useCallback((sourceId: string, groupId?: string) => {
     paneSelectionTouchedRef.current = true;
     setNarrowPane("evidence");
     setUnreadEvidence(false);
@@ -1670,12 +1670,13 @@ export function InvestigationView({
     evidenceRevealRequestIdRef.current += 1;
     setEvidenceRevealRequest({
       sourceId,
+      groupId,
       requestId: evidenceRevealRequestIdRef.current,
     });
   }, []);
-  const revealEvidenceSource = useCallback(
-    (sourceId: string) => {
-      focusAfterPaneSwitch(investigationEvidenceSourceDomId(sourceId), true);
+  const revealEvidence = useCallback(
+    (domId: string) => {
+      focusAfterPaneSwitch(domId, true);
     },
     [focusAfterPaneSwitch],
   );
@@ -1738,7 +1739,9 @@ export function InvestigationView({
   );
   const toolCallCount = turns.reduce(
     (count, turn) =>
-      count + turn.timeline.filter((item) => item.kind === "tool").length,
+      count +
+      visibleTimeline(turn.timeline).filter((item) => item.kind === "tool")
+        .length,
     0,
   );
   const latestVerification = [...turns].reverse().find((turn) => turn.verify);
@@ -1808,7 +1811,7 @@ export function InvestigationView({
       lines.push("No evidence was recorded for this assessment");
     else if (gaps.noTargetDiagnosis)
       lines.push(
-        "Radar's full diagnose of this workload was not collected, so this check is partial",
+        "Radar's full check of this workload is missing, so this answer may be incomplete",
       );
     return { assessmentLimits: lines, assessmentRoutineLimits: routine };
   }, [currentAssessmentProjection, kind]);
@@ -1935,17 +1938,8 @@ export function InvestigationView({
       ? Date.now() - observedAt.current
       : now - lastProgressAt.current,
   );
-  const calls = turnRunning
-    ? lastTurn.timeline.filter((item) => item.kind === "tool")
-    : [];
   const investigatingLabel = investigationRunningLabel({
-    lastTool:
-      calls
-        .slice()
-        .reverse()
-        .find((call) => call.status === "running") ?? calls.at(-1),
-    reasoning: lastTurn?.timeline.at(-1)?.kind === "thinking",
-    calls: calls.length,
+    ...timelineProgress(turnRunning ? lastTurn.timeline : []),
     untimed: lastProgressAt.current === undefined,
     quietFor: turnRunning ? quietFor : 0,
     elapsedSeconds,
@@ -2411,14 +2405,9 @@ export function InvestigationView({
           >
             <div className="flex min-w-0 items-center gap-2">
               <Activity className="h-4 w-4 shrink-0 text-theme-text-tertiary" />
-              <div className="min-w-0">
-                <h2 className="truncate text-sm font-semibold text-theme-text-primary">
-                  Activity
-                </h2>
-                <p className="truncate text-[11px] text-theme-text-tertiary">
-                  Agent reasoning and tool calls
-                </p>
-              </div>
+              <h2 className="truncate text-sm font-semibold text-theme-text-primary">
+                Activity
+              </h2>
             </div>
             <span className="inline-flex items-center gap-1.5 text-[11px] text-theme-text-tertiary">
               {toolCallCount > 0
@@ -2584,7 +2573,7 @@ export function InvestigationView({
                         />
                         {showSidePanes &&
                         index === currentAssessmentIdx &&
-                        turn.timeline.length === 0 ? (
+                        visibleTimeline(turn.timeline).length === 0 ? (
                           <p className="hidden text-sm text-theme-text-tertiary @min-[1000px]/investigation:block">
                             No reasoning or tool activity was recorded for this
                             assessment. See Findings.
@@ -2702,14 +2691,9 @@ export function InvestigationView({
           >
             <div className="flex min-w-0 items-center gap-2">
               <Files className="h-4 w-4 shrink-0 text-theme-text-tertiary" />
-              <div className="min-w-0">
-                <h2 className="truncate text-sm font-semibold text-theme-text-primary">
-                  Findings
-                </h2>
-                <p className="truncate text-[11px] text-theme-text-tertiary">
-                  Current assessment, evidence, and next steps
-                </p>
-              </div>
+              <h2 className="truncate text-sm font-semibold text-theme-text-primary">
+                Findings
+              </h2>
             </div>
             <div className="flex shrink-0 items-center gap-2">
               {evidenceUpdateAvailable ? (
@@ -3031,7 +3015,7 @@ export function InvestigationView({
                       (requestPending ||
                         (busy &&
                           (!lastTurn?.explainAssessment ||
-                            lastTurn.timeline.some(
+                            visibleTimeline(lastTurn.timeline).some(
                               (item) => item.kind === "tool",
                             ))))
                     }
@@ -3041,7 +3025,7 @@ export function InvestigationView({
                     onOpenResource={stale ? undefined : onOpenResource}
                     onOpenTimeline={stale ? undefined : onOpenTimeline}
                     revealRequest={evidenceRevealRequest}
-                    onRevealReady={revealEvidenceSource}
+                    onRevealReady={revealEvidence}
                     afterEvidence={nextStepsSection}
                     recordNotes={recordNotes}
                   />

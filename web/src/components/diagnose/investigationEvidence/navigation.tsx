@@ -9,10 +9,19 @@ export interface InvestigationTimelineScope {
   name: string;
 }
 
+/** A call can return several findings; groupId picks one, otherwise its main one. */
+export interface InvestigationRevealRequest {
+  sourceId: string;
+  groupId?: string;
+  requestId: number;
+}
+
 export const EvidenceNavigationContext = createContext<{
   onOpenResource?: (ref: DiagnosisResourceRef) => void;
   onOpenTimeline?: (scope: InvestigationTimelineScope) => void;
   revealSourceId?: string;
+  /** Set instead of revealSourceId when the link names one finding of a call. */
+  revealGroupId?: string;
   revealRequestId?: number;
   expandedGroupIds?: ReadonlySet<string>;
   onGroupOpenChange?: (id: string, open: boolean) => void;

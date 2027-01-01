@@ -15,7 +15,11 @@ export {
   isInvestigationEvidenceRef,
   resolveInvestigationRootCauseEvidence,
 } from "./identity";
-export { evidenceSemanticSnapshot, sameKind } from "./observations";
+export {
+  evidenceSemanticSnapshot,
+  investigationResultLabel,
+  sameKind,
+} from "./observations";
 export type {
   InvestigationAccessCheck,
   InvestigationAlertInstance,
