@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { Camera, Maximize2, ScrollText, X } from 'lucide-react'
 import { PaneLoader, ResourceDetailDrawer, Tooltip, objectActionClass } from '@skyhook-io/k8s-ui'
 import { substrateErrorCode, useSubstrateActor, type SubstrateRef } from '../../api/substrateWorkspace'
@@ -19,7 +19,7 @@ import { ActorStateBadge, Term } from './shared'
  * resource drawer, which Kubernetes objects opened from here still use.
  */
 export function SubstrateActorDrawer({
-  actor,
+  actor: openActor,
   onClose,
   onOpenFull,
   onOpenSubject,
@@ -29,22 +29,26 @@ export function SubstrateActorDrawer({
   onOpenFull: (actor: SubstrateRef, tab?: string) => void
   onOpenSubject: OpenSubject
 }) {
-  const presence = useAnimatedUnmount(!!actor, overlayExitMs('drawer'))
+  const presence = useAnimatedUnmount(!!openActor, overlayExitMs('drawer'))
+  // The last one stays in the drawer while it slides out.
+  const lastActorRef = useRef(openActor)
+  if (openActor) lastActorRef.current = openActor
+  const actor = openActor ?? lastActorRef.current
   const host = useDrawerHost()
   useEffect(() => {
-    if (!actor) return
+    if (!openActor) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.defaultPrevented) onClose()
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [actor, onClose])
+  }, [openActor, onClose])
   if (!presence.shouldRender || !actor) return null
   // The resource drawer's frame (position, width, resizing), with an actor's content, in the
   // column the resource drawer itself lives in.
   return (
     <InDrawerHost host={host}>
-      <ResourceDetailDrawer resource={actorRowResource(actor)} isOpen={presence.isOpen} onClose={onClose}
+      <ResourceDetailDrawer resource={actorRowResource(actor)} isOpen={presence.isOpen} isLeaving={presence.isLeaving} onClose={onClose}
         headerHeight={host?.headerHeight} rightInset={host?.rightInset}>
         {() => <ActorDrawerBody key={`${actor.atespace}/${actor.name}`} actor={actor} onClose={onClose} onOpenFull={onOpenFull} onOpenSubject={onOpenSubject} />}
       </ResourceDetailDrawer>

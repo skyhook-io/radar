@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react'
+import { useContext, useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
+import { DialogHostOpenContext } from '@skyhook-io/k8s-ui/components/ui/DialogPortal'
 import { X, Play, Loader2, FileText, AlertTriangle } from 'lucide-react'
 import { clsx } from 'clsx'
 import { classifyDiffLine } from '@skyhook-io/k8s-ui'
@@ -25,9 +26,11 @@ export function ValuesDiffPreview({
   applyLabel = 'Apply Changes',
 }: ValuesDiffPreviewProps) {
   const dialogRef = useRef<HTMLDivElement>(null)
+  const hostOpen = useContext(DialogHostOpenContext)
 
   // Handle ESC key
   useEffect(() => {
+    if (!hostOpen) return
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !isApplying) {
         e.stopPropagation()
@@ -36,7 +39,7 @@ export function ValuesDiffPreview({
     }
     document.addEventListener('keydown', handleKeyDown, true)
     return () => document.removeEventListener('keydown', handleKeyDown, true)
-  }, [onClose, isApplying])
+  }, [hostOpen, onClose, isApplying])
 
   // Focus trap
   useEffect(() => {
@@ -47,6 +50,8 @@ export function ValuesDiffPreview({
 
   const hasChanges = previewData.manifestDiff.trim().length > 0 &&
     previewData.manifestDiff.split('\n').some(line => line.startsWith('+') || line.startsWith('-'))
+
+  if (!hostOpen) return null
 
   // Portal to body so the modal escapes any CSS-transformed ancestor (the release
   // drawer, the upgrade ConfirmDialog) and layers on top rather than being trapped

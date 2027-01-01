@@ -5,6 +5,7 @@ import { DURATION_NORMAL, prefersReducedMotion } from '../utils/animation'
  * Delays React unmount until exit animation completes.
  * - `shouldRender`: whether the component should be in the DOM
  * - `isOpen`: drives CSS transition classes (false → closed state, true → open state)
+ * - `isLeaving`: closed and on its way out. Unlike `!isOpen`, false before the entrance
  *
  * Pass the EXIT duration (overlayExitMs('dialog') etc.) — that is how long the
  * closed state stays mounted. Under reduced motion the app stylesheet zeroes the
@@ -47,5 +48,5 @@ export function useAnimatedUnmount(isVisible: boolean, duration = DURATION_NORMA
   // Closed from the render the caller hides it in, not one render later once
   // the effect has run: a closing view must not act on the next screen's state
   // (a drawer's tab fallback rewriting the URL it navigated to).
-  return { shouldRender, isOpen: isOpen && isVisible }
+  return { shouldRender, isOpen: isOpen && isVisible, isLeaving: shouldRender && !isVisible }
 }

@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ImageFilesystemModal } from './ImageFilesystemModal'
 import { ApiError } from '../../api/client'
+import { DialogHostOpenContext } from '@skyhook-io/k8s-ui/components/ui/DialogPortal'
 
 const state = vi.hoisted(() => ({
   authEnabled: false,
@@ -153,4 +154,17 @@ it('shows no pulled digest when the server inspects the tag as given', async () 
   state.showMetadata = true
   const text = await renderModal()
   expect(text).not.toContain('sha256:')
+})
+
+it('closes with the drawer it was opened from', async () => {
+  root = createRoot(document.createElement('div'))
+  const show = (drawerOpen: boolean) => act(async () => root.render(
+    <DialogHostOpenContext.Provider value={drawerOpen}>
+      <ImageFilesystemModal open onClose={() => {}} image="gcr.io/project/app:v1" namespace="team" podName="app" pullSecrets={[]} />
+    </DialogHostOpenContext.Provider>,
+  ))
+  await show(true)
+  expect(document.body.textContent).toContain('Authentication Required')
+  await show(false)
+  expect(document.body.textContent).not.toContain('Authentication Required')
 })
