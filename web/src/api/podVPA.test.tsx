@@ -751,6 +751,7 @@ describe('useWorkloadVPAs', () => {
     const scope = { type: 'namespaces', namespaces: { count: 65 } }
     const items = [vpa('shop', 'a', {})]
     expect(lookup(items, { status: 'complete', scope, gaps: [] })!(web('blog'))).toBeUndefined()
+    expect(lookup(items, { status: 'complete', scope, narrowedBy: ['user_access'], gaps: [] })!(web('blog'))).toBeUndefined()
     expect(lookup(items, { status: 'complete', scope, narrowedBy: ['namespace_collection'], gaps: [] })!(web('blog'))).toBe('unknown')
   })
 
@@ -779,6 +780,26 @@ describe('useWorkloadVPAs', () => {
     await act(async () => root!.render(<QueryClientProvider client={client}><Probe /></QueryClientProvider>))
     if (expected.length) await waitUntil(() => expect(find).toBeDefined())
     expect(fetched.mock.calls.map(([url]) => String(url).replace(/^.*\/api/, '').replace(/&maxItems=\d+/, ''))).toEqual(expected)
+  })
+
+  it("refetches a cluster's list from that cluster after the host moved on", async () => {
+    const first = getApiBase()
+    const fetched = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ items: [vpa('shop', 'a', {})], coverage: all }))
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } })
+    client.setQueryData(discoveryKey(), VPA_API_RESOURCE)
+    root = createRoot(document.createElement('div'))
+    const Probe = () => { useWorkloadVPAs([], true); return null }
+    await act(async () => root!.render(<QueryClientProvider client={client}><Probe /></QueryClientProvider>))
+    await waitUntil(() => expect(client.getQueryData(listKey())).toBeDefined())
+    const key = listKey()
+    fetched.mockClear()
+    try {
+      setApiBase('/c/other/api')
+      await act(async () => { await client.refetchQueries({ queryKey: key, exact: true }) })
+      expect(fetched.mock.calls.map(([url]) => String(url).split('/resources/')[0])).toEqual([first])
+    } finally {
+      setApiBase(first)
+    }
   })
 
   it('keeps the last list when a later read fails', () => {

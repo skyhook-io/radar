@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import { useQuery, type Query, type QueryClient } from '@tanstack/react-query'
 import { CORE_RESOURCES, type Relationships } from '@skyhook-io/k8s-ui'
 import { vpaRecommendedTargets, vpaTargetRef, type ContainerRequests } from '@skyhook-io/k8s-ui/utils/vpa'
-import { namespaceWasRead } from '@skyhook-io/k8s-ui/utils/resource-coverage'
+import { isLowerBound, namespaceWasRead } from '@skyhook-io/k8s-ui/utils/resource-coverage'
 import { kindToPluralWithGroup } from '../utils/navigation'
 import { isNotFoundError, resourceQueryOptions, useResources } from './client'
 import { getApiBase } from './config'
@@ -322,9 +322,10 @@ export function useWorkloadVPAs(namespaces: string[], enabled: boolean): ((workl
   const { data, coverage } = useResources<VPA>('verticalpodautoscalers', namespaces, VPA_GROUP, { enabled: enabled && served, cacheScope: getApiBase() })
   return useMemo(() => {
     if (!served || !data?.length) return undefined
-    // Past 64 namespaces an answer only counts them; one that nothing narrowed
-    // still covers every namespace asked for, and so every row of the scan.
-    const readAll = coverage?.status === 'complete' && !coverage.narrowedBy?.length
+    // Past 64 namespaces an answer only counts them. The caller's access narrows
+    // the scan the same way, so only Radar's own collection can leave a row's
+    // namespace out of a complete read.
+    const readAll = coverage?.status === 'complete' && !isLowerBound(coverage)
     const byTarget = new Map<string, VPA | 'several'>()
     for (const vpa of data) {
       const target = vpaTargetRef(vpa)
