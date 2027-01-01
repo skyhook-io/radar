@@ -170,6 +170,8 @@ func TestParseFluxHelmRelease_ChartRefUsesDeployedChart(t *testing.T) {
 	entry := func(version int64, chartVersion, status string) map[string]any {
 		return map[string]any{"version": version, "chartName": "cert-manager", "chartVersion": chartVersion, "status": status}
 	}
+	remote := release(entry(1, "1.22.0", "deployed"))
+	remote["spec"].(map[string]any)["kubeConfig"] = map[string]any{"secretRef": map[string]any{"name": "other"}}
 	tests := []struct {
 		name                string
 		obj                 map[string]any
@@ -179,6 +181,7 @@ func TestParseFluxHelmRelease_ChartRefUsesDeployedChart(t *testing.T) {
 		{"failed upgrade keeps the running version", release(entry(3, "1.23.0", "failed"), entry(2, "1.22.0", "deployed")), "cert-manager", "1.22.0"},
 		{"never deployed", release(entry(1, "1.22.0", "failed")), "", ""},
 		{"no history", release(), "", ""},
+		{"deployed to another cluster", remote, "", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -122,7 +122,8 @@ func mapArgoHealth(s string) Health {
 // ParseFluxHelmRelease parses a helm.toolkit.fluxcd.io/HelmRelease into
 // a Declaration. An inline spec.chart supplies the declared chart name and
 // version. A spec.chartRef names only a source object, so those releases use
-// the chart Flux recorded as deployed, and have none until one is deployed.
+// the chart Flux recorded as deployed in this cluster, and have none until one
+// is deployed.
 func ParseFluxHelmRelease(obj map[string]any) (Declaration, bool) {
 	meta := mapAt(obj, "metadata")
 	if meta == nil {
@@ -156,7 +157,7 @@ func ParseFluxHelmRelease(obj map[string]any) (Declaration, bool) {
 		}
 	}
 	hr := &unstructured.Unstructured{Object: obj}
-	if mapAt(spec, "chartRef") != nil {
+	if mapAt(spec, "chartRef") != nil && gitops.FluxTargetsLocalCluster(hr) {
 		if deployed := gitops.FluxDeployedRelease(hr); deployed != nil {
 			d.Chart = deployed.ChartName
 			d.ChartVersion = deployed.ChartVersion

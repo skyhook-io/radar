@@ -119,6 +119,13 @@ func TestPackagesCacheKey_DistinguishesNamespaces(t *testing.T) {
 	}
 }
 
+func TestDeclarationOverlay_ChartlessHelmReleaseIsNotAKustomization(t *testing.T) {
+	o := declarationOverlay("HelmRelease", packages.Declaration{Source: "flux", Namespace: "apps", Name: "podinfo"})
+	if o == nil || o.Key != "apps/HelmRelease/podinfo" {
+		t.Errorf("got %+v, want the HelmRelease key", o)
+	}
+}
+
 func TestSourcesUsed_StableCanonicalOrder(t *testing.T) {
 	rows := []packages.PackageRow{
 		{Sources: []packages.SourceCode{packages.SourceFluxCD, packages.SourceArgoCD}},
