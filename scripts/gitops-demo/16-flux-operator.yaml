@@ -43,3 +43,60 @@ spec:
           fluxcd.controlplane.io/prune: disabled
       data:
         tier: gold
+---
+# Exports as many tags as its limit allows, on an hourly schedule.
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSetInputProvider
+metadata:
+  name: demo-chart-tags
+  namespace: flux-system
+spec:
+  type: OCIArtifactTag
+  url: oci://ghcr.io/stefanprodan/charts/podinfo
+  filter:
+    semver: ">=6.0.0"
+    limit: 3
+  schedule:
+    - cron: "0 * * * *"
+---
+# Waits for its yearly window, so it hasn't exported anything yet.
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSetInputProvider
+metadata:
+  name: demo-scheduled
+  namespace: flux-system
+spec:
+  type: OCIArtifactTag
+  url: oci://ghcr.io/stefanprodan/charts/podinfo
+  schedule:
+    - cron: "0 3 1 7 *"
+      timeZone: Europe/London
+      window: 2h
+---
+# Two steps: the second waits for the first, and renders one ConfigMap per tag.
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata:
+  name: demo-steps
+  namespace: flux-system
+spec:
+  inputsFrom:
+    - kind: ResourceSetInputProvider
+      name: demo-chart-tags
+  steps:
+    - name: namespace
+      timeout: 1m
+      resources:
+        - apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: demo-steps
+    - name: tags
+      resources:
+        - apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: tag-<< inputs.id >>
+            namespace: demo-steps
+          data:
+            tag: << inputs.tag | quote >>

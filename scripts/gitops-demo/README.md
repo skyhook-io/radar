@@ -91,6 +91,9 @@ them to check the warning Radar shows before a direct write, such as Set image.
 | `flux-system/podinfo-artifacts` | ArtifactGenerator | Only with `FLUX_SOURCE_WATCHER=1`: composes `podinfo-chart` (ExternalArtifact) from GitRepository `podinfo-charts` (alias `podinfo`, copy `@podinfo/charts/podinfo/ → @artifact/`). |
 | `flux-system/podinfo-from-artifact` | HelmRelease | Only with `FLUX_SOURCE_WATCHER=1`: installs the chart through `chartRef: {kind: ExternalArtifact}` into `demo-flux-artifacts`. Its Topology tab shows GitRepository → ArtifactGenerator → ExternalArtifact → HelmRelease. |
 | `flux-system/demo-tenants` | ResourceSet | Only with `FLUX_OPERATOR=1`: applies a Namespace, Deployment and ConfigMap for each of two tenants. Each reads **Managed by** it, and deleting it prunes all but the ConfigMaps (`prune: disabled`). |
+| `flux-system/demo-chart-tags` | ResourceSetInputProvider | Only with `FLUX_OPERATOR=1`: exports three chart tags, stops at its limit and names its next hourly run. |
+| `flux-system/demo-scheduled` | ResourceSetInputProvider | Only with `FLUX_OPERATOR=1`: waits for a yearly window, so its drawer reads **Not exported yet**. |
+| `flux-system/demo-steps` | ResourceSet | Only with `FLUX_OPERATOR=1`: two steps fed by `demo-chart-tags`, with its runs under **History**. |
 
 ### State coverage matrix
 
