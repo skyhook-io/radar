@@ -46,7 +46,7 @@ async function mount(
     if (url.pathname.includes('/prometheus/gpu/')) return telemetry()
     return json({})
   }))
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } })
   const host = document.createElement('div')
   const root = createRoot(host)
   await act(async () => {
@@ -324,7 +324,7 @@ it.each([
     if (url.pathname.endsWith('/advisory')) return json(firedAdvisory)
     return json({})
   }))
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } })
   const host = document.createElement('div')
   const root = createRoot(host)
   await act(async () => {
@@ -368,7 +368,7 @@ it('NodeRenderer fetches GPU telemetry when enabled, and neither fetches nor ren
       if (url.pathname.includes('/prometheus/gpu/')) return json(availableBody())
       return json({})
     }))
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } })
     const host = document.createElement('div')
     const root = createRoot(host)
     await act(async () => {

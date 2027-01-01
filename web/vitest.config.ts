@@ -10,6 +10,9 @@ export default mergeConfig(
   viteConfig,
   defineConfig({
     test: {
+      // VM workers keep memory from finished files, so each is replaced past this.
+      // Vitest reads the limit only here, not inside a project.
+      vmMemoryLimit: '512MB',
       projects: [
         {
           extends: true,
@@ -21,7 +24,23 @@ export default mergeConfig(
             exclude: [...configDefaults.exclude, ...isolated],
           },
         },
-        { extends: true, test: { name: 'isolated', include: isolated } },
+        // A VM context per file in a warm worker, not a new process: about half the
+        // time. What Node or Vitest creates (their errors, structuredClone results)
+        // comes from outside the context and fails instanceof, in tests and in the
+        // code they cover. Match it by content, and mock a failed fetch with an
+        // error made in the test.
+        {
+          extends: true,
+          test: {
+            name: 'isolated',
+            include: isolated,
+            pool: 'vmForks',
+            setupFiles: [
+              path.resolve(__dirname, '../scripts/vitest-shared-setup.ts'),
+              path.resolve(__dirname, '../scripts/vitest-vm-setup.ts'),
+            ],
+          },
+        },
       ],
     },
   }),

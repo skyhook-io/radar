@@ -2,27 +2,8 @@ package audit
 
 import "testing"
 
-// TestResourceKey_GroupAware pins that two resources sharing
-// kind+namespace+name but in different API groups produce distinct
-// keys. Pre-fix, ResourceKey was group-blind: a Knative
-// serving.knative.dev/Service "api" in "prod" collided with the core
-// "" /Service "api" in "prod", and IndexByResource would conflate
-// their findings (whichever Finding came last would shadow the other
-// in the dedup checkKey, and any lookup by ResourceKey returned the
-// pooled set). The fix routes Group through the key.
-func TestResourceKey_GroupAware(t *testing.T) {
-	core := ResourceKey("", "Service", "prod", "api")
-	knative := ResourceKey("serving.knative.dev", "Service", "prod", "api")
-	if core == knative {
-		t.Fatalf("ResourceKey collides across groups: %q == %q", core, knative)
-	}
-}
-
-// TestIndexByResource_NoCrossGroupCollision exercises the same fix
-// end-to-end: emit two Findings for kind/ns/name "Service/prod/api",
-// one with Group="" (core) and one with Group="serving.knative.dev"
-// (Knative), and verify each lookup returns ONLY its own finding —
-// not the union.
+// A Knative serving.knative.dev/Service and the core Service of the same
+// namespace and name must each look up only their own findings.
 func TestIndexByResource_NoCrossGroupCollision(t *testing.T) {
 	findings := []Finding{
 		{Kind: "Service", Group: "", Namespace: "prod", Name: "api", CheckID: "core-finding"},

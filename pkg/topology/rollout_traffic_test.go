@@ -2,6 +2,7 @@ package topology
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -535,7 +536,7 @@ func TestBuildResourcesTopology_LargePodGroupWithMixedTrafficRoles(t *testing.T)
 	}
 	sort.Strings(rolloutShortcutLabels)
 	wantLabels := []string{"Canary", "Stable"}
-	if !slicesEqual(rolloutShortcutLabels, wantLabels) {
+	if !slices.Equal(rolloutShortcutLabels, wantLabels) {
 		t.Errorf("rollout->podgroup shortcut edge labels = %v, want %v (both roles must survive, not just one)", rolloutShortcutLabels, wantLabels)
 	}
 
@@ -561,7 +562,7 @@ func TestBuildResourcesTopology_LargePodGroupWithMixedTrafficRoles(t *testing.T)
 		switch {
 		case strings.HasPrefix(name, "web-canaryhash-"):
 			want := []string{"replicaset/prod/web-canaryhash", "rollout/prod/web"}
-			if !slicesEqual(ownerIDs, want) {
+			if !slices.Equal(ownerIDs, want) {
 				t.Errorf("canary pod %s ownerIds = %v, want %v", name, ownerIDs, want)
 			}
 			if role != "canary" {
@@ -569,7 +570,7 @@ func TestBuildResourcesTopology_LargePodGroupWithMixedTrafficRoles(t *testing.T)
 			}
 		case strings.HasPrefix(name, "web-stablehash-"):
 			want := []string{"replicaset/prod/web-stablehash", "rollout/prod/web"}
-			if !slicesEqual(ownerIDs, want) {
+			if !slices.Equal(ownerIDs, want) {
 				t.Errorf("stable pod %s ownerIds = %v, want %v", name, ownerIDs, want)
 			}
 			if role != "stable" {
@@ -579,18 +580,6 @@ func TestBuildResourcesTopology_LargePodGroupWithMixedTrafficRoles(t *testing.T)
 			t.Errorf("unexpected pod name %s", name)
 		}
 	}
-}
-
-func slicesEqual(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 // A "basic canary" Rollout - no trafficRouting plugin (Istio/SMI/ALB/NGINX)

@@ -20,7 +20,7 @@ frontend files. Typically minutes rather than the ~20 a full run takes.
 Go results come from the test cache when nothing a package depends on changed;
 `GO_TEST_FRESH=1` forces a real run (e.g. to recheck a flaky test).
 `GO_TEST_RUN=<regexp>` narrows a big package (`internal/server` alone takes
-~4.5 min); use it when the change only touches one area there. **Never**
+2–4 min); use it when the change only touches one area there. **Never**
 `npm run lint` (broken).
 
 **Completion (once, after the final batch):** CI on the pushed head is the full
@@ -44,11 +44,17 @@ verification rounds.
 - Both frontend projects run most test files without isolation: a worker reuses
   its modules across files. Files that call `vi.mock`, `vi.doMock` or
   `vi.resetModules` run isolated, picked automatically from their source
-  (`scripts/vitest-isolated-tests.ts`). A test that passes alone but fails in the
-  suite is probably leaking or reading module state from another file: reset that
-  state in the tests (see `touch-intent.test.ts`). Shuffling the file order finds
-  such pairs:
-  `npx vitest run --project shared --sequence.shuffle.files --sequence.seed=<n>`.
+  (`scripts/vitest-isolated-tests.ts`); in `web/` each of those gets a VM context,
+  so errors from Vitest or Node, and `structuredClone` results, fail `instanceof`
+  there, in the test and in the code it covers: match them by content, and mock a
+  failed fetch with an error made in the test. Those files still share a process:
+  process listeners and changes to Node's own prototypes carry over. A test that
+  passes alone but fails in the suite is probably leaking or reading module state
+  from another file: reset that state in the tests (see `touch-intent.test.ts`).
+  Shuffling the file order finds such pairs:
+  `npx vitest run --project shared --sequence.shuffle.files --sequence.seed=<n>`;
+  for leaks between isolated files in `web/`, use
+  `--project isolated --maxWorkers=1`.
 - Node 25: run vitest with `NODE_OPTIONS=--no-experimental-webstorage`
   (the script sets it).
 

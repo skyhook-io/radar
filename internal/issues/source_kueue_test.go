@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -169,7 +170,7 @@ func TestKueueLiveScenarioFindings(t *testing.T) {
 		{subject: "Workload gpu-night-819-ineligible/job-not-eligible-6abe4", owner: "batch/Job not-eligible", reason: ReasonKueueNamespaceNotEligible, category: "queue_admission_blocked"},
 		{subject: "Workload gpu-night-819-lifecycle/job-no-localqueue-8c90a", owner: "batch/Job no-localqueue", reason: ReasonKueueLocalQueueMissing, category: "queue_admission_blocked"},
 	}
-	if rows := kueueRows(got); !equalKueueRows(rows, want) {
+	if rows := kueueRows(got); !slices.Equal(rows, want) {
 		t.Fatalf("rows:\n%s\nwant:\n%s", formatKueueRows(rows), formatKueueRows(want))
 	}
 	if len(stats.Unchecked) != 0 {
@@ -261,18 +262,6 @@ func hasFact(i *Issue, factType string) bool {
 		}
 	}
 	return false
-}
-
-func equalKueueRows(a, b []kueueRow) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 func formatKueueRows(rows []kueueRow) string {

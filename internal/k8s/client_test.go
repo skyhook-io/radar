@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -206,10 +207,10 @@ func TestCollectExecPluginCommands(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cmds, emptyAIs := collectExecPluginCommands(tt.config)
-			if !stringSlicesEqual(cmds, tt.wantCmds) {
+			if !slices.Equal(cmds, tt.wantCmds) {
 				t.Errorf("cmds = %v, want %v", cmds, tt.wantCmds)
 			}
-			if !stringSlicesEqual(emptyAIs, tt.wantEmptyAIs) {
+			if !slices.Equal(emptyAIs, tt.wantEmptyAIs) {
 				t.Errorf("emptyCommandAuthInfos = %v, want %v", emptyAIs, tt.wantEmptyAIs)
 			}
 		})
@@ -1007,21 +1008,6 @@ func TestScrubPathError(t *testing.T) {
 			}
 		})
 	}
-}
-
-// stringSlicesEqual returns true if two slices contain the same elements in
-// the same order. Nil and empty slices are treated as equal so test cases
-// don't have to distinguish "no output" shapes.
-func stringSlicesEqual(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 func containsSubstring(haystack, needle string) bool {

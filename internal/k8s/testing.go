@@ -254,9 +254,10 @@ func initTestResourceCache(client kubernetes.Interface, scopes map[string]k8scor
 	return nil
 }
 
-// InitTestResourceCacheFromConfig installs a cache built from cfg as given and
-// does not wait for it to sync, for tests whose informers must stay loading
-// (a namespace that never answers, a deadline that has to fire).
+// InitTestResourceCacheFromConfig installs a cache built from cfg as given, for
+// tests whose informers must stay loading (a namespace that never answers, a
+// deadline that has to fire). NewResourceCache still waits for the kinds not in
+// DeferredTypes, forever unless cfg sets SyncTimeout.
 func InitTestResourceCacheFromConfig(cfg k8score.CacheConfig) error {
 	state := testCacheState()
 	core, err := k8score.NewResourceCache(cfg)
@@ -269,8 +270,14 @@ func InitTestResourceCacheFromConfig(cfg k8score.CacheConfig) error {
 func (s *connectionCache) installTestCache(cache *ResourceCache, complete bool) error {
 	s.once.Do(func() {})
 	cache.generation = clusterBuildSequence.Add(1)
+	replaced := s.promoted.Load()
 	if !s.promote(cache, complete) {
 		return fmt.Errorf("cluster changed during cache initialization")
+	}
+	// A dropped cache keeps hundreds of informer goroutines for the rest of the
+	// test binary, which slows every later test in the package.
+	if replaced != cache {
+		replaced.Stop()
 	}
 	return nil
 }
@@ -291,16 +298,10 @@ func SetTestWatchClock(clock func() time.Time) func() {
 // waitForInformerStatuses blocks until every informer's InformerSyncStatus
 // reports synced and its watch boundary is recorded.
 //
-// NewResourceCache returns as soon as the informers themselves report synced,
-// but InformerSyncStatus.Synced is a mirror of that, flipped by a goroutine per
-// informer. Nothing in the product waits on the mirror, so the gap is invisible
-// there — but IsKindReady reads it, and the missing-reference detectors gate on
-// IsKindReady and fail toward silence, so a test that queries on the next line
-// can see a fully-populated cache report nothing at all.
-//
-// The gap is normally sub-millisecond and closes on its own; it only widens
-// when the machine is loaded enough to delay scheduling those goroutines, which
-// is why this reproduced in CI and never locally.
+// NewResourceCache returns as soon as the informers' stores are full, while their
+// handlers may still be working through the first list. A goroutine per informer
+// records the boundary once they finish, so a test that reads what the handlers
+// fill, or change coverage, on the next line could otherwise find it incomplete.
 //
 // Best-effort: on timeout the caller proceeds and its own assertions report the
 // real problem, rather than this returning an error that every call site would
@@ -317,6 +318,25 @@ func waitForInformerStatuses(rc *ResourceCache) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+// WaitForTestWatch blocks until a fake client's watch on resource is open.
+// client-go's fakes replay objects created or changed between an informer's
+// list and its watch, but not deletions, so a test that deletes an object right
+// after the cache syncs waits for this first. It counts any watch the client has
+// opened on resource, so the client must be new to this cache and the kind read
+// by one informer. Reports false when no watch was asked for in time.
+func WaitForTestWatch(client interface{ Actions() []clienttesting.Action }, resource string) bool {
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, action := range client.Actions() {
+			if action.Matches("watch", resource) {
+				return true
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return false
 }
 
 // informersCaughtUp reports whether every informer has its watch boundary

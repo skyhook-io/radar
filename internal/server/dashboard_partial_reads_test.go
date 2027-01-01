@@ -400,6 +400,7 @@ func TestDashboardRequestsWhilePodsLoad(t *testing.T) {
 	installDashboardCache(t, func() error {
 		return k8s.InitTestPromotedSyncingCache(client, 5*time.Second, time.Hour, map[string]time.Duration{"pods": time.Hour})
 	})
+	waitForReadiness(t, k8score.Nodes, k8s.KindReady)
 	for _, query := range []string{"", "?namespaces=team-a"} {
 		body := getDashboardNoAuth(t, query)
 		if !slices.Contains(body.PartialData, "Pod") {
@@ -641,6 +642,7 @@ func TestDashboardRequestsWhenPodsFailedToLoad(t *testing.T) {
 		return k8s.InitTestPromotedSyncingCache(client, 5*time.Second, 50*time.Millisecond, map[string]time.Duration{"pods": time.Hour})
 	})
 	waitForReadiness(t, k8score.Pods, k8s.KindFailed)
+	waitForReadiness(t, k8score.Nodes, k8s.KindReady)
 	body := getDashboardNoAuth(t, "")
 	// A failed Pod load stays among the kinds still loading: unlike Nodes,
 	// pod counts are still sent, from whatever the store holds.

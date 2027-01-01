@@ -36,7 +36,7 @@ async function renderWith(issues: (path: string) => Response, opts: { node?: str
     if (path.includes('/issues/resource/') && !resourceIssues) return new Response('404 page not found\n', { status: 404, headers: { 'Content-Type': 'text/plain' } })
     return issues(path)
   }))
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } })
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)

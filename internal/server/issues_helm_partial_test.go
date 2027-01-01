@@ -54,7 +54,7 @@ func useHelmStoragePerNamespace(t *testing.T, readable ...string) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	config := &rest.Config{Host: server.URL}
+	config := &rest.Config{QPS: -1, Host: server.URL}
 	client, err := kubernetes.NewForConfig(config)
 	if err != nil {
 		t.Fatal(err)

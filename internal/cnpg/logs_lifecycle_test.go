@@ -40,6 +40,9 @@ func cnpgFollowTarget(t *testing.T, client kubernetes.Interface, pod *corev1.Pod
 		t.Fatal(err)
 	}
 	t.Cleanup(core.Stop)
+	if !k8s.WaitForTestWatch(inventory, "pods") {
+		t.Fatal("the watch on pods never opened")
+	}
 	reader := &Reader{Clients: ReadClients{Typed: client}, Observations: Observations{
 		DynamicList: func(context.Context, *k8s.ResourceCache, string, string, string) ([]*unstructured.Unstructured, error) {
 			return []*unstructured.Unstructured{cluster}, nil
@@ -67,7 +70,7 @@ func TestCNPGLogsWatcherFailureRecovery(t *testing.T) {
 					fmt.Fprintf(w, "2026-10-20T10:00:%02dZ catch-up %d\n", ordinal, ordinal)
 					w.(http.Flusher).Flush()
 					select {
-					case <-time.After(100 * time.Millisecond):
+					case <-time.After(10 * time.Millisecond):
 					case <-r.Context().Done():
 						return
 					}
@@ -93,7 +96,13 @@ func TestCNPGLogsWatcherFailureRecovery(t *testing.T) {
 			}
 			target, _ := cnpgFollowTarget(t, client, pod)
 			events, _ := cnpgFollowEvents(t, target, LogQuery{Container: "postgres", TailLines: 100}, nil)
-			timer := time.NewTimer(12 * time.Second)
+			// Modes that never recover are watched for several rediscoveries, each
+			// of which could wrongly clear or repeat the warning.
+			window := 12 * time.Second
+			if mode == "pending" || mode == "repeated" {
+				window = 4 * logDiscoveryInterval
+			}
+			timer := time.NewTimer(window)
 			defer timer.Stop()
 			warnings := 0
 			for {
@@ -251,7 +260,7 @@ func TestCNPGLogsFollowReplacesActivePodUID(t *testing.T) {
 	if _, err := inventory.CoreV1().Pods(pod.Namespace).Update(context.Background(), replacement, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(logDiscoveryInterval + 250*time.Millisecond)
+	time.Sleep(2*logDiscoveryInterval + 250*time.Millisecond)
 	if count := opens.Load(); count != 2 {
 		t.Fatalf("old worker cleanup removed the replacement's active stream: %d opens", count)
 	}
@@ -339,7 +348,10 @@ func TestCNPGLogsFollowCompletedPreviousRunIsBoundToPodUID(t *testing.T) {
 	target, inventory := cnpgFollowTarget(t, client, pod)
 	discovery := make(chan struct{}, 4)
 	target.reader.Observations.DynamicList = func(context.Context, *k8s.ResourceCache, string, string, string) ([]*unstructured.Unstructured, error) {
-		discovery <- struct{}{}
+		select {
+		case discovery <- struct{}{}:
+		default:
+		}
 		return []*unstructured.Unstructured{target.cluster}, nil
 	}
 	events, _ := cnpgFollowEvents(t, target, LogQuery{Container: "postgres", TailLines: 17}, nil)
@@ -470,9 +482,23 @@ func TestCNPGLogsFollowQueuedOldLinesDoNotClearReplacementNotice(t *testing.T) {
 	}
 	pod := cnpgFollowPod("old")
 	target, inventory := cnpgFollowTarget(t, client, pod)
-	var discovering atomic.Bool
+	replacement := pod.DeepCopy()
+	replacement.UID = "new"
+	replacement.Labels["cnpg.io/instanceRole"] = "replica"
+	// The follow loop also delivers the first line, so rediscovery holds it only
+	// after that. Replacing the Pod here keeps any other rediscovery from seeing it.
+	var firstLineSeen, held atomic.Bool
 	target.reader.Observations.DynamicList = func(ctx context.Context, _ *k8s.ResourceCache, _, _, _ string) ([]*unstructured.Unstructured, error) {
-		if discovering.CompareAndSwap(false, true) {
+		if firstLineSeen.Load() && held.CompareAndSwap(false, true) {
+			if _, err := inventory.CoreV1().Pods(pod.Namespace).Update(ctx, replacement, metav1.UpdateOptions{}); err != nil {
+				return nil, err
+			}
+			for ctx.Err() == nil {
+				if current, err := target.cache.Pods().Pods(pod.Namespace).Get(pod.Name); err == nil && current.UID == "new" {
+					break
+				}
+				time.Sleep(time.Millisecond)
+			}
 			close(produce)
 			select {
 			case <-queued:
@@ -492,12 +518,7 @@ func TestCNPGLogsFollowQueuedOldLinesDoNotClearReplacementNotice(t *testing.T) {
 		}
 	})
 	waitCNPGLogEvent(t, events, func(event cnpgLogEvent) bool { return event.kind == "log" })
-	replacement := pod.DeepCopy()
-	replacement.UID = "new"
-	replacement.Labels["cnpg.io/instanceRole"] = "replica"
-	if _, err := inventory.CoreV1().Pods(pod.Namespace).Update(context.Background(), replacement, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	firstLineSeen.Store(true)
 	seenNotice, oldAfterNotice := false, false
 	last := waitCNPGLogEvent(t, events, func(event cnpgLogEvent) bool {
 		if event.kind == "notice" {

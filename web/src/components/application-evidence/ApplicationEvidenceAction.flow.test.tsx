@@ -30,7 +30,7 @@ beforeEach(() => {
   ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
   window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
-  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } })
 })
 afterEach(() => { act(() => root.unmount()); client.clear(); host.remove() })
 it('keeps limitations expandable and in copied observations, with guidance for omitted Pods', async () => {

@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -1709,21 +1710,9 @@ func TestListManifestResourcesAcrossNamespacesHonorsCancellationBetweenNamespace
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	resources, unavailable, refused, parseErrors, err := (&Client{}).ListManifestResourcesAcrossNamespaces(ctx, []string{"default"}, nil)
-	if !errors.Is(err, context.Canceled) || len(resources) != 0 || !equalStringSlices(unavailable, []string{"default"}) || len(refused) != 0 || parseErrors != 0 {
+	if !errors.Is(err, context.Canceled) || len(resources) != 0 || !slices.Equal(unavailable, []string{"default"}) || len(refused) != 0 || parseErrors != 0 {
 		t.Fatalf("canceled collection = resources=%v unavailable=%v parseErrors=%d err=%v", resources, unavailable, parseErrors, err)
 	}
-}
-
-func equalStringSlices(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 // Helm lets one vendored subchart body satisfy several dependency declarations

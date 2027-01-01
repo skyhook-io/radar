@@ -3,6 +3,7 @@ package prometheus
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -381,7 +382,7 @@ func TestExtractRuntimeContainers(t *testing.T) {
 			for i, c := range got {
 				gotNames[i] = c.name
 			}
-			if !slicesEqual(gotNames, tc.wantNames) {
+			if !slices.Equal(gotNames, tc.wantNames) {
 				t.Errorf("names = %v, want %v", gotNames, tc.wantNames)
 			}
 		})
@@ -395,18 +396,6 @@ func TestFormatObservedValueDoesNotRoundLikeARecommendation(t *testing.T) {
 	if got := rightsizing.FormatObservedValue(39.4*1024*1024, "memory"); got != "39Mi" {
 		t.Errorf("memory observed = %q, want 39Mi", got)
 	}
-}
-
-func slicesEqual(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 func TestEvidenceQueryWarningsNameTheFailedSupportingQueries(t *testing.T) {

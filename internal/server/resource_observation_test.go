@@ -191,6 +191,9 @@ func TestAPIResourcesDefinitionNamesRequireObservedReadableCRDs(t *testing.T) {
 	if !cache.WaitForSync(crdGVR, 3*time.Second) {
 		t.Fatal("CRD cache did not sync")
 	}
+	if !k8s.WaitForTestWatch(dyn, crdGVR.Resource) {
+		t.Fatal("CRD watch did not open")
+	}
 	for _, access := range []struct{ list, get bool }{{true, true}, {true, false}, {false, true}, {false, false}} {
 		permissions := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 		permissions.SetCanI("list", crdGVR.Group, crdGVR.Resource, "", access.list)

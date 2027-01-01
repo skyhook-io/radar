@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/authn"
@@ -384,52 +385,54 @@ func TestJava4ShellCLIRegistryConcurrency(t *testing.T) {
 		{"mixed registries", 5, 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			started := make(chan struct{}, groups)
-			release := make(chan struct{})
-			inv := NewCLIJava4ShellInventory()
-			inv.lookup = func(ctx context.Context, _ name.Reference, _ v1.Platform, _ authn.Keychain) (*v1.ConfigFile, string, error) {
-				started <- struct{}{}
-				select {
-				case <-release:
-					return &v1.ConfigFile{}, "test digest", nil
-				case <-ctx.Done():
-					return nil, "", ctx.Err()
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				started := make(chan struct{}, groups)
+				release := make(chan struct{})
+				inv := NewCLIJava4ShellInventory()
+				inv.lookup = func(ctx context.Context, _ name.Reference, _ v1.Platform, _ authn.Keychain) (*v1.ConfigFile, string, error) {
+					started <- struct{}{}
+					select {
+					case <-release:
+						return &v1.ConfigFile{}, "test digest", nil
+					case <-ctx.Done():
+						return nil, "", ctx.Err()
+					}
 				}
-			}
-			items := make([]*work, 0, groups)
-			for i := range groups {
-				registry := "registry.example.com"
-				if i < tc.dockerGroups {
-					registry = dockerHubHosts[i%len(dockerHubHosts)]
+				items := make([]*work, 0, groups)
+				for i := range groups {
+					registry := "registry.example.com"
+					if i < tc.dockerGroups {
+						registry = dockerHubHosts[i%len(dockerHubHosts)]
+					}
+					ref, err := name.ParseReference(fmt.Sprintf("%s/test/app-%d:1", registry, i))
+					if err != nil {
+						t.Fatal(err)
+					}
+					items = append(items, &work{key: ref.String(), ref: ref, advisory: true})
 				}
-				ref, err := name.ParseReference(fmt.Sprintf("%s/test/app-%d:1", registry, i))
-				if err != nil {
-					t.Fatal(err)
+				done := make(chan []configResult, 1)
+				go func() { done <- inv.lookupConfigs(ctx, items, false, func(_, _ int) {}) }()
+				for i := range tc.concurrent {
+					select {
+					case <-started:
+					case <-ctx.Done():
+						t.Fatalf("only %d of %d lookups started", i, tc.concurrent)
+					}
 				}
-				items = append(items, &work{key: ref.String(), ref: ref, advisory: true})
-			}
-			done := make(chan []configResult, 1)
-			go func() { done <- inv.lookupConfigs(ctx, items, false, func(_, _ int) {}) }()
-			for i := range tc.concurrent {
 				select {
 				case <-started:
-				case <-ctx.Done():
-					t.Fatalf("only %d of %d lookups started", i, tc.concurrent)
+					t.Errorf("more than %d concurrent lookups started", tc.concurrent)
+				case <-time.After(250 * time.Millisecond):
 				}
-			}
-			select {
-			case <-started:
-				t.Errorf("more than %d concurrent lookups started", tc.concurrent)
-			case <-time.After(250 * time.Millisecond):
-			}
-			close(release)
-			for i, result := range <-done {
-				if result.status != StatusOK {
-					t.Errorf("group %d: status %s, error %s", i, result.status, result.err)
+				close(release)
+				for i, result := range <-done {
+					if result.status != StatusOK {
+						t.Errorf("group %d: status %s, error %s", i, result.status, result.err)
+					}
 				}
-			}
+			})
 		})
 	}
 }
@@ -456,63 +459,65 @@ func (f registryTestRoundTripper) RoundTrip(req *http.Request) (*http.Response, 
 }
 
 func TestJava4ShellPacesPublicECRManifestsAlongsideOtherRegistries(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	var items []*work
-	for _, image := range []string{
-		PublicECRRegistry + "/test/first:1", PublicECRRegistry + "/test/second:1", "registry.example.com/test/other:1",
-	} {
-		ref, err := name.ParseReference(image)
-		if err != nil {
-			t.Fatal(err)
-		}
-		items = append(items, &work{key: ref.Name(), ref: ref, advisory: true})
-	}
-	started := make(chan time.Time, 3)
-	other := make(chan time.Time, 1)
-	transport := registryTestRoundTripper(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Hostname() == PublicECRRegistry {
-			started <- time.Now()
-		} else {
-			other <- time.Now()
-		}
-		return &http.Response{StatusCode: http.StatusOK}, nil
-	})
-	inv := NewCLIJava4ShellInventory()
-	inv.lookup = func(ctx context.Context, ref name.Reference, _ v1.Platform, _ authn.Keychain) (*v1.ConfigFile, string, error) {
-		manifests := []string{"platform"}
-		if strings.HasSuffix(ref.Context().Name(), "/first") {
-			manifests = []string{"index", "platform"}
-		}
-		for _, manifest := range manifests {
-			url := "https://" + ref.Context().RegistryStr() + "/v2/test/manifests/" + manifest
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var items []*work
+		for _, image := range []string{
+			PublicECRRegistry + "/test/first:1", PublicECRRegistry + "/test/second:1", "registry.example.com/test/other:1",
+		} {
+			ref, err := name.ParseReference(image)
 			if err != nil {
-				return nil, "", err
+				t.Fatal(err)
 			}
-			if _, err := publicECRManifestRoundTrip(transport, req); err != nil {
-				return nil, "", err
+			items = append(items, &work{key: ref.Name(), ref: ref, advisory: true})
+		}
+		started := make(chan time.Time, 3)
+		other := make(chan time.Time, 1)
+		transport := registryTestRoundTripper(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Hostname() == PublicECRRegistry {
+				started <- time.Now()
+			} else {
+				other <- time.Now()
+			}
+			return &http.Response{StatusCode: http.StatusOK}, nil
+		})
+		inv := NewCLIJava4ShellInventory()
+		inv.lookup = func(ctx context.Context, ref name.Reference, _ v1.Platform, _ authn.Keychain) (*v1.ConfigFile, string, error) {
+			manifests := []string{"platform"}
+			if strings.HasSuffix(ref.Context().Name(), "/first") {
+				manifests = []string{"index", "platform"}
+			}
+			for _, manifest := range manifests {
+				url := "https://" + ref.Context().RegistryStr() + "/v2/test/manifests/" + manifest
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+				if err != nil {
+					return nil, "", err
+				}
+				if _, err := publicECRManifestRoundTrip(transport, req); err != nil {
+					return nil, "", err
+				}
+			}
+			return &v1.ConfigFile{}, "test digest", nil
+		}
+		for i, result := range inv.lookupConfigs(ctx, items, false, func(_, _ int) {}) {
+			if result.status != StatusOK {
+				t.Fatalf("group %d: status %s, error %s", i, result.status, result.err)
 			}
 		}
-		return &v1.ConfigFile{}, "test digest", nil
-	}
-	for i, result := range inv.lookupConfigs(ctx, items, false, func(_, _ int) {}) {
-		if result.status != StatusOK {
-			t.Fatalf("group %d: status %s, error %s", i, result.status, result.err)
+		if len(started) != 3 || len(other) != 1 {
+			t.Fatal("expected three ECR Public manifest requests and one request to another registry")
 		}
-	}
-	if len(started) != 3 || len(other) != 1 {
-		t.Fatal("expected three ECR Public manifest requests and one request to another registry")
-	}
-	index, platform, secondImage := <-started, <-started, <-started
-	for _, elapsed := range []time.Duration{platform.Sub(index), secondImage.Sub(platform)} {
-		if elapsed < publicECRManifestInterval {
-			t.Errorf("ECR Public manifest requests started %s apart, want at least %s", elapsed, publicECRManifestInterval)
+		index, platform, secondImage := <-started, <-started, <-started
+		for _, elapsed := range []time.Duration{platform.Sub(index), secondImage.Sub(platform)} {
+			if elapsed < publicECRManifestInterval {
+				t.Errorf("ECR Public manifest requests started %s apart, want at least %s", elapsed, publicECRManifestInterval)
+			}
 		}
-	}
-	if next := <-other; !next.Before(platform) {
-		t.Error("another registry waited for ECR Public lookups to finish")
-	}
+		if next := <-other; !next.Before(platform) {
+			t.Error("another registry waited for ECR Public lookups to finish")
+		}
+	})
 }
 
 func TestPublicECRManifestRoundTrip_ConcurrentPacingAndLockRelease(t *testing.T) {
@@ -1241,33 +1246,35 @@ func TestInventory_PartialCredentialBudgetIsNotChecked(t *testing.T) {
 }
 
 func TestJava4ShellCLIDockerHubLoginLiftsAnonymousCap(t *testing.T) {
-	inv := NewCLIJava4ShellInventory()
-	inv.dockerHubAuth = authn.FromConfig(authn.AuthConfig{Username: "test-user", Password: "test-token"})
-	items := make([]*work, 0, java4ShellDockerHubLookups+1)
-	for i := range java4ShellDockerHubLookups + 1 {
-		ref, err := name.ParseReference(fmt.Sprintf("docker.io/test/app-%d:1", i))
-		if err != nil {
-			t.Fatal(err)
+	synctest.Test(t, func(t *testing.T) {
+		inv := NewCLIJava4ShellInventory()
+		inv.dockerHubAuth = authn.FromConfig(authn.AuthConfig{Username: "test-user", Password: "test-token"})
+		items := make([]*work, 0, java4ShellDockerHubLookups+1)
+		for i := range java4ShellDockerHubLookups + 1 {
+			ref, err := name.ParseReference(fmt.Sprintf("docker.io/test/app-%d:1", i))
+			if err != nil {
+				t.Fatal(err)
+			}
+			items = append(items, &work{key: ref.String(), ref: ref, advisory: true})
 		}
-		items = append(items, &work{key: ref.String(), ref: ref, advisory: true})
-	}
-	inv.lookup = func(ctx context.Context, ref name.Reference, _ v1.Platform, keychain authn.Keychain) (*v1.ConfigFile, string, error) {
-		credential, err := authn.Resolve(ctx, keychain, ref.Context())
-		if err != nil {
-			return nil, "", err
+		inv.lookup = func(ctx context.Context, ref name.Reference, _ v1.Platform, keychain authn.Keychain) (*v1.ConfigFile, string, error) {
+			credential, err := authn.Resolve(ctx, keychain, ref.Context())
+			if err != nil {
+				return nil, "", err
+			}
+			cfg, err := credential.Authorization()
+			if err != nil {
+				return nil, "", err
+			}
+			if cfg.Username != "test-user" {
+				return nil, "", errors.New("Docker Hub lookup did not use the configured login first")
+			}
+			return &v1.ConfigFile{}, "test digest", nil
 		}
-		cfg, err := credential.Authorization()
-		if err != nil {
-			return nil, "", err
+		for i, result := range inv.lookupConfigs(context.Background(), items, false, func(_, _ int) {}) {
+			if result.status != StatusOK {
+				t.Fatalf("group %d: status %s, error %s", i, result.status, result.err)
+			}
 		}
-		if cfg.Username != "test-user" {
-			return nil, "", errors.New("Docker Hub lookup did not use the configured login first")
-		}
-		return &v1.ConfigFile{}, "test digest", nil
-	}
-	for i, result := range inv.lookupConfigs(context.Background(), items, false, func(_, _ int) {}) {
-		if result.status != StatusOK {
-			t.Fatalf("group %d: status %s, error %s", i, result.status, result.err)
-		}
-	}
+	})
 }

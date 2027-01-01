@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -958,24 +959,12 @@ func TestHandleCallback_Matrix(t *testing.T) {
 				if s.User.Username != tc.wantUser {
 					t.Errorf("username = %q, want %q", s.User.Username, tc.wantUser)
 				}
-				if tc.wantGroups != nil && !equalStringSlices(s.User.Groups, tc.wantGroups) {
+				if tc.wantGroups != nil && !slices.Equal(s.User.Groups, tc.wantGroups) {
 					t.Errorf("groups = %v, want %v", s.User.Groups, tc.wantGroups)
 				}
 			}
 		})
 	}
-}
-
-func equalStringSlices(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 func TestUnreachableInternalEndpoints(t *testing.T) {
@@ -990,7 +979,7 @@ func TestUnreachableInternalEndpoints(t *testing.T) {
 		JWKSURL:     "http://sso.internal.svc:5556/keys",
 		UserInfoURL: "http://sso.internal.svc:5556/userinfo",
 	}
-	if got := unreachableInternalEndpoints(cfg, md); !equalStringSlices(got, []string{"token"}) {
+	if got := unreachableInternalEndpoints(cfg, md); !slices.Equal(got, []string{"token"}) {
 		t.Errorf("got %v, want [token]", got)
 	}
 

@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
@@ -61,7 +62,7 @@ func TestResolveUserPerms_GroupChangeNotServedStaleCeiling(t *testing.T) {
 		seedTestPermCache("bob", weak, &pkgauth.UserPermissions{AllowedNamespaces: []string{"team-a"}})
 
 		// Sanity: the cached identity resolves to its own restricted ceiling.
-		if _, p := resolveUserPerms(userCtx("bob", weak)); p == nil || !equalSlice(p.AllowedNamespaces, []string{"team-a"}) {
+		if _, p := resolveUserPerms(userCtx("bob", weak)); p == nil || !slices.Equal(p.AllowedNamespaces, []string{"team-a"}) {
 			t.Fatalf("cached weak identity perms = %+v, want AllowedNamespaces [team-a]", p)
 		}
 
@@ -71,7 +72,7 @@ func TestResolveUserPerms_GroupChangeNotServedStaleCeiling(t *testing.T) {
 		if p == nil {
 			t.Fatal("resolveUserPerms returned nil perms for an authenticated user")
 		}
-		if equalSlice(p.AllowedNamespaces, []string{"team-a"}) {
+		if slices.Equal(p.AllowedNamespaces, []string{"team-a"}) {
 			t.Fatal("stronger identity was served the weaker identity's cached ceiling [team-a] from a different group set")
 		}
 	})
