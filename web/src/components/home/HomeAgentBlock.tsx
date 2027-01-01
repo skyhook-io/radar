@@ -70,7 +70,7 @@ export function HomeAgentBlock({
       </div>
       {/* Full height from the start, so it doesn't grow when its content arrives. */}
       <DialogPortal open={mcpDialogOpen} onClose={closeMcp} ariaLabel="MCP Server" className="flex h-[85vh] w-full max-w-3xl flex-col">
-        <ErrorBoundary resetKey="mcp">
+        <ErrorBoundary resetKey="mcp" onDismiss={closeMcp}>
           <Suspense fallback={<LoadingMcpSetup />}>
             <MCPSetup
               onClose={closeMcp}

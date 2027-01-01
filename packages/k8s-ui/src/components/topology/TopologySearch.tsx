@@ -96,7 +96,6 @@ export function TopologySearch({ nodes, onNodeSelect, onZoomToNode, allNodes, vi
     }
   }, [selectedIndex, filteredNodes.length])
 
-  // Keyboard shortcuts for topology search
   useRegisterShortcut({
     id: 'topology-search',
     keys: '/',
@@ -107,15 +106,6 @@ export function TopologySearch({ nodes, onNodeSelect, onZoomToNode, allNodes, vi
       setIsOpen(true)
       setTimeout(() => inputRef.current?.focus(), 0)
     },
-  })
-  useRegisterShortcut({
-    id: 'topology-search-close',
-    keys: 'Escape',
-    description: 'Close search',
-    category: 'Topology',
-    scope: 'topology',
-    handler: () => { if (isOpen) handleClose() },
-    enabled: isOpen,
   })
 
   // Navigate to node and zoom

@@ -59,11 +59,6 @@ export function TrafficFocusSearch({ endpoints, onFocus, isRateBased, overlayCon
   })
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      e.preventDefault()
-      close()
-      return
-    }
     if (results.length === 0) return
     if (e.key === 'ArrowDown') {
       e.preventDefault()

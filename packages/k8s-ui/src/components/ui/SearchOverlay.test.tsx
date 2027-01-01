@@ -47,3 +47,26 @@ it('closes on a click outside the panel', () => {
   act(() => (panel()!.previousElementSibling as HTMLElement).click())
   expect(onClose).toHaveBeenCalledOnce()
 })
+
+it('closes on Escape before anything behind it, and gives focus back', () => {
+  const opener = document.createElement('button')
+  const behind = vi.fn()
+  document.body.append(opener)
+  document.addEventListener('keydown', behind)
+  const onClose = vi.fn()
+  const show = (open: boolean) => act(() => root.render(
+    <SearchOverlay open={open} onClose={onClose} ariaLabel="Search topology" container={pane}><input /></SearchOverlay>,
+  ))
+  opener.focus()
+  show(true)
+  act(() => panel()!.querySelector('input')!.focus())
+  // Focus can also have dropped to the page, as when a clear button removes itself.
+  act(() => (document.activeElement as HTMLElement).blur())
+  act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+  expect(onClose).toHaveBeenCalledOnce()
+  expect(behind).not.toHaveBeenCalled()
+  show(false)
+  expect(document.activeElement).toBe(opener)
+  document.removeEventListener('keydown', behind)
+  opener.remove()
+})

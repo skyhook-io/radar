@@ -774,15 +774,18 @@ function ValuesStep({ valuesYaml, setValuesYaml, yamlError, setYamlError, chartD
             )}
 
             {hasValues ? (
-              <YamlEditor
-                value={valuesYaml}
-                onChange={setValuesYaml}
-                showProblems={false}
-                height="300px"
-                onValidate={(isValid, errors) => {
-                  setYamlError(isValid ? null : errors[0] || 'Invalid YAML')
-                }}
-              />
+              // Escape in the editor closes its own find or suggestions, not the wizard.
+              <div onKeyDown={e => { if (e.key === 'Escape') e.stopPropagation() }}>
+                <YamlEditor
+                  value={valuesYaml}
+                  onChange={setValuesYaml}
+                  showProblems={false}
+                  height="300px"
+                  onValidate={(isValid, errors) => {
+                    setYamlError(isValid ? null : errors[0] || 'Invalid YAML')
+                  }}
+                />
+              </div>
             ) : (
               <div className="flex flex-col items-center justify-center py-8 text-theme-text-tertiary bg-theme-well/30 rounded-lg">
                 <p className="text-sm">No default values available for this chart</p>
