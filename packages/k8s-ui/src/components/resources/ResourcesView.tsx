@@ -273,7 +273,7 @@ import { getSecretSource, getSecretSourceDisplayText } from './resource-utils-se
 import { useRegisterShortcut, useRegisterShortcuts, type KeyboardShortcut } from '../../hooks/useKeyboardShortcuts'
 import { useAnimatedUnmount } from '../../hooks/useAnimatedUnmount'
 import { TOAST_BOTTOM_INSET_VAR } from '../ui/Toast'
-import { overlayExitMs, overlayTransitionStyle, TRANSITION_MENU } from '../../utils/animation'
+import { overlayExitMs, overlayTransitionStyle, TRANSITION_MENU, scrollBehavior } from '../../utils/animation'
 import { ResourcesSidebar } from './ResourcesSidebar'
 import type { SelectedKindInfo, SidebarCategoryWorkspace, SidebarDisplayState } from './ResourcesSidebar'
 import { CompareTray, togglePick, pickIndex, refToParam, SIDE_TONES, type CompareTrayPick, type NamespacedRef } from '../compare'
@@ -6672,7 +6672,7 @@ export function ResourcesView({
       )
       if (idx >= 0) {
         lastScrolledResource.current = resourceKey
-        virtuosoRef.current?.scrollToIndex({ index: idx, align: 'center', behavior: 'smooth' })
+        virtuosoRef.current?.scrollToIndex({ index: idx, align: 'center', behavior: scrollBehavior() })
       }
     }, 100)
 
@@ -8882,7 +8882,7 @@ function CopyNameButton({ name }: { name: string }) {
             setTimeout(() => setCopied(false), 1500)
           })
         }}
-        className="ml-1.5 shrink-0 p-0.5 text-theme-text-tertiary hover:text-theme-text-primary opacity-0 group-hover/row:opacity-100 transition-opacity"
+        className="ml-1.5 shrink-0 p-0.5 text-theme-text-tertiary hover:text-theme-text-primary opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 transition-opacity"
         title="Copy name"
       >
         {copied ? <Check className="w-3 h-3 text-green-400" /> : <Copy className="w-3 h-3" />}

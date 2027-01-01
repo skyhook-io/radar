@@ -3,6 +3,7 @@ import { Badge, Property, PropertyList, Section, Tooltip } from '@skyhook-io/k8s
 import { formatMetricValue } from '@skyhook-io/k8s-ui/components/charts'
 import { isForbiddenError, usePrometheusStatus } from '../../api/client'
 import { useSubstrateHealth, type SubstrateFact, type SubstrateTarget, type SubstrateVerdict } from '../../api/substrateHealth'
+import { scrollBehavior } from '../../utils/animation'
 
 const OVERDUE_BANDS: Record<string, string> = {
   under_1m: 'under 1m',
@@ -169,7 +170,7 @@ const CHARTS = 'section[aria-label="Agent Substrate metrics"]'
 function scrollToCharts(from: HTMLElement) {
   let el: HTMLElement | null = from.parentElement
   while (el && !el.querySelector(CHARTS)) el = el.parentElement
-  el?.querySelector(CHARTS)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  el?.querySelector(CHARTS)?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
 }
 
 // Replica averages and extrapolated increases can be fractional; they are

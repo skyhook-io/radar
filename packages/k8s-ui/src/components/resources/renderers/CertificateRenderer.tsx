@@ -3,6 +3,7 @@ import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, useOperationalIssuesShown} from '../../ui/drawer-components'
 import { pluralize } from '../../../utils/pluralize'
 import { isCertificateRenewalRequested, isFirstCertificateIssuance } from '../resource-utils-certmanager'
+import { TRANSITION_BAR } from '../../../utils/animation'
 
 interface CertificateRendererProps {
   data: any
@@ -192,7 +193,7 @@ export function CertificateRenderer({ data }: CertificateRendererProps) {
             </div>
             <div className="h-2 bg-theme-hover rounded overflow-hidden">
               <div
-                className={clsx('h-full transition-all', progressColor)}
+                className={clsx('h-full', TRANSITION_BAR, progressColor)}
                 style={{ width: `${progressPct}%` }}
               />
             </div>

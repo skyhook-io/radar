@@ -88,7 +88,7 @@ export function TrafficConnectionsTable({ flows, isRateBased, hasVolumeCounts = 
           className="group flex min-w-0 max-w-full items-center gap-1 text-left hover:underline"
         >
           {label}
-          <Crosshair className="h-3 w-3 shrink-0 opacity-0 group-hover:opacity-70" />
+          <Crosshair className="h-3 w-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-70 group-focus-visible:opacity-70" />
         </button>
       </Tooltip>
     )

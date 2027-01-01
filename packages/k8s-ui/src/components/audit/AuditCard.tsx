@@ -2,6 +2,7 @@ import { ClipboardCheck, ArrowRight, Check, AlertTriangle } from 'lucide-react'
 import { clsx } from 'clsx'
 import { SEVERITY_TEXT, SEVERITY_DOT } from '../../utils/badge-colors'
 import { SEVERITY_FILL_CLASS, SEVERITY_TEXT_CLASS } from '../checks/severity'
+import { CARD_HOVER_LIFT } from '../../utils/animation'
 
 export interface AuditCardData {
   missingInputs?: string[]
@@ -159,7 +160,7 @@ export function AuditCard({ data, onNavigate, vulnerabilities }: AuditCardProps)
     return (
       <button
         onClick={onNavigate}
-        className="group h-[260px] rounded-xl bg-theme-surface shadow-theme-sm hover:-translate-y-1 hover:shadow-theme-md transition-all duration-200 text-left animate-fade-in-up"
+        className={`group h-[260px] rounded-xl bg-theme-surface shadow-theme-sm text-left animate-fade-in-up ${CARD_HOVER_LIFT}`}
       >
         <div className="flex h-full flex-col">
           {body}

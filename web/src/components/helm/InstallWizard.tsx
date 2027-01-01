@@ -14,6 +14,7 @@ import { Tooltip } from '../ui/Tooltip'
 import { Markdown } from '../ui/Markdown'
 import { SEVERITY_BADGE, SEVERITY_TEXT } from '../../utils/badge-colors'
 import { validateHelmReleaseName, validateRFC1123Label } from '@skyhook-io/k8s-ui/utils/validators'
+import { scrollBehavior } from '../../utils/animation'
 
 // Deep merge two objects — values from `overrides` take priority
 function deepMerge(base: Record<string, unknown>, overrides: Record<string, unknown>): Record<string, unknown> {
@@ -86,7 +87,7 @@ export function InstallWizard({ repo, chartName, version, source, repoUrl, defau
   // Auto-scroll progress logs
   useEffect(() => {
     if (progressEndRef.current) {
-      progressEndRef.current.scrollIntoView({ behavior: 'smooth' })
+      progressEndRef.current.scrollIntoView({ behavior: scrollBehavior() })
     }
   }, [progressLogs])
 

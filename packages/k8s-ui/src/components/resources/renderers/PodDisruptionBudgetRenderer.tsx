@@ -1,6 +1,7 @@
 import { Shield, Activity } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection, LabelSelectorDisplay, AlertBanner } from '../../ui/drawer-components'
+import { TRANSITION_BAR } from '../../../utils/animation'
 
 interface PodDisruptionBudgetRendererProps {
   data: any
@@ -99,7 +100,8 @@ export function PodDisruptionBudgetRenderer({ data }: PodDisruptionBudgetRendere
             <div className="mt-2 h-2 bg-theme-hover rounded overflow-hidden">
               <div
                 className={clsx(
-                  'h-full transition-all',
+                  'h-full',
+                  TRANSITION_BAR,
                   desiredHealthy !== undefined && currentHealthy >= desiredHealthy
                     ? 'bg-green-500'
                     : 'bg-red-500'

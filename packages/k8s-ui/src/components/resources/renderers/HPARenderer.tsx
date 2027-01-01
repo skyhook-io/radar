@@ -9,6 +9,7 @@ import type { ResourceRef } from '../../../types'
 import { TimeValue } from '../../ui/ScheduleValue'
 import { HPADiagnosisSummary } from '../HPADiagnosisSummary'
 import type { HPADiagnosis, HPAMetricSizing } from '../../../types'
+import { TRANSITION_BAR } from '../../../utils/animation'
 
 interface HPARendererProps {
   data: any
@@ -114,7 +115,8 @@ export function HPARenderer({ data, onNavigate, hpaDiagnosis, extraSections }: H
                     <div className="mt-2 h-2 bg-theme-hover rounded overflow-hidden">
                       <div
                         className={clsx(
-                          'h-full transition-all',
+                          'h-full',
+                          TRANSITION_BAR,
                           current > target ? 'bg-red-500' : current > target * 0.8 ? 'bg-yellow-500' : 'bg-green-500'
                         )}
                         style={{ width: `${Math.min(100, (current / target) * 100)}%` }}

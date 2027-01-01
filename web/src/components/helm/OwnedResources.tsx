@@ -359,7 +359,7 @@ function ResourceItem({ resource, onNavigate }: ResourceItemProps) {
           <Tooltip content="View details">
           <button
             onClick={handleClick}
-            className="p-1 text-theme-text-tertiary opacity-0 group-hover:opacity-100 hover:text-theme-text-primary hover:bg-theme-elevated rounded transition-all"
+            className="p-1 text-theme-text-tertiary opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-theme-text-primary hover:bg-theme-elevated rounded transition-all"
           >
             <ExternalLink className="w-3.5 h-3.5" />
           </button>
@@ -447,7 +447,7 @@ function PodQuickActions({ namespace, podName, isRunning }: PodQuickActionsProps
   const ports = portsData?.ports || []
 
   return (
-    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 has-[:focus-visible]:opacity-100 transition-opacity">
       {isLoadingAction && <Loader2 className="w-3.5 h-3.5 animate-spin text-theme-text-tertiary" />}
 
       {/* Terminal */}
@@ -499,7 +499,7 @@ function ServiceQuickActions({ namespace, serviceName }: ServiceQuickActionsProp
   if (!showPortForward || portsLoading || ports.length === 0) return null
 
   return (
-    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 has-[:focus-visible]:opacity-100 transition-opacity">
       <PortForwardInlineButton namespace={namespace} serviceName={serviceName} port={ports[0].port} />
     </div>
   )

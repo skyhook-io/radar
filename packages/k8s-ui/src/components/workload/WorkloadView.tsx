@@ -100,6 +100,7 @@ import { WorkloadSourceSection } from './WorkloadSourceSection'
 import type { WorkloadSourceState } from '../../types/workload-source'
 import { canonicalResourceGroup, isCoreBatchJob } from '../../utils/api-resources'
 import { formatRelativeAgeTime } from '../../utils/format'
+import { TRANSITION_BAR } from '../../utils/animation'
 
 const WORKLOAD_TABS = ['overview', 'spec', 'config', 'topology', 'timeline', 'logs', 'metrics', 'reachability', 'cost', 'yaml'] as const
 /** Built-in workload tab IDs. Hosts with extra tabs use WorkloadDetailTab for selection. */
@@ -4162,7 +4163,7 @@ function RolloutProgressBar({ progress, state }: { progress: RolloutProgressSumm
       </div>
       <div className="h-1.5 overflow-hidden rounded-full bg-theme-elevated">
         <div
-          className={clsx('h-full rounded-full transition-[width]', rolloutProgressFillClass(state.level))}
+          className={clsx('h-full rounded-full', TRANSITION_BAR, rolloutProgressFillClass(state.level))}
           style={{ width: `${percent}%` }}
           aria-label={`${progress.updatedLabel}; ${progress.readyLabel}`}
         />

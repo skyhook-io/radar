@@ -575,8 +575,11 @@ function ContextMenu({ items }: { items: ContextMenuItem[] }) {
   return (
     <div ref={ref} className="relative">
       <button
+        aria-label="More actions"
+        aria-haspopup="menu"
+        aria-expanded={open}
         onClick={(e) => { e.stopPropagation(); setOpen(!open) }}
-        className="p-1 rounded hover:bg-theme-hover text-theme-text-tertiary hover:text-theme-text-secondary opacity-0 group-hover:opacity-100 group-hover/finding:opacity-100 transition-opacity"
+        className="p-1 rounded hover:bg-theme-hover text-theme-text-tertiary hover:text-theme-text-secondary opacity-0 group-hover:opacity-100 group-hover/finding:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 transition-opacity"
       >
         <MoreHorizontal className="w-4 h-4" />
       </button>

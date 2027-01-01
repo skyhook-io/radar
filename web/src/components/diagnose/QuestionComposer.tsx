@@ -468,7 +468,7 @@ export function QuestionComposer({
                       </span>
                     </span>
                     <span className="flex shrink-0 items-center gap-1 text-xs text-theme-text-tertiary group-hover:text-theme-text-secondary group-focus-visible:text-theme-text-secondary">
-                      <span className="opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100">
+                      <span className="opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
                         Use
                       </span>
                       <CornerDownLeft aria-hidden className="h-3.5 w-3.5" />
