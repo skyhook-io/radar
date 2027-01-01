@@ -83,6 +83,7 @@ it('lists every resource and leaves out the namespace of a cluster-wide one', as
 it.each([
   ['gke_acme_us-east1_staging', '', 'shop/web on staging is updated'],
   ['in-cluster', '/c/staging-id', 'shop/web on staging-id is updated'],
+  ['in-cluster', '/hub/c/staging-id', 'shop/web on staging-id is updated'],
   ['in-cluster', '', 'shop/web is updated'],
 ])('names the cluster of %s at "%s"', async (context, basename, text) => {
   setBasename(basename)

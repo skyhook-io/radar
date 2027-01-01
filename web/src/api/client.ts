@@ -2221,7 +2221,7 @@ function cachedContextName(queryClient: QueryClient): string | undefined {
 }
 
 function onCurrentCluster(queryClient: QueryClient, resource: string): string {
-  const clusterId = /^\/c\/([^/]+)$/.exec(getBasename())?.[1];
+  const clusterId = /\/c\/([^/]+)$/.exec(getBasename())?.[1];
   const context = cachedContextName(queryClient);
   const cluster = clusterId ?? (context && context !== "in-cluster" ? parseContextName(context).clusterName : undefined);
   return cluster ? `${resource} on ${cluster}` : resource;
@@ -8033,6 +8033,7 @@ export function useHelmApplyValues() {
       name: string;
       values: Record<string, unknown>;
     }) => {
+      const release = onCurrentCluster(queryClient, `${namespace}/${name}`);
       const response = await apiFetch(
         `${getApiBase()}/helm/releases/${namespace}/${name}/values`,
         {
@@ -8045,15 +8046,14 @@ export function useHelmApplyValues() {
         const error = await readErrorBody(response);
         throw new Error(error.error || `HTTP ${response.status}`);
       }
-      return response.json();
+      return { ...(await response.json()), release };
     },
     meta: {
       errorMessage: "Failed to apply values",
     },
-    onMutate: ({ namespace, name }) => onCurrentCluster(queryClient, `${namespace}/${name}`),
-    onSuccess: (data: { failedDeletions?: HelmFailedDeletion[] }, variables, release) => {
+    onSuccess: (data: { release: string; failedDeletions?: HelmFailedDeletion[] }, variables) => {
       if (data.failedDeletions) {
-        showFailedDeletions(release, data.failedDeletions);
+        showFailedDeletions(data.release, data.failedDeletions);
       } else {
         showApiSuccess("Values applied");
       }
