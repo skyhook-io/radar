@@ -769,7 +769,8 @@ type ServiceSummary struct {
 	// them don't declare.
 	MixedBackends string `json:"mixedBackends,omitempty"`
 	// DaemonSetHasNoMatchingNodes: the Service selects no Pods because no node
-	// currently matches the DaemonSet behind it. Replaces no_selected_pods.
+	// currently matches the DaemonSet behind it, so there is no no_selected_pods
+	// warning. Set only when true and the caller may read the DaemonSet.
 	DaemonSetHasNoMatchingNodes bool             `json:"daemonSetHasNoMatchingNodes,omitempty"`
 	Warnings                    []ServiceWarning `json:"warnings,omitempty"`
 }

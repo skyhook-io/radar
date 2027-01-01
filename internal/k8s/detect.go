@@ -37,9 +37,6 @@ const (
 	SelectorMatchesNoPodsReason            = "Selector matches no pods"
 	SelectorMatchesOnlyCompletedPodsReason = "Selector matches only completed pods"
 	ScaledToZeroFingerprint                = "svc:scaled-to-zero"
-	DaemonSetNoNodesReason                 = "Backing DaemonSet has no matching nodes"
-	DaemonSetNoNodesMessage                = "no node currently matches the DaemonSet behind this Service (node selector, affinity or taints), so it has no endpoints"
-	DaemonSetNoNodesFingerprint            = "svc:daemonset-no-nodes"
 )
 
 // ScaledToZeroReason is the detection reason for the benign scale-to-0 case,
@@ -1374,11 +1371,10 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 	ageDur := now.Sub(svc.CreationTimestamp.Time)
 	selected := podsMatchingService(svc, pods)
 	if len(selected) == 0 {
-		severity := "warning"
 		reason := SelectorMatchesNoPodsReason
 		message := selectorMessage(svc.Spec.Selector)
 		fingerprint := ""
-		zero, rolloutLookup := scaledToZeroBackingWorkload(cache, svc)
+		zero, noneMatch, rolloutLookup := scanBackingWorkloads(cache, svc)
 		if zero {
 			reason = ScaledToZeroReason
 			message = "selector matches a workload (Deployment/StatefulSet/Rollout) intentionally scaled to 0 replicas"
@@ -1386,11 +1382,8 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 		} else if selectorMatchesSucceededPod(svc, pods) {
 			reason = SelectorMatchesOnlyCompletedPodsReason
 			message = "selector matches finished Job pods, which are not routable endpoints"
-		} else if IdleDaemonSetForService(cache, svc) != nil {
-			severity = "info"
-			reason = DaemonSetNoNodesReason
-			message = DaemonSetNoNodesMessage
-			fingerprint = DaemonSetNoNodesFingerprint
+		} else if noneMatch && matchingIdleDaemonSet(cache, svc) != nil {
+			return nil
 		} else {
 			switch rolloutLookup {
 			case rolloutLookupForbidden:
@@ -1403,7 +1396,7 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 				message += "; a backing Argo Rollout delegates its pod template to a workload Radar couldn't resolve, so a scale-to-zero couldn't be confirmed - check the Rollout directly"
 			}
 		}
-		return []Detection{serviceBackendDetection(svc, ageDur, severity, reason, message, fingerprint)}
+		return []Detection{serviceBackendDetection(svc, ageDur, "warning", reason, message, fingerprint)}
 	}
 
 	ready := 0

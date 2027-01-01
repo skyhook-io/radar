@@ -134,9 +134,9 @@ type CheckInput struct {
 	// volumes and storage classes, or the cluster isn't on GKE.
 	PDPlacement *PDPlacementEvidence
 
-	// ServiceIdle, when set, reports a Service that selects no Pods only because
-	// no node matches the DaemonSet behind it, which is not a finding.
-	ServiceIdle func(*corev1.Service) bool
+	// ServiceBackedByIdleDaemonSet, when set, reports a Service that selects no
+	// Pods only because no node matches the DaemonSet behind it: not a finding.
+	ServiceBackedByIdleDaemonSet func(*corev1.Service) bool
 }
 
 // ConfigObjectRef identifies a ConfigMap or Secret dependency.

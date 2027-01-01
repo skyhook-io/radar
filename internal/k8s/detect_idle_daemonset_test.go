@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -30,19 +31,24 @@ func idleDaemonSet(edits ...func(*appsv1.DaemonSet)) *appsv1.DaemonSet {
 	return ds
 }
 
-// wantServiceDetection also holds the shared predicate to the detector's answer.
-func wantServiceDetection(t *testing.T, severity, reason string) {
+// wantServiceWarning also holds the shared predicate to the detector's answer:
+// no reason means the Service is left alone.
+func wantServiceWarning(t *testing.T, reason string) {
 	t.Helper()
-	var got []Detection
+	var got []string
 	for _, d := range DetectProblems(GetResourceCache(), "prod") {
 		if d.Kind == "Service" {
-			got = append(got, d)
+			got = append(got, d.Severity+" "+d.Reason)
 		}
 	}
-	if len(got) != 1 || got[0].Severity != severity || got[0].Reason != reason {
-		t.Fatalf("detections = %+v, want one %s %q", got, severity, reason)
+	var want []string
+	if reason != "" {
+		want = []string{"warning " + reason}
 	}
-	if idle := IdleDaemonSetForService(GetResourceCache(), scaleZeroSvc("prod")) != nil; idle != (reason == DaemonSetNoNodesReason) {
+	if !slices.Equal(got, want) {
+		t.Fatalf("detections = %q, want %q", got, want)
+	}
+	if idle := IdleDaemonSetForService(GetResourceCache(), scaleZeroSvc("prod")) != nil; idle != (reason == "") {
 		t.Fatalf("idle = %v, but the detector said %q", idle, reason)
 	}
 }
@@ -53,28 +59,27 @@ func TestServiceBehindDaemonSetWithNoMatchingNodes(t *testing.T) {
 		name     string
 		objects  []runtime.Object
 		rollouts []*unstructured.Unstructured
-		severity string
 		reason   string
 	}{
-		{"no node matches", []runtime.Object{idleDaemonSet()}, nil, "info", DaemonSetNoNodesReason},
-		{"two DaemonSets, no node matches either", []runtime.Object{idleDaemonSet(), idleDaemonSet(func(d *appsv1.DaemonSet) { d.Name = "exporter-arm" })}, nil, "info", DaemonSetNoNodesReason},
-		{"wants pods but has none", []runtime.Object{idleDaemonSet(func(d *appsv1.DaemonSet) { d.Status.DesiredNumberScheduled = 2 })}, nil, "warning", SelectorMatchesNoPodsReason},
-		{"beside a DaemonSet that wants pods", []runtime.Object{idleDaemonSet(), idleDaemonSet(func(d *appsv1.DaemonSet) { d.Name, d.Status.DesiredNumberScheduled = "exporter-arm", 2 })}, nil, "warning", SelectorMatchesNoPodsReason},
-		{"wrong selector", []runtime.Object{idleDaemonSet(func(d *appsv1.DaemonSet) { d.Spec.Template.Labels = map[string]string{"app": "web"} })}, nil, "warning", SelectorMatchesNoPodsReason},
-		{"another namespace", []runtime.Object{idleDaemonSet(func(d *appsv1.DaemonSet) { d.Namespace = "other" })}, nil, "warning", SelectorMatchesNoPodsReason},
-		{"status not refreshed", []runtime.Object{idleDaemonSet(func(d *appsv1.DaemonSet) { d.Generation = 2 })}, nil, "warning", SelectorMatchesNoPodsReason},
+		{"no node matches", []runtime.Object{idleDaemonSet()}, nil, ""},
+		{"two DaemonSets, no node matches either", []runtime.Object{idleDaemonSet(), idleDaemonSet(func(d *appsv1.DaemonSet) { d.Name = "exporter-arm" })}, nil, ""},
+		{"wants pods but has none", []runtime.Object{idleDaemonSet(func(d *appsv1.DaemonSet) { d.Status.DesiredNumberScheduled = 2 })}, nil, SelectorMatchesNoPodsReason},
+		{"beside a DaemonSet that wants pods", []runtime.Object{idleDaemonSet(), idleDaemonSet(func(d *appsv1.DaemonSet) { d.Name, d.Status.DesiredNumberScheduled = "exporter-arm", 2 })}, nil, SelectorMatchesNoPodsReason},
+		{"wrong selector", []runtime.Object{idleDaemonSet(func(d *appsv1.DaemonSet) { d.Spec.Template.Labels = map[string]string{"app": "web"} })}, nil, SelectorMatchesNoPodsReason},
+		{"another namespace", []runtime.Object{idleDaemonSet(func(d *appsv1.DaemonSet) { d.Namespace = "other" })}, nil, SelectorMatchesNoPodsReason},
+		{"status not refreshed", []runtime.Object{idleDaemonSet(func(d *appsv1.DaemonSet) { d.Generation = 2 })}, nil, SelectorMatchesNoPodsReason},
 		{"being deleted", []runtime.Object{idleDaemonSet(func(d *appsv1.DaemonSet) {
 			d.DeletionTimestamp, d.Finalizers = &metav1.Time{Time: time.Now()}, []string{"test/hold"}
-		})}, nil, "warning", SelectorMatchesNoPodsReason},
-		{"beside a Deployment that wants pods", []runtime.Object{idleDaemonSet(), deploymentWithReplicas("api", "prod", running, lbl())}, nil, "warning", SelectorMatchesNoPodsReason},
-		{"beside a Deployment at zero", []runtime.Object{idleDaemonSet(), deploymentWithReplicas("api", "prod", parked, lbl())}, nil, "warning", ScaledToZeroReason},
-		{"beside a Rollout that wants pods", []runtime.Object{idleDaemonSet()}, []*unstructured.Unstructured{argoRolloutScaled("api", "prod", 1, lbl())}, "warning", SelectorMatchesNoPodsReason},
-		{"beside an unrelated Rollout", []runtime.Object{idleDaemonSet()}, []*unstructured.Unstructured{argoRolloutScaled("web", "prod", 1, map[string]string{"app": "web"})}, "info", DaemonSetNoNodesReason},
+		})}, nil, SelectorMatchesNoPodsReason},
+		{"beside a Deployment that wants pods", []runtime.Object{idleDaemonSet(), deploymentWithReplicas("api", "prod", running, lbl())}, nil, SelectorMatchesNoPodsReason},
+		{"beside a Deployment at zero", []runtime.Object{idleDaemonSet(), deploymentWithReplicas("api", "prod", parked, lbl())}, nil, ScaledToZeroReason},
+		{"beside a Rollout that wants pods", []runtime.Object{idleDaemonSet()}, []*unstructured.Unstructured{argoRolloutScaled("api", "prod", 1, lbl())}, SelectorMatchesNoPodsReason},
+		{"beside an unrelated Rollout", []runtime.Object{idleDaemonSet()}, []*unstructured.Unstructured{argoRolloutScaled("web", "prod", 1, map[string]string{"app": "web"})}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			defer ResetTestState()
 			initDormancyEnv(t, append(tc.objects, scaleZeroSvc("prod")), tc.rollouts...)
-			wantServiceDetection(t, tc.severity, tc.reason)
+			wantServiceWarning(t, tc.reason)
 		})
 	}
 }
@@ -84,12 +89,11 @@ func TestServiceBehindDaemonSetWithNoMatchingNodes(t *testing.T) {
 func TestIdleDaemonSetWithAnUnreadCustomKind(t *testing.T) {
 	verbs := []string{"list", "watch"}
 	for _, tc := range []struct {
-		unread   APIResource
-		severity string
-		reason   string
+		unread APIResource
+		reason string
 	}{
-		{APIResource{Group: "argoproj.io", Version: "v1alpha1", Kind: "Rollout", Name: "rollouts", Namespaced: true, Verbs: verbs}, "warning", SelectorMatchesNoPodsReason},
-		{APIResource{Group: "admissionregistration.k8s.io", Version: "v1", Kind: "ValidatingWebhookConfiguration", Name: "validatingwebhookconfigurations", Verbs: verbs}, "info", DaemonSetNoNodesReason},
+		{APIResource{Group: "argoproj.io", Version: "v1alpha1", Kind: "Rollout", Name: "rollouts", Namespaced: true, Verbs: verbs}, SelectorMatchesNoPodsReason},
+		{APIResource{Group: "admissionregistration.k8s.io", Version: "v1", Kind: "ValidatingWebhookConfiguration", Name: "validatingwebhookconfigurations", Verbs: verbs}, ""},
 	} {
 		t.Run(tc.unread.Kind, func(t *testing.T) {
 			defer ResetTestState()
@@ -103,7 +107,27 @@ func TestIdleDaemonSetWithAnUnreadCustomKind(t *testing.T) {
 			if err := InitTestDynamicResourceCache(client, []APIResource{tc.unread}); err != nil {
 				t.Fatal(err)
 			}
-			wantServiceDetection(t, tc.severity, tc.reason)
+			wantServiceWarning(t, tc.reason)
+		})
+	}
+}
+
+func TestIdleDaemonSetWhenRolloutsCannotBeDiscovered(t *testing.T) {
+	for _, tc := range []struct {
+		group, reason string
+	}{
+		{"argoproj.io", SelectorMatchesNoPodsReason},
+		{"metrics.k8s.io", ""},
+	} {
+		t.Run(tc.group, func(t *testing.T) {
+			defer ResetTestState()
+			initDormancyEnv(t, []runtime.Object{idleDaemonSet(), scaleZeroSvc("prod")})
+			restore, err := SetTestResourceDiscovery(fakeDiscoveryWithPartialGroup(t, tc.group, "v1"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer restore()
+			wantServiceWarning(t, tc.reason)
 		})
 	}
 }
@@ -129,7 +153,7 @@ func TestIdleDaemonSetBehindAWebhookKeepsItsWarning(t *testing.T) {
 	if err := GetDynamicResourceCache().EnsureWatching(gvr); err != nil || !GetDynamicResourceCache().WaitForSync(gvr, 2*time.Second) {
 		t.Fatalf("webhook configurations did not sync: %v", err)
 	}
-	wantServiceDetection(t, "warning", SelectorMatchesNoPodsReason)
+	wantServiceWarning(t, SelectorMatchesNoPodsReason)
 }
 
 func TestIdleDaemonSetNeedsCompleteWorkloadReads(t *testing.T) {

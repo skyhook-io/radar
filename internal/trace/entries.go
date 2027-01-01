@@ -107,7 +107,7 @@ func traceServiceEntry(ctx context.Context, deps Deps, t *Trace) {
 
 	pods, unreadable := selectedPods(deps, svc)
 	appendTargetPortAdvisory(&svcHop, svc, pods)
-	appendIdleDaemonSet(deps, &svcHop, svc)
+	appendIdleDaemonSet(deps, &svcHop, svc, len(pods) == 0 && !unreadable)
 	podsHop := buildPodsHop(deps, svc, pods, unreadable)
 	linkNoReadyToCulprit(&svcHop, &podsHop)
 
@@ -330,9 +330,14 @@ func appendTargetPortAdvisory(hop *Hop, svc *corev1.Service, pods []*corev1.Pod)
 	sortFindingsBySeverity(hop.Findings)
 }
 
+const codeDaemonSetNoNodes = "svc:daemonset-no-nodes"
+
 // appendIdleDaemonSet keeps a path through a Service with no pods from reading
 // healthy when Issues leaves it out because no node matches its DaemonSet.
-func appendIdleDaemonSet(deps Deps, hop *Hop, svc *corev1.Service) {
+func appendIdleDaemonSet(deps Deps, hop *Hop, svc *corev1.Service, noPods bool) {
+	if !noPods {
+		return
+	}
 	ds := k8s.IdleDaemonSetForService(deps.Cache, svc)
 	if ds == nil {
 		return
@@ -344,8 +349,9 @@ func appendIdleDaemonSet(deps Deps, hop *Hop, svc *corev1.Service) {
 		Command:  reproducerForRef(hop.Resource),
 	}
 	if deps.CanReadWorkload != nil && deps.CanReadWorkload("apps", "DaemonSet", svc.Namespace) {
-		finding.Code = k8s.DaemonSetNoNodesFingerprint
-		finding.Message = k8s.DaemonSetNoNodesReason + " - " + k8s.DaemonSetNoNodesMessage
+		finding.Code = codeDaemonSetNoNodes
+		finding.Message = fmt.Sprintf("No node matches DaemonSet %s, so this Service has no pods", ds.Name)
+		finding.Action = "If its pods should run here, check the DaemonSet's node selector, affinity and tolerations"
 		finding.Command = fmt.Sprintf("kubectl get daemonset %s -n %s", ds.Name, ds.Namespace)
 	}
 	hop.Findings = append(hop.Findings, finding)
@@ -1446,7 +1452,7 @@ func traceIngressEntry(ctx context.Context, deps Deps, t *Trace) {
 		if hasPods {
 			selPods, unreadable = selectedPods(deps, svc)
 			appendTargetPortAdvisory(&svcHop, svc, selPods)
-			appendIdleDaemonSet(deps, &svcHop, svc)
+			appendIdleDaemonSet(deps, &svcHop, svc, len(selPods) == 0 && !unreadable)
 		}
 		hops = append(hops, svcHop)
 		if hasPods {
@@ -1722,7 +1728,7 @@ func traceRouteEntry(ctx context.Context, deps Deps, t *Trace, kind string) {
 		if hasPods {
 			selPods, unreadable = selectedPods(deps, svc)
 			appendTargetPortAdvisory(&svcHop, svc, selPods)
-			appendIdleDaemonSet(deps, &svcHop, svc)
+			appendIdleDaemonSet(deps, &svcHop, svc, len(selPods) == 0 && !unreadable)
 		}
 		hops = append(hops, svcHop)
 		if hasPods {

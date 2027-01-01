@@ -2846,9 +2846,9 @@ func TestServiceNoMatchingPodsSkipsIdleServices(t *testing.T) {
 		}
 	}
 	results := RunChecks(&CheckInput{
-		Services:    []*corev1.Service{service("idle"), service("broken")},
-		Pods:        []*corev1.Pod{},
-		ServiceIdle: func(svc *corev1.Service) bool { return svc.Name == "idle" },
+		Services:                     []*corev1.Service{service("idle"), service("broken")},
+		Pods:                         []*corev1.Pod{},
+		ServiceBackedByIdleDaemonSet: func(svc *corev1.Service) bool { return svc.Name == "idle" },
 	})
 	var flagged []string
 	for _, f := range results.Findings {

@@ -120,7 +120,7 @@ func RunChecks(input *CheckInput) *ScanResults {
 	// --- Cross-resource checks --- each needs BOTH sides of its relationship
 	// listed; a nil side would flag every subject as dangling.
 	if input.Services != nil && input.Pods != nil {
-		findings = append(findings, checkServiceNoMatchingPods(tr, input.Services, podsBySelector, input.ServiceIdle)...)
+		findings = append(findings, checkServiceNoMatchingPods(tr, input.Services, podsBySelector, input.ServiceBackedByIdleDaemonSet)...)
 	}
 	if input.Ingresses != nil && input.Services != nil {
 		findings = append(findings, checkIngressNoMatchingService(tr, input.Ingresses, servicesByName)...)
