@@ -26,7 +26,7 @@ const (
 const MaxPaths = 12
 
 var handTools = map[string]string{
-	"node-fetch": "Lens", // Lens writes through Node's fetch client
+	"node-fetch": "node-fetch (often Lens)", // Lens writes through Node's fetch client, and so can a script
 	"k9s":        "k9s",
 	"OpenLens":   "OpenLens",
 	"Lens":       "Lens",

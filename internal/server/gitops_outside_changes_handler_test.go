@@ -282,16 +282,36 @@ func TestBuildOutsideChangesReadsFullObjectsOnlyForShownValues(t *testing.T) {
 	if resp.Count != 2 || values["scaled"]["spec.replicas"] != "5" || values["paused"] != nil {
 		t.Fatalf("objects = %+v", resp.Objects)
 	}
+
+	// Flux wrote the field between the list and the full read.
+	dyn.PrependReactor("get", "deployments", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, member("scaled", "helm-controller", map[string]any{"f:spec": map[string]any{"f:replicas": map[string]any{}}}), nil
+	})
+	resp, err = buildOutsideChanges(context.Background(), nil, dynamicLister(dyn), dyn, k8s.ServedGVR, tree, root, helmOwner, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range resp.Objects {
+		if o.Ref.Name == "scaled" && o.Changes[0].Values != nil {
+			t.Fatalf("Flux's value shown as the person's: %+v", o.Changes)
+		}
+	}
+
+	// An inventory ID without a namespace for a namespaced kind.
+	tree = &gitopstree.ResourceTree{Nodes: []gitopstree.Node{treeNode("apps", "Deployment", "", "scaled")}}
+	if resp, err = buildOutsideChanges(context.Background(), nil, dynamicLister(dyn), dyn, k8s.ServedGVR, tree, root, helmOwner, nil); err != nil || resp.Count != 0 || len(resp.Coverage.Unlisted) != 1 {
+		t.Fatalf("err = %v, objects = %+v, coverage = %+v", err, resp.Objects, resp.Coverage)
+	}
 }
 
 // A drift-ignore rule resolves against the object's content; when the full
-// read fails the path isn't counted as ignored.
-func TestClassifyOutsideObjectUnreadableObjectLeavesIgnoredPathsUncovered(t *testing.T) {
+// read fails Radar can't tell whether Flux reverts the path.
+func TestClassifyOutsideObjectUnreadableObjectLeavesTheOutcomeUnknown(t *testing.T) {
 	obj := evidenceTarget(t, nil, []metav1.ManagedFieldsEntry{fieldsEntry(t, "kubectl-edit", metav1.ManagedFieldsOperationUpdate, map[string]any{"f:spec": map[string]any{"f:paused": map[string]any{}}})})
 	owner := fluxHelmOwner(map[string]any{"mode": "enabled", "ignore": []any{map[string]any{"paths": []any{"/spec/paused"}}}})
 	reads := 0
 	out, _, _ := classifyOutsideObject(obj, helmOwner, owner, func() *unstructured.Unstructured { reads++; return nil })
-	if reads != 1 || len(out.Changes) != 1 || out.Changes[0].Outcome != "reverted" {
+	if reads != 1 || len(out.Changes) != 1 || out.Changes[0].Outcome != "unknown" {
 		t.Fatalf("reads = %d, changes = %+v", reads, out.Changes)
 	}
 	reads = 0

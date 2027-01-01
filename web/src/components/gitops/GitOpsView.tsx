@@ -1027,7 +1027,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
       permissionCheckUnavailable={permissionCheckUnavailable}
       argo={argoHandlers}
       flux={fluxHandlers}
-      outsideChanges={outsideAvailable ? outsideChangesCounts(outsideQ.data) : undefined}
+      outsideChanges={outsideAvailable ? outsideChangesCounts(outsideQ.isError ? undefined : outsideQ.data) : undefined}
       activeTab={appView}
       onTabChange={(tab) => setAppView(tab)}
       fullscreen={graphFullscreen}
