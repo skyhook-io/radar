@@ -50,28 +50,25 @@ func explainSealedSecretDecrypt(iss *Issue, u *unstructured.Unstructured) {
 		target = "the failing keys"
 	}
 	scope, mismatch, sealFor := sealedSecretScope(u)
-	failing := fmt.Sprintf("decrypt %d of %d keys: %s", len(failed), len(encrypted), names)
+	failing := fmt.Sprintf("decrypt %d of %d keys: %s.", len(failed), len(encrypted), names)
 	next := ""
 	if len(failed) == len(encrypted) {
-		next = " If the controller lost its sealing key and you have a backup, restore it and restart the controller instead."
+		failing = fmt.Sprintf("decrypt any of the %d keys: %s.", len(encrypted), names)
 		if len(encrypted) == 1 {
-			failing = "decrypt the only key, " + names
-		} else {
-			failing = fmt.Sprintf("decrypt any of the %d keys: %s", len(encrypted), names)
-			target = "every key"
+			failing = fmt.Sprintf("decrypt the only key, %s.", names)
 		}
+		next = " If the controller lost its sealing key and you have a backup, restore it and restart the controller instead."
 	}
-	failing += "."
 	if match[0] != message {
 		// The other error may be about other keys, so a count would mislead.
-		failing = "decrypt " + names + ". It reported another error too."
+		failing = fmt.Sprintf("decrypt %s. It reported another error too.", names)
 		next += " Fix the other error in the controller's message as well."
 	}
 
 	iss.RawMessage = message
 	iss.Message, iss.MessageSource = fmt.Sprintf("The controller can't %s Nothing in the Secret updates.", failing), issuesapi.MessageSourceRadar
 	iss.Cause = fmt.Sprintf("The controller can't %s Likely causes: sealed with a different %s; sealed for another cluster or controller; or sealed with a key the controller no longer has. Nothing in the Secret updates until this is fixed; if the Secret already exists, it keeps its old values.", failing, mismatch)
-	iss.Action = fmt.Sprintf("Re-seal %s from plaintext with this SealedSecret's scope (%s)%s, using the controller's current certificate.%s Before applying it, check the manifest with kubeseal --validate against the controller serving this namespace.", target, scope, sealFor, next)
+	iss.Action = fmt.Sprintf("Re-seal %s from plaintext into this SealedSecret with its scope (%s)%s, using the controller's current certificate.%s Before applying it, check the manifest with kubeseal --validate against the controller serving this namespace.", target, scope, sealFor, next)
 }
 
 // sealedSecretScope returns the scope the controller decrypts with, which it
