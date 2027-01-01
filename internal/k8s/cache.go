@@ -445,6 +445,8 @@ type connectionCache struct {
 	promoted            atomic.Pointer[ResourceCache]
 	syncing             *ResourceCache
 	initialSyncComplete atomic.Bool
+	// startedAt is when Radar connected to the cluster.
+	startedAt time.Time
 
 	// Late events can arrive after the subject has left the live informer.
 	tombstones *timeline.TombstoneCache
@@ -470,7 +472,7 @@ func (c *ResourceCache) connectionFor(ctx context.Context) *Connection {
 }
 
 func newConnectionCache() *connectionCache {
-	return &connectionCache{tombstones: timeline.NewTombstoneCache(15*time.Minute, 4000)}
+	return &connectionCache{startedAt: time.Now(), tombstones: timeline.NewTombstoneCache(15*time.Minute, 4000)}
 }
 
 func (c *Connection) cacheState() *connectionCache {
@@ -1130,17 +1132,20 @@ func generationBumpSignalsSpecChange(kind string, oldObj, newObj any) bool {
 	return !apiequality.Semantic.DeepEqual(oldDeployment.Spec, newDeployment.Spec)
 }
 
-// isSyncAdd reports whether an add the cache didn't mark as existing is still
-// not a creation to record: everything listed before the initial sync completes,
-// and adds for objects older than 30s (a relist after a watch gap).
-func (state *connectionCache) isSyncAdd(obj any) bool {
+// isSyncAdd reports whether an add is an object Radar found rather than saw
+// created: everything listed before the initial sync completes, objects older
+// than 30s (a relist after a watch gap), and existing ones from before Radar
+// connected. A kind's watch can start later than that, as a new CRD's does, and
+// what was created in between is news though the watch's first list holds it.
+func (state *connectionCache) isSyncAdd(obj any, existing bool) bool {
 	if !state.initialSyncComplete.Load() {
 		return true
 	}
 	if meta, ok := obj.(metav1.Object); ok {
-		return time.Since(meta.GetCreationTimestamp().Time) > 30*time.Second
+		created := meta.GetCreationTimestamp().Time
+		return time.Since(created) > 30*time.Second || existing && created.Before(state.startedAt)
 	}
-	return false
+	return existing
 }
 
 // timelineUpdateDiff returns the diff an update is recorded with, and false when
@@ -1244,7 +1249,7 @@ func (state *connectionCache) recordToTimelineStore(binding *timeline.StoreBindi
 		// watches. Objects listed at startup and updates with nothing to record
 		// (heartbeats) would not have been recorded either, so they are not
 		// counted as lost.
-		if op == "add" && (existing || state.isSyncAdd(obj)) {
+		if op == "add" && state.isSyncAdd(obj, existing) {
 			return
 		}
 		if op == "update" && oldObj != nil && newObj != nil {
@@ -1324,9 +1329,8 @@ func (state *connectionCache) recordToTimelineStore(binding *timeline.StoreBindi
 	// Recreate-join: an add that replaces a just-deleted object of the same
 	// group, kind, namespace, and name but a different UID carries the diff
 	// against its predecessor, so the change feed can show what the recreate
-	// changed instead of a contentless delete+add pair. Guarded to young
-	// objects post-sync — the same conditions under which the add below is
-	// recorded at all.
+	// changed instead of a contentless delete+add pair. Only for an add that is
+	// recorded below.
 	//
 	// Status is stripped from BOTH sides before diffing: every recreate
 	// resets status, so cross-recreate status deltas (ready 1→0, condition
@@ -1334,8 +1338,8 @@ func (state *connectionCache) recordToTimelineStore(binding *timeline.StoreBindi
 	// (namespace re-apply) would otherwise emit a status-only "recreated
 	// with changes" entry that reads as a config change.
 	recreated := false
-	if op == "add" && newObj != nil && state.initialSyncComplete.Load() {
-		if meta, ok := newObj.(metav1.Object); ok && time.Since(meta.GetCreationTimestamp().Time) <= 30*time.Second {
+	if op == "add" && newObj != nil && !state.isSyncAdd(newObj, existing) {
+		if _, ok := newObj.(metav1.Object); ok {
 			if stashed, ok := state.recreates.takeRecreateMatch(apiGroup, kind, namespace, name, uid); ok {
 				if localDiff := ComputeDiff(kind, stripStatusForRecreateDiff(stashed), stripStatusForRecreateDiff(newObj)); localDiff != nil && len(localDiff.Fields) > 0 {
 					diff = toTimelineDiff(withRecreatedBindingSnapshot(kind, newObj, localDiff))
@@ -1375,7 +1379,7 @@ func (state *connectionCache) recordToTimelineStore(binding *timeline.StoreBindi
 	}
 
 	if op == "add" {
-		if existing || state.isSyncAdd(obj) {
+		if state.isSyncAdd(obj, existing) {
 			if DebugEvents {
 				log.Printf("[DEBUG] Skipping sync add event: %s/%s/%s (extracted %d historical events)", kind, namespace, name, len(events))
 			}

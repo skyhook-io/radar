@@ -56,9 +56,6 @@ const (
 	OpAdd    = "add"
 	OpUpdate = "update"
 	OpDelete = "delete"
-	// OpLoaded says a kind's first list is in the store. The dynamic cache sends
-	// one on Changes, naming no object, in place of the adds it holds back.
-	OpLoaded = "loaded"
 )
 
 // ResourceChange represents a resource change event from an informer callback.
@@ -67,7 +64,7 @@ type ResourceChange struct {
 	Namespace string
 	Name      string
 	UID       string
-	Operation string    // "add", "update", "delete", "loaded"
+	Operation string    // "add", "update", "delete"
 	Diff      *DiffInfo // Diff details for updates (optional)
 
 	// Group and Resource carry the GVR coordinates for per-kind RBAC
@@ -80,7 +77,8 @@ type ResourceChange struct {
 	Resource string
 
 	// Existing marks an add from a watch's first list: the object was there
-	// before the cache started watching, however recently it was created.
+	// before the cache started watching, however recently it was created. Not set
+	// for Kubernetes Events.
 	Existing bool
 }
 
@@ -209,8 +207,8 @@ type CacheConfig struct {
 	// OnChange, for a consumer that reads the store once IsSyncComplete()
 	// returns true. Before that no add reaches OnChange. After it, a first
 	// list's objects do only for kinds that were still loading (deferred or
-	// slow); such a kind read through several namespaces can already hold
-	// objects that were not delivered, so read its store too.
+	// slow). Some of a slow kind's may have arrived before it and not been
+	// delivered, so read its store too once it has synced.
 	// In Radar mode this is false (Radar's callback decides per-add).
 	// In connector mode this is true.
 	SuppressInitialAdds bool
@@ -399,6 +397,12 @@ type DynamicCacheConfig struct {
 	// OnChange is called for each change after it is recorded. It receives
 	// the ResourceChange plus the raw new and old objects. May be nil.
 	OnChange func(change ResourceChange, obj, oldObj any)
+
+	// OnFirstList is called when a watch's first list is in the store, once per
+	// watched namespace when a kind is read through several. Changes doesn't
+	// carry that list's objects. When this is nil, it does carry those of a list
+	// that took over 30 seconds. May be nil.
+	OnFirstList func(gvr schema.GroupVersionResource)
 
 	// OnDrop is called when a change cannot be sent to the channel.
 	// Parameters: kind, namespace, name, reason, operation. May be nil.

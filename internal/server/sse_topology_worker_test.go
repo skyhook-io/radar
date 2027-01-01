@@ -385,6 +385,31 @@ func TestSSEChangeReaderFollowsServingAdmission(t *testing.T) {
 	}
 }
 
+// A CRD's first list reaches the broadcaster as one change naming no object, so
+// it must refresh the topology without becoming a frame of its own.
+func TestSSELoadedKindRefreshesTopologyWithoutAFrame(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	adm := admitSSETestCache(t, k8score.CacheConfig{Client: fake.NewClientset(), ResourceTypes: map[string]bool{}})
+	b := NewSSEBroadcaster()
+	t.Cleanup(b.Stop)
+	events := make(chan SSEEvent, 4)
+	b.clients[events] = ClientInfo{}
+	warmupDone := b.watchDeferredSync(adm)
+	go b.watchResourceChanges(adm, warmupDone)
+
+	adm.Connection().ResourceCache().ChangesRaw() <- k8s.ResourceChange{Group: "example.com", Resource: "widgets", Operation: k8s.OpKindLoaded}
+	select {
+	case <-b.topoTrigger:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no topology refresh after a kind loaded")
+	}
+	for len(events) > 0 {
+		if event := <-events; event.Event == "k8s_event" {
+			t.Fatalf("a loaded kind was sent as a change frame: %v", event)
+		}
+	}
+}
+
 func TestSSEWarmupCompletesImmediatelyWithoutDeferredInformers(t *testing.T) {
 	t.Cleanup(k8s.SnapshotTestConnection())
 	k8s.InstallTestConnection("sse-test", nil, nil, nil)

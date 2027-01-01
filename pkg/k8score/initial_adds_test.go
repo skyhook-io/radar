@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,16 +13,19 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
 
 // An informer reports synced when its store is full, while its handlers may
 // still be working through the first list. Objects handled after that point
-// existed already, so they must not go out as live changes: one message that the
-// kind loaded stands for them.
+// existed already, so they must not go out as live changes, and one created
+// meanwhile must.
 func TestDynamicInitialListIsNotSentLiveAfterSync(t *testing.T) {
 	d, api, changes := newEmptyKindCache(t, false)
+	loaded := make(chan schema.GroupVersionResource, 2)
+	d.config.OnFirstList = func(gvr schema.GroupVersionResource) { loaded <- gvr }
 	for i := range 5 {
 		api.add(fmt.Sprintf("existing-%d", i))
 	}
@@ -43,25 +47,32 @@ func TestDynamicInitialListIsNotSentLiveAfterSync(t *testing.T) {
 	if !d.WaitForSync(emptyKindGVR, 5*time.Second) {
 		t.Fatal("informer never synced")
 	}
-	// Sent while every handler is still held: the store is what readers use.
-	if c := nextChange(t, changes); c.Operation != OpLoaded || c.Resource != emptyKindGVR.Resource || c.Name != "" {
-		t.Fatalf("first change = %+v, want the kind reported loaded", c)
+	// Reported while every handler is still held: the store is what readers use.
+	select {
+	case <-loaded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first list was never reported")
 	}
-	releaseOnce()
-
 	waitUntilTrue(t, "the watch", func() bool { return api.watchCount() == 1 })
 	w, _ := api.lastWatch()
 	w.Add(api.add("live"))
-	if c := nextChange(t, changes); c.Name != "live" || c.Operation != OpAdd {
-		t.Fatalf("second change = %s %s, want the add of live", c.Operation, c.Name)
+	waitUntilTrue(t, "live in the store", func() bool {
+		n, err := d.Count(emptyKindGVR, nil)
+		return err == nil && n == 6
+	})
+	releaseOnce()
+	if c := nextChange(t, changes); c.Name != "live" || c.Operation != OpAdd || c.Existing {
+		t.Fatalf("first change = %+v, want the add of live", c)
+	}
+	if len(loaded) != 0 {
+		t.Fatal("the first list was reported twice")
 	}
 	if existing.Load() != 5 || created.Load() != 1 {
 		t.Fatalf("OnChange saw %d existing and %d created objects, want 5 and 1", existing.Load(), created.Load())
 	}
 }
 
-// Screens drawn while a slow list was pending have no other signal that its
-// objects arrived.
+// Without OnFirstList, a consumer has no other signal that a slow list arrived.
 func TestDynamicSlowFirstListIsSentLive(t *testing.T) {
 	d, api, changes := newEmptyKindCache(t, false)
 	d.slowFirstList = 20 * time.Millisecond
@@ -78,17 +89,56 @@ func TestDynamicSlowFirstListIsSentLive(t *testing.T) {
 	d.mu.RUnlock()
 	waitUntilTrue(t, "the slow list to be noticed", entry.firstListLive.Load)
 	releaseHold()
-	// The add and the loaded message come from different goroutines.
-	got := map[string]ResourceChange{}
-	for range 2 {
-		c := nextChange(t, changes)
-		got[c.Operation] = c
+	if c := nextChange(t, changes); c.Name != "existing" || c.Operation != OpAdd || !c.Existing {
+		t.Fatalf("change = %+v, want the add of existing, marked as existing", c)
 	}
-	if c := got[OpAdd]; c.Name != "existing" || !c.Existing {
-		t.Fatalf("changes = %+v, want the add of existing, marked as existing", got)
+}
+
+func TestDynamicSlowFirstListIsReportedOnce(t *testing.T) {
+	d, api, changes := newEmptyKindCache(t, false)
+	d.slowFirstList = time.Millisecond
+	loaded := make(chan struct{}, 2)
+	d.config.OnFirstList = func(schema.GroupVersionResource) { loaded <- struct{}{} }
+	handled := make(chan struct{}, 2)
+	d.config.OnChange = func(ResourceChange, any, any) { handled <- struct{}{} }
+	api.add("existing")
+	hold := make(chan struct{})
+	releaseHold := sync.OnceFunc(func() { close(hold) })
+	defer releaseHold()
+	api.hold = hold
+	if err := d.startWatching(emptyKindGVR, ""); err != nil {
+		t.Fatalf("startWatching: %v", err)
 	}
-	if _, ok := got[OpLoaded]; !ok {
-		t.Fatalf("changes = %+v, want the kind reported loaded", got)
+	time.Sleep(50 * time.Millisecond) // well past slowFirstList
+	releaseHold()
+	for name, signal := range map[string]chan struct{}{"first list report": loaded, "handler": handled} {
+		select {
+		case <-signal:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no %s", name)
+		}
+	}
+	waitUntilTrue(t, "the watch", func() bool { return api.watchCount() == 1 })
+	w, _ := api.lastWatch()
+	w.Add(api.add("live"))
+	if c := nextChange(t, changes); c.Name != "live" {
+		t.Fatalf("first change = %+v, want only the add of live", c)
+	}
+}
+
+// What a later list finds appeared while nobody was watching, so it is new.
+func TestDynamicRelistFindsNewObjectsLive(t *testing.T) {
+	d, api, changes := newEmptyKindCache(t, false)
+	api.add("existing")
+	if err := d.startWatching(emptyKindGVR, ""); err != nil {
+		t.Fatalf("startWatching: %v", err)
+	}
+	waitUntilTrue(t, "the watch", func() bool { return api.watchCount() == 1 })
+	api.add("missed")
+	w, _ := api.lastWatch()
+	w.Error(&metav1.Status{Status: metav1.StatusFailure, Code: http.StatusGone, Reason: metav1.StatusReasonExpired})
+	if c := nextChange(t, changes); c.Name != "missed" || c.Operation != OpAdd || c.Existing {
+		t.Fatalf("first change = %+v, want the add of missed", c)
 	}
 }
 

@@ -1292,6 +1292,23 @@ func TestRunningCodeTracker_BaselineAfterPromotion(t *testing.T) {
 	assertNoRunningCodeEvents(t, binding)
 }
 
+// A Pod from just before the tracker started is inside the clock-skew margin,
+// which only matters when nothing else says the Pod was already there.
+func TestRunningCodeTracker_ExistingPodsAreBaselineWithinTheSkewMargin(t *testing.T) {
+	prevResolver := SetRunningCodeResolver(nil)
+	t.Cleanup(func() { SetRunningCodeResolver(prevResolver) })
+
+	tracker, binding, synced, clock := newTestRunningCodeHarness(t)
+	synced.Store(true)
+	for i, digest := range []string{testDigest("a"), testDigest("b")} {
+		uid := fmt.Sprintf("pod-%d", i)
+		pod := testDirectOwnerPod("prod", fmt.Sprintf("db-%d", i), uid, "StatefulSet", "db", "sts-db", "postgres", fmt.Sprintf("ghcr.io/acme/api:v%d", i), "docker-pullable://"+digest)
+		pod.CreationTimestamp = metav1.NewTime(clock.Add(-5 * time.Second))
+		tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: uid, Existing: true}, pod, nil)
+	}
+	assertNoRunningCodeEvents(t, binding)
+}
+
 func TestRunningCodeTracker_RollbackGrace(t *testing.T) {
 	prevResolver := SetRunningCodeResolver(nil)
 	t.Cleanup(func() { SetRunningCodeResolver(prevResolver) })

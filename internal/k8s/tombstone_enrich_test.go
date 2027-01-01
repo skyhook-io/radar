@@ -156,16 +156,27 @@ func TestK8sEvent_TombstoneFedOnAdd(t *testing.T) {
 	}
 }
 
-// Age alone can't tell an object created just before Radar started from one
-// created while it watches.
+// Age alone can't tell an object created just before Radar connected from one
+// created since.
 func TestTimelineRecordsNoCreationForARecentObjectThatAlreadyExisted(t *testing.T) {
 	state := newConnectionCache()
 	initMemoryTimeline(t)
 	state.initialSyncComplete.Store(true)
 
-	for name, existing := range map[string]bool{"found": true, "created": false} {
-		pod := tombstoneTestPod(name, time.Now().Add(-5*time.Second))
-		state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "Pod", "shop", name, name, "add", nil, pod, nil, false, existing)
+	state.startedAt = time.Now().Add(-10 * time.Second)
+
+	for _, add := range []struct {
+		name     string
+		age      time.Duration
+		existing bool
+	}{
+		{"found", 15 * time.Second, true},
+		{"relisted", 15 * time.Second, false},
+		{"created-before-its-kind-was-watched", 5 * time.Second, true},
+		{"created", 5 * time.Second, false},
+	} {
+		pod := tombstoneTestPod(add.name, time.Now().Add(-add.age))
+		state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "Pod", "shop", add.name, add.name, "add", nil, pod, nil, false, add.existing)
 	}
 
 	events, err := timeline.GetStore().Query(context.Background(), timeline.QueryOptions{
@@ -180,8 +191,9 @@ func TestTimelineRecordsNoCreationForARecentObjectThatAlreadyExisted(t *testing.
 			live = append(live, e.Name)
 		}
 	}
-	if !slices.Equal(live, []string{"created"}) {
-		t.Fatalf("creations recorded as seen live = %v, want only created", live)
+	slices.Sort(live)
+	if want := []string{"created", "created-before-its-kind-was-watched", "relisted"}; !slices.Equal(live, want) {
+		t.Fatalf("creations recorded as seen live = %v, want %v", live, want)
 	}
 }
 

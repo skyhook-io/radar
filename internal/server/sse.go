@@ -16,7 +16,6 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
-	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/perfstats"
 	"github.com/skyhook-io/radar/pkg/sveltos"
 	topology "github.com/skyhook-io/radar/pkg/topology"
@@ -496,7 +495,7 @@ var gitopsChangeGroups = map[string]bool{
 // Every frame is still gated per client by clientCanSeeChange.
 func streamsChangeFrame(change k8s.ResourceChange) bool {
 	switch {
-	case change.Operation == k8score.OpLoaded: // names no object
+	case change.Operation == k8s.OpKindLoaded: // names no object
 		return false
 	case change.Kind == "Event", change.Operation == "delete", change.Diff != nil:
 		return true

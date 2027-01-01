@@ -53,8 +53,8 @@ type informerKey struct {
 	ns  string
 }
 
-// slowFirstList is how long a kind's first list may take before its objects
-// are sent as live changes.
+// slowFirstList is how long a kind's first list may take before it is logged
+// and, without OnFirstList, before its objects are sent as live changes.
 const slowFirstList = 30 * time.Second
 
 // informerEntry is one running informer plus its lifecycle handle.
@@ -65,8 +65,8 @@ type informerEntry struct {
 	// watchingSince is when the cache began observing this scope: startedAt,
 	// or for an informer that replaced an emptyKindWatch, when that watch began.
 	watchingSince time.Time
-	// firstListLive sends the first list's objects as live changes because the
-	// list was slow: screens were drawn without them.
+	// firstListLive sends a slow first list's objects as live changes, for a
+	// consumer with no OnFirstList to tell it they arrived.
 	firstListLive atomic.Bool
 }
 
@@ -803,25 +803,25 @@ func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResour
 	log.Printf("Started watching dynamic resource: %s.%s/%s (%s) (total dynamic informers: %d)", gvr.Resource, gvr.Group, gvr.Version, scopeDesc, informerCount)
 
 	go func() {
-		syncCtx, syncCancel := context.WithTimeout(ctx, d.slowFirstList)
-		defer syncCancel()
-
-		if !waitForSync(syncCtx.Done(), informer.HasSynced) {
+		synced := informer.HasSyncedChecker().Done()
+		slow := time.NewTimer(d.slowFirstList)
+		defer slow.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-synced:
+			log.Printf("Dynamic resource synced: %s.%s/%s (%s)", gvr.Resource, gvr.Group, gvr.Version, scopeDesc)
+		case <-slow.C:
+			entry.firstListLive.Store(d.config.OnFirstList == nil)
+			log.Printf("Warning: cache sync timeout for %v (%s)", gvr, scopeDesc)
 			select {
 			case <-ctx.Done():
 				return
-			default:
-				entry.firstListLive.Store(true)
-				log.Printf("Warning: cache sync timeout for %v (%s)", gvr, scopeDesc)
+			case <-synced:
 			}
-			if !waitForSync(ctx.Done(), informer.HasSynced) {
-				return
-			}
-		} else {
-			log.Printf("Dynamic resource synced: %s.%s/%s (%s)", gvr.Resource, gvr.Group, gvr.Version, scopeDesc)
 		}
-		if replaces == nil && len(informer.GetStore().ListKeys()) > 0 {
-			d.sendChange(ResourceChange{Kind: kind, Operation: OpLoaded, Group: gvr.Group, Resource: gvr.Resource})
+		if d.config.OnFirstList != nil && replaces == nil {
+			d.safeCallback("OnFirstList", func() { d.config.OnFirstList(gvr) })
 		}
 	}()
 }
@@ -1716,30 +1716,23 @@ func (d *DynamicResourceCache) enqueueDynamicChange(kind string, gvr schema.Grou
 	if holdBack {
 		return
 	}
-	if !d.sendChange(change) {
-		if d.config.OnDrop != nil {
-			d.safeCallback("OnDrop", func() { d.config.OnDrop(kind, namespace, name, "channel_full", op) })
-		}
-		if d.config.DebugEvents {
-			log.Printf("[DEBUG] Dynamic change channel full, dropped: %s/%s/%s op=%s", kind, namespace, name, op)
+
+	// Send to change channel
+	if d.config.Changes != nil {
+		select {
+		case d.config.Changes <- change:
+		default:
+			if d.config.OnDrop != nil {
+				d.safeCallback("OnDrop", func() { d.config.OnDrop(kind, namespace, name, "channel_full", op) })
+			}
+			if d.config.DebugEvents {
+				log.Printf("[DEBUG] Dynamic change channel full, dropped: %s/%s/%s op=%s", kind, namespace, name, op)
+			}
 		}
 	}
 
 	if d.config.OnRecorded != nil {
 		d.safeCallback("OnRecorded", func() { d.config.OnRecorded(kind) })
-	}
-}
-
-// sendChange reports false when the Changes channel is full.
-func (d *DynamicResourceCache) sendChange(change ResourceChange) bool {
-	if d.config.Changes == nil {
-		return true
-	}
-	select {
-	case d.config.Changes <- change:
-		return true
-	default:
-		return false
 	}
 }
 

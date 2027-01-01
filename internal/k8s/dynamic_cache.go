@@ -129,6 +129,14 @@ func (conn *Connection) initDynamicResourceCache(changeCh chan k8score.ResourceC
 			HideAttachmentMetadata: RunsAsServer(),
 			DebugEvents:            DebugEvents,
 		}
+		if changeCh != nil {
+			cfg.OnFirstList = func(gvr schema.GroupVersionResource) {
+				select {
+				case changeCh <- ResourceChange{Operation: OpKindLoaded, Group: gvr.Group, Resource: gvr.Resource}:
+				default: // the changes that fill the channel refresh screens too
+				}
+			}
+		}
 		conn.configureDynamicCallbacks(&cfg)
 		core, err := k8score.NewDynamicResourceCache(cfg)
 		if err != nil {
@@ -138,6 +146,10 @@ func (conn *Connection) initDynamicResourceCache(changeCh chan k8score.ResourceC
 		return &DynamicResourceCache{DynamicResourceCache: core}, nil
 	})
 }
+
+// OpKindLoaded is a change that names no object: a custom resource's first list
+// is in the cache, so what was drawn without it is out of date.
+const OpKindLoaded = "kind_loaded"
 
 func (conn *Connection) configureDynamicCallbacks(cfg *k8score.DynamicCacheConfig) {
 	lifetime := conn.dynamicCacheState().lifetime

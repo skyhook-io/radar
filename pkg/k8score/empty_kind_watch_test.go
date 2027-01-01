@@ -181,7 +181,7 @@ func TestEmptyKindPromotesOnFirstObjectAndSendsItLive(t *testing.T) {
 	}
 	select {
 	case c := <-changes:
-		if c.Name != "first" || c.Operation != OpAdd {
+		if c.Name != "first" || c.Operation != OpAdd || c.Existing {
 			t.Fatalf("change = %+v, want the add of first", c)
 		}
 	case <-time.After(5 * time.Second):

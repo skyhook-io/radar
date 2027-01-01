@@ -405,7 +405,7 @@ func (t *runningCodeTracker) observeChange(_ kubernetes.Interface, change Resour
 	}
 	switch change.Kind {
 	case "Pod":
-		t.observePod(change.Operation, obj, oldObj)
+		t.observePod(change.Operation, obj, oldObj, change.Existing)
 	case "ReplicaSet":
 		t.maybeRescanBaselineOnReplicaSetSync()
 		// Zero-lock fast path when no Pods are waiting on an unseen ReplicaSet.
@@ -445,14 +445,19 @@ func unwrapReplicaSet(obj any) *appsv1.ReplicaSet {
 	return rs
 }
 
-func (t *runningCodeTracker) isPreStartPod(pod *corev1.Pod) bool {
+// isPreStartPod allows for clock skew, except for a Pod that existed when its
+// watch began, which needs no such margin.
+func (t *runningCodeTracker) isPreStartPod(pod *corev1.Pod, existing bool) bool {
 	if pod == nil || pod.CreationTimestamp.IsZero() {
 		return false
+	}
+	if existing && !pod.CreationTimestamp.Time.After(t.startedAt) {
+		return true
 	}
 	return pod.CreationTimestamp.Time.Before(t.startedAt.Add(-runningCodeBaselineSkewMargin))
 }
 
-func (t *runningCodeTracker) observePod(op string, obj, oldObj any) {
+func (t *runningCodeTracker) observePod(op string, obj, oldObj any, existing bool) {
 	pod := unwrapPod(obj)
 	if pod == nil || pod.UID == "" {
 		return
@@ -489,7 +494,7 @@ func (t *runningCodeTracker) observePod(op string, obj, oldObj any) {
 		return
 	}
 
-	baseline := !t.isSynced() || (op == k8score.OpAdd && t.isPreStartPod(pod))
+	baseline := !t.isSynced() || (op == k8score.OpAdd && t.isPreStartPod(pod, existing))
 
 	root, pendingRSName, pendingRSUID, resolved := t.resolvePodRoot(pod)
 	if !resolved {
