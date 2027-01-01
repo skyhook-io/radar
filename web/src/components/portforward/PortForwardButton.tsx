@@ -7,6 +7,7 @@ import { useIsLocalDeployment } from '../../contexts/CapabilitiesContext'
 import { validatePort } from '@skyhook-io/k8s-ui/utils/validators'
 import { Tooltip } from '../ui/Tooltip'
 import { Input } from '@skyhook-io/k8s-ui'
+import { PopoverSurface } from '@skyhook-io/k8s-ui/components/ui/PopoverSurface'
 import { DialogPortal } from '@skyhook-io/k8s-ui/components/ui/DialogPortal'
 import { DialogPresence } from '@skyhook-io/k8s-ui/components/ui/DialogPresence'
 
@@ -290,64 +291,62 @@ export function PortForwardButton({
           <ChevronDown className={clsx('w-3 h-3 transition-transform', isOpen && 'rotate-180')} />
         </button>
 
-        {isOpen && (
-          <div className="absolute top-full left-0 mt-1 w-64 bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50 py-1">
-            {/* Listen address toggle - only for local mode */}
-            {!inCluster && (
-              <div className="px-3 py-2 border-b border-theme-border">
-                <div className="text-xs text-theme-text-disabled mb-2">Listen on</div>
-                <div className="flex gap-1">
-                  <Tooltip content="Only accessible from this machine" wrapperClassName="flex-1">
-                  <button
-                    onClick={(e) => { e.stopPropagation(); setListenAddress('127.0.0.1') }}
-                    className={clsx(
-                      'flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs rounded transition-colors',
-                      listenAddress === '127.0.0.1'
-                        ? 'btn-brand-toggle'
-                        : 'bg-theme-elevated text-theme-text-tertiary hover:text-theme-text-primary'
-                    )}
-                  >
-                    <Monitor className="w-3 h-3" />
-                    localhost
-                  </button>
-                  </Tooltip>
-                  <Tooltip content="Accessible from other machines on the network" wrapperClassName="flex-1">
-                  <button
-                    onClick={(e) => { e.stopPropagation(); setListenAddress('0.0.0.0') }}
-                    className={clsx(
-                      'flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs rounded transition-colors',
-                      listenAddress === '0.0.0.0'
-                        ? 'bg-amber-600 text-white'
-                        : 'bg-theme-elevated text-theme-text-tertiary hover:text-theme-text-primary'
-                    )}
-                  >
-                    <Globe className="w-3 h-3" />
-                    all interfaces
-                  </button>
-                  </Tooltip>
-                </div>
+        <PopoverSurface open={isOpen} origin="top-left" className="absolute top-full left-0 mt-1 w-64 bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50 py-1">
+          {/* Listen address toggle - only for local mode */}
+          {!inCluster && (
+            <div className="px-3 py-2 border-b border-theme-border">
+              <div className="text-xs text-theme-text-disabled mb-2">Listen on</div>
+              <div className="flex gap-1">
+                <Tooltip content="Only accessible from this machine" wrapperClassName="flex-1">
+                <button
+                  onClick={(e) => { e.stopPropagation(); setListenAddress('127.0.0.1') }}
+                  className={clsx(
+                    'flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs rounded transition-colors',
+                    listenAddress === '127.0.0.1'
+                      ? 'btn-brand-toggle'
+                      : 'bg-theme-elevated text-theme-text-tertiary hover:text-theme-text-primary'
+                  )}
+                >
+                  <Monitor className="w-3 h-3" />
+                  localhost
+                </button>
+                </Tooltip>
+                <Tooltip content="Accessible from other machines on the network" wrapperClassName="flex-1">
+                <button
+                  onClick={(e) => { e.stopPropagation(); setListenAddress('0.0.0.0') }}
+                  className={clsx(
+                    'flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs rounded transition-colors',
+                    listenAddress === '0.0.0.0'
+                      ? 'bg-amber-600 text-white'
+                      : 'bg-theme-elevated text-theme-text-tertiary hover:text-theme-text-primary'
+                  )}
+                >
+                  <Globe className="w-3 h-3" />
+                  all interfaces
+                </button>
+                </Tooltip>
               </div>
-            )}
-            <div className="px-2 py-1.5 text-xs text-theme-text-disabled border-b border-theme-border">
-              Select port to forward
             </div>
-            {forwardable.map((port, i) => (
-              <button
-                key={i}
-                onClick={() => handlePortSelect(port)}
-                className="w-full px-3 py-2 text-left text-sm text-theme-text-primary hover:bg-theme-elevated flex items-center justify-between"
-              >
-                <span className="flex items-center gap-2 shrink-0">
-                  <code className="inline-code">{port.port}</code>
-                  <span className="text-theme-text-disabled">/{port.protocol || 'TCP'}</span>
-                </span>
-                {port.name && (
-                  <span className="text-xs text-theme-text-disabled truncate max-w-[120px]">{port.name}</span>
-                )}
-              </button>
-            ))}
+          )}
+          <div className="px-2 py-1.5 text-xs text-theme-text-disabled border-b border-theme-border">
+            Select port to forward
           </div>
-        )}
+          {forwardable.map((port, i) => (
+            <button
+              key={i}
+              onClick={() => handlePortSelect(port)}
+              className="w-full px-3 py-2 text-left text-sm text-theme-text-primary hover:bg-theme-elevated flex items-center justify-between"
+            >
+              <span className="flex items-center gap-2 shrink-0">
+                <code className="inline-code">{port.port}</code>
+                <span className="text-theme-text-disabled">/{port.protocol || 'TCP'}</span>
+              </span>
+              {port.name && (
+                <span className="text-xs text-theme-text-disabled truncate max-w-[120px]">{port.name}</span>
+              )}
+            </button>
+          ))}
+        </PopoverSurface>
       </div>
     )
   }

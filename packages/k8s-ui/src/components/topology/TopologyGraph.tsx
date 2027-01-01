@@ -44,6 +44,7 @@ import { pluralize } from '../../utils/pluralize'
 import { foldHash } from '../../utils/structure-hash'
 import { nodeActivity, nodeChanging } from '../../utils/node-activity'
 import { recordLayoutDuration, recordLayoutSkipped, recordStructureKeyDuration } from '../../perf'
+import { PopoverSurface } from '../ui/PopoverSurface'
 
 // Edge colors by type
 const EDGE_COLORS = {
@@ -1370,8 +1371,15 @@ export function TopologyGraph({
               fitViewPadding={fitViewPadding}
             />
           </div>
-          {showLegend && (
-            <div className="rounded-md border border-theme-border bg-theme-raised/95 px-3 py-2 shadow-theme-md backdrop-blur">
+          <div className="relative">
+            <div className="react-flow__controls overflow-hidden" style={{ position: 'static', margin: 0 }}>
+              <Tooltip content="Edge color legend" delay={100} position="right" disabled={showLegend} preserveWrapperWhenDisabled>
+                <button className="react-flow__controls-button" onClick={() => setShowLegend((v) => !v)}>
+                  <Info className="w-3.5 h-3.5" />
+                </button>
+              </Tooltip>
+            </div>
+            <PopoverSurface open={showLegend} origin="bottom-left" className="absolute bottom-0 left-full ml-2 whitespace-nowrap rounded-md border border-theme-border bg-theme-raised/95 px-3 py-2 shadow-theme-md backdrop-blur">
               <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-theme-text-tertiary">Edge colors</div>
               <div className="flex flex-col gap-1">
                 {EDGE_LEGEND.filter((e) => e.label !== 'references' || drawsReferences).map((e) => (
@@ -1381,14 +1389,7 @@ export function TopologyGraph({
                   </div>
                 ))}
               </div>
-            </div>
-          )}
-          <div className="react-flow__controls overflow-hidden" style={{ position: 'static', margin: 0 }}>
-            <Tooltip content="Edge color legend" delay={100} position="right">
-              <button className="react-flow__controls-button" onClick={() => setShowLegend((v) => !v)}>
-                <Info className="w-3.5 h-3.5" />
-              </button>
-            </Tooltip>
+            </PopoverSurface>
           </div>
         </Panel>
         <ViewportController

@@ -5,6 +5,7 @@ import { useAuthMe } from '../api/client'
 import { routePath } from '../api/config'
 import { Tooltip } from './ui/Tooltip'
 import { useQueryClient } from '@tanstack/react-query'
+import { PopoverSurface } from '@skyhook-io/k8s-ui/components/ui/PopoverSurface'
 
 interface UserMenuProps {
   // 'topbar' (default): 27px avatar, dropdown opens downward.
@@ -102,35 +103,33 @@ export function UserMenu({ variant = 'topbar', pinned = true }: UserMenuProps = 
         </span>
       )}
 
-      {isOpen && (
-        <div className={clsx(
-          'absolute w-56 bg-theme-raised border border-theme-border rounded-lg shadow-lg z-50 py-1',
-          // Rail: open UP (it sits at the viewport bottom) and align to the rail's
-          // left edge so a 56px slim column doesn't clip it (it extends right).
-          isRail ? 'bottom-full left-2 mb-1.5' : 'right-0 top-full mt-1.5',
-        )}>
-          <div className="px-3 py-2 border-b border-theme-border">
-            <p className="text-sm font-medium text-theme-text-primary truncate">{authMe.username}</p>
-            {authMe.groups && authMe.groups.length > 0 && (
-              <p className="text-[11px] text-theme-text-tertiary mt-0.5 truncate">
-                {authMe.groups.join(', ')}
-              </p>
-            )}
-          </div>
-          <button
-            onClick={handleLogout}
-            className="w-full flex items-center gap-2 px-3 py-1.5 text-sm text-theme-text-secondary hover:bg-theme-hover transition-colors"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            Logout
-          </button>
-          {authMe.authMode === 'proxy' && !authMe.proxyLogoutConfigured && (
-            <p className="px-3 py-1.5 text-[11px] text-theme-text-tertiary border-t border-theme-border">
-              Logout clears the Radar session. The auth proxy may sign you back in automatically.
+      <PopoverSurface open={isOpen} origin={isRail ? 'bottom-left' : 'top-right'} className={clsx(
+        'absolute w-56 bg-theme-raised border border-theme-border rounded-lg shadow-lg z-50 py-1',
+        // Rail: open UP (it sits at the viewport bottom) and align to the rail's
+        // left edge so a 56px slim column doesn't clip it (it extends right).
+        isRail ? 'bottom-full left-2 mb-1.5' : 'right-0 top-full mt-1.5',
+      )}>
+        <div className="px-3 py-2 border-b border-theme-border">
+          <p className="text-sm font-medium text-theme-text-primary truncate">{authMe.username}</p>
+          {authMe.groups && authMe.groups.length > 0 && (
+            <p className="text-[11px] text-theme-text-tertiary mt-0.5 truncate">
+              {authMe.groups.join(', ')}
             </p>
           )}
         </div>
-      )}
+        <button
+          onClick={handleLogout}
+          className="w-full flex items-center gap-2 px-3 py-1.5 text-sm text-theme-text-secondary hover:bg-theme-hover transition-colors"
+        >
+          <LogOut className="w-3.5 h-3.5" />
+          Logout
+        </button>
+        {authMe.authMode === 'proxy' && !authMe.proxyLogoutConfigured && (
+          <p className="px-3 py-1.5 text-[11px] text-theme-text-tertiary border-t border-theme-border">
+            Logout clears the Radar session. The auth proxy may sign you back in automatically.
+          </p>
+        )}
+      </PopoverSurface>
     </div>
   )
 }

@@ -51,6 +51,7 @@ import { isApiGroup } from '../resources/resource-utils-cnpg'
 import { isArgoRolloutResource } from '../../utils/workload-rollout'
 import { isCoreBatchJob, supportsWorkloadLogAction } from '../../utils/api-resources'
 import { formatRelativeAgeTime } from '../../utils/format'
+import { PopoverSurface } from '../ui/PopoverSurface'
 
 // ============================================================================
 // ACTIONS BAR - Interactive buttons that change based on resource kind
@@ -575,24 +576,22 @@ export function ResourceActionsBar({
                 Logs
                 {logContainers.length > 1 && <ChevronDown className="w-3 h-3 ml-0.5" />}
               </button>
-              {showLogsMenu && logContainers.length > 1 && (
-                <div className="absolute top-full left-0 mt-1 min-w-[160px] py-1 bg-theme-raised border border-theme-border rounded-lg shadow-lg z-50">
-                  {logContainers.map((container: string) => (
-                    <button
-                      key={container}
-                      onClick={() => {
-                        handleOpenLogs(container)
-                        setShowLogsMenu(false)
-                      }}
-                      className="flex items-center gap-2 w-full px-3 py-1.5 text-xs text-theme-text-primary hover:bg-theme-hover transition-colors text-left"
-                    >
-                      <Box className="w-3 h-3 text-theme-text-tertiary shrink-0" />
-                      <span className="truncate">{container}</span>
-                      {initContainers.includes(container) && <span className="ml-auto shrink-0 text-theme-text-tertiary">init</span>}
-                    </button>
-                  ))}
-                </div>
-              )}
+              <PopoverSurface open={showLogsMenu && logContainers.length > 1} origin="top-left" className="absolute top-full left-0 mt-1 min-w-[160px] py-1 bg-theme-raised border border-theme-border rounded-lg shadow-lg z-50">
+                {logContainers.map((container: string) => (
+                  <button
+                    key={container}
+                    onClick={() => {
+                      handleOpenLogs(container)
+                      setShowLogsMenu(false)
+                    }}
+                    className="flex items-center gap-2 w-full px-3 py-1.5 text-xs text-theme-text-primary hover:bg-theme-hover transition-colors text-left"
+                  >
+                    <Box className="w-3 h-3 text-theme-text-tertiary shrink-0" />
+                    <span className="truncate">{container}</span>
+                    {initContainers.includes(container) && <span className="ml-auto shrink-0 text-theme-text-tertiary">init</span>}
+                  </button>
+                ))}
+              </PopoverSurface>
             </div>
           )}
           {isRunning && canPortForward && resource.namespace && resource.name && renderPortForward && (
@@ -1059,8 +1058,8 @@ export function ResourceActionsBar({
               )}
             </button>
           </Tooltip>
-          {showCompareMenu && onCompareTo && onCompareAcrossClusters && (
-            <div className="absolute top-full right-0 mt-1 min-w-[220px] py-1 bg-theme-raised border border-theme-border rounded-lg shadow-theme-lg z-50">
+          {onCompareTo && onCompareAcrossClusters && (
+            <PopoverSurface open={showCompareMenu} origin="top-right" className="absolute top-full right-0 mt-1 min-w-[220px] py-1 bg-theme-raised border border-theme-border rounded-lg shadow-theme-lg z-50">
               <button
                 onClick={() => { onCompareTo(); setShowCompareMenu(false) }}
                 className="flex items-center gap-2 w-full px-3 py-1.5 text-xs text-theme-text-primary hover:bg-theme-hover transition-colors text-left"
@@ -1075,7 +1074,7 @@ export function ResourceActionsBar({
                 <GitCompare className="w-3 h-3 text-theme-text-tertiary shrink-0" />
                 <span>Compare across clusters</span>
               </button>
-            </div>
+            </PopoverSurface>
           )}
         </div>
       )}

@@ -1,5 +1,4 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react'
-import { createPortal } from 'react-dom'
 import { ChevronDown, Globe, Search } from 'lucide-react'
 import { Badge } from '../ui/Badge'
 import { Tooltip } from '../ui/Tooltip'
@@ -10,6 +9,7 @@ import { collectionAffectsPick, type NamespaceCollection } from '../../utils/nam
 import { naturalSort } from '../../utils/natural-sort'
 import { NamespaceCollectionChip } from './NamespaceCollectionChip'
 import { NamespaceCollectionDetails, COLLECTION_NOTE } from './NamespaceCollectionDetails'
+import { PopoverSurface } from '../ui/PopoverSurface'
 
 /**
  * Backend-reported namespace scope. Mirrors Radar's `/cluster/namespace-scope`
@@ -324,115 +324,114 @@ export const NamespacePicker = forwardRef<NamespacePickerHandle, NamespacePicker
 
       {collection && !phone && <NamespaceCollectionChip collection={collection} variant={variant} />}
 
-      {isOpen &&
-        createPortal(
-          <div
-            ref={dropdownRef}
-            style={{
-              position: 'fixed',
-              top: pos.top,
-              left: pos.left,
-              minWidth: pos.width,
-              zIndex: 100,
-              // The note can push the dropdown past a short screen, and a fixed element can't be scrolled to.
-              ...(dropdownNote ? { maxHeight: `calc(100dvh - ${pos.top}px - 8px)`, overflowY: 'auto' } : {}),
-            }}
-            className="bg-theme-raised border border-theme-border rounded-md shadow-theme-lg overflow-hidden"
-          >
-            {scope.cacheScoped ? (
-              <>
-                {items.length > 6 && (
-                  <div className="flex items-center gap-2 px-2 py-1.5 border-b border-theme-border">
-                    <Search className="w-3.5 h-3.5 text-theme-text-tertiary" />
-                    <input
-                      autoFocus
-                      value={search}
-                      onChange={e => setSearch(e.target.value)}
-                      placeholder="Filter namespaces"
-                      className="flex-1 bg-transparent text-sm outline-none text-theme-text-primary placeholder:text-theme-text-tertiary"
-                    />
-                  </div>
-                )}
-
-                <div className="px-3 py-1.5 border-b border-theme-border text-[11px] leading-snug text-theme-text-secondary">
-                  Radar is watching one namespace to stay fast on large clusters.
-                  {scope.namespaceRescope
-                    ? ' Pick another to re-point it — takes a moment and closes open terminals.'
-                    : ' This instance is locked to its startup namespace.'}
-                </div>
-
-                <ul className="max-h-80 overflow-y-auto py-1">
-                  {filteredItems.length === 0 && (
-                    <li className="px-3 py-2 text-xs text-theme-text-tertiary">
-                      {search ? 'No matches.' : emptyStateLabel}
-                    </li>
-                  )}
-
-                  {filteredItems.map(ns => {
-                    const isChecked = draft.has(ns)
-                    return (
-                      <li key={ns}>
-                        <label className="w-full flex items-center justify-between px-3 py-1.5 text-sm hover:bg-theme-hover text-left text-theme-text-primary cursor-pointer">
-                          <span className="flex items-center gap-2 min-w-0">
-                            <input
-                              type="radio"
-                              name="namespace-cache-scope"
-                              checked={isChecked}
-                              onChange={() => toggle(ns)}
-                              className="shrink-0 accent-current"
-                            />
-                            <span className="truncate">{ns}</span>
-                            {renderNamespaceMeta(ns)}
-                          </span>
-                        </label>
-                      </li>
-                    )
-                  })}
-                </ul>
-
-                <div className="flex items-center justify-between px-3 py-1.5 border-t border-theme-border text-[11px] text-theme-text-tertiary">
-                  <span>{draft.size === 1 ? Array.from(draft)[0] : 'Select a namespace'}</span>
-                  <button
-                    onClick={closeAndApply}
-                    className="px-2 py-0.5 rounded bg-theme-elevated hover:bg-theme-hover text-theme-text-primary"
-                  >
-                    Done
-                  </button>
-                </div>
-              </>
-            ) : (
-              <MultiSelectPicker
-                items={items}
-                selected={draft}
-                onSelectionChange={setDraft}
-                onClearAll={clearAll}
-                onDone={closeAndApply}
-                onSelectOnly={selectOnly}
-                search={search}
-                onSearchChange={setSearch}
-                searchPlaceholder="Filter namespaces"
-                summaryEmptyLabel="All namespaces"
-                noItemsLabel={emptyStateLabel}
-                clearAllDisabled={!canClearAll || activeCount === 0}
-                clearAllAriaLabel="Clear namespace selection"
-                renderItemMeta={renderNamespaceMeta}
-              />
-            )}
-
-            {dropdownNote && (
-              <div className="border-t border-theme-border px-3 py-2.5 text-xs">
-                <NamespaceCollectionDetails collection={dropdownNote} />
+      <PopoverSurface
+        open={isOpen}
+        origin="top-left"
+        portal
+        ref={dropdownRef}
+        style={{
+          position: 'fixed',
+          top: pos.top,
+          left: pos.left,
+          minWidth: pos.width,
+          zIndex: 100,
+          // The note can push the dropdown past a short screen, and a fixed element can't be scrolled to.
+          ...(dropdownNote ? { maxHeight: `calc(100dvh - ${pos.top}px - 8px)`, overflowY: 'auto' } : {}),
+        }}
+        className="bg-theme-raised border border-theme-border rounded-md shadow-theme-lg overflow-hidden"
+      >
+        {scope.cacheScoped ? (
+          <>
+            {items.length > 6 && (
+              <div className="flex items-center gap-2 px-2 py-1.5 border-b border-theme-border">
+                <Search className="w-3.5 h-3.5 text-theme-text-tertiary" />
+                <input
+                  autoFocus
+                  value={search}
+                  onChange={e => setSearch(e.target.value)}
+                  placeholder="Filter namespaces"
+                  className="flex-1 bg-transparent text-sm outline-none text-theme-text-primary placeholder:text-theme-text-tertiary"
+                />
               </div>
             )}
 
-            {needsNamespaces && (
-              <div className="px-3 py-2 border-t border-theme-border text-[11px] text-theme-text-secondary">
-                Missing a namespace? {limitedListHelp}
-              </div>
-            )}
-          </div>,
-          document.body,
+            <div className="px-3 py-1.5 border-b border-theme-border text-[11px] leading-snug text-theme-text-secondary">
+              Radar is watching one namespace to stay fast on large clusters.
+              {scope.namespaceRescope
+                ? ' Pick another to re-point it — takes a moment and closes open terminals.'
+                : ' This instance is locked to its startup namespace.'}
+            </div>
+
+            <ul className="max-h-80 overflow-y-auto py-1">
+              {filteredItems.length === 0 && (
+                <li className="px-3 py-2 text-xs text-theme-text-tertiary">
+                  {search ? 'No matches.' : emptyStateLabel}
+                </li>
+              )}
+
+              {filteredItems.map(ns => {
+                const isChecked = draft.has(ns)
+                return (
+                  <li key={ns}>
+                    <label className="w-full flex items-center justify-between px-3 py-1.5 text-sm hover:bg-theme-hover text-left text-theme-text-primary cursor-pointer">
+                      <span className="flex items-center gap-2 min-w-0">
+                        <input
+                          type="radio"
+                          name="namespace-cache-scope"
+                          checked={isChecked}
+                          onChange={() => toggle(ns)}
+                          className="shrink-0 accent-current"
+                        />
+                        <span className="truncate">{ns}</span>
+                        {renderNamespaceMeta(ns)}
+                      </span>
+                    </label>
+                  </li>
+                )
+              })}
+            </ul>
+
+            <div className="flex items-center justify-between px-3 py-1.5 border-t border-theme-border text-[11px] text-theme-text-tertiary">
+              <span>{draft.size === 1 ? Array.from(draft)[0] : 'Select a namespace'}</span>
+              <button
+                onClick={closeAndApply}
+                className="px-2 py-0.5 rounded bg-theme-elevated hover:bg-theme-hover text-theme-text-primary"
+              >
+                Done
+              </button>
+            </div>
+          </>
+        ) : (
+          <MultiSelectPicker
+            items={items}
+            selected={draft}
+            onSelectionChange={setDraft}
+            onClearAll={clearAll}
+            onDone={closeAndApply}
+            onSelectOnly={selectOnly}
+            search={search}
+            onSearchChange={setSearch}
+            searchPlaceholder="Filter namespaces"
+            summaryEmptyLabel="All namespaces"
+            noItemsLabel={emptyStateLabel}
+            clearAllDisabled={!canClearAll || activeCount === 0}
+            clearAllAriaLabel="Clear namespace selection"
+            renderItemMeta={renderNamespaceMeta}
+          />
         )}
+
+        {dropdownNote && (
+          <div className="border-t border-theme-border px-3 py-2.5 text-xs">
+            <NamespaceCollectionDetails collection={dropdownNote} />
+          </div>
+        )}
+
+        {needsNamespaces && (
+          <div className="px-3 py-2 border-t border-theme-border text-[11px] text-theme-text-secondary">
+            Missing a namespace? {limitedListHelp}
+          </div>
+        )}
+      </PopoverSurface>
     </>
   )
 })

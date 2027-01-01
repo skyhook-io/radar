@@ -1,8 +1,8 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
-import { createPortal } from 'react-dom'
 import { HelpCircle } from 'lucide-react'
 import { clsx } from 'clsx'
 import { isTouchIntent } from '@skyhook-io/k8s-ui'
+import { PopoverSurface } from '@skyhook-io/k8s-ui/components/ui/PopoverSurface'
 
 // The query operators recognized by the search engine (internal/search/parse.go).
 const OPERATORS: { syntax: string; desc: string }[] = [
@@ -82,30 +82,30 @@ export function SearchSyntaxHelp({ eventContentSearch = false }: { eventContentS
       >
         <HelpCircle className="w-3.5 h-3.5" />
       </button>
-      {open && anchor && createPortal(
-        <div
-          ref={popRef}
-          onMouseEnter={show}
-          onMouseLeave={scheduleHide}
-          onMouseDown={(e) => e.stopPropagation()}
-          style={{ position: 'fixed', top: anchor.top, right: anchor.right, width: 280 }}
-          className="z-[130] dialog shadow-theme-lg p-3"
-        >
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-theme-text-tertiary mb-2">Search syntax</div>
-          <div className="space-y-1.5">
-            {OPERATORS.map((op) => (
-              <div key={op.syntax} className="flex items-baseline gap-2">
-                <code className="shrink-0 rounded bg-theme-elevated border border-theme-border-light px-1.5 py-0.5 text-xs text-theme-text-primary">{op.syntax}</code>
-                <span className="text-xs text-theme-text-secondary">{op.syntax === 'kind:Event' && eventContentSearch ? 'search Event reasons and messages' : op.desc}</span>
-              </div>
-            ))}
-          </div>
-          <div className="mt-2.5 pt-2 border-t border-theme-border text-[11px] text-theme-text-tertiary">
-            Type <code className="text-theme-text-secondary">ns:</code> or <code className="text-theme-text-secondary">kind:</code> for value suggestions.
-          </div>
-        </div>,
-        document.body,
-      )}
+      <PopoverSurface
+        open={open && anchor !== null}
+        origin="top-right"
+        portal
+        ref={popRef}
+        onMouseEnter={show}
+        onMouseLeave={scheduleHide}
+        onMouseDown={(e) => e.stopPropagation()}
+        style={{ position: 'fixed', top: anchor?.top, right: anchor?.right, width: 280 }}
+        className="z-[130] dialog shadow-theme-lg p-3"
+      >
+        <div className="text-[10px] font-semibold uppercase tracking-wider text-theme-text-tertiary mb-2">Search syntax</div>
+        <div className="space-y-1.5">
+          {OPERATORS.map((op) => (
+            <div key={op.syntax} className="flex items-baseline gap-2">
+              <code className="shrink-0 rounded bg-theme-elevated border border-theme-border-light px-1.5 py-0.5 text-xs text-theme-text-primary">{op.syntax}</code>
+              <span className="text-xs text-theme-text-secondary">{op.syntax === 'kind:Event' && eventContentSearch ? 'search Event reasons and messages' : op.desc}</span>
+            </div>
+          ))}
+        </div>
+        <div className="mt-2.5 pt-2 border-t border-theme-border text-[11px] text-theme-text-tertiary">
+          Type <code className="text-theme-text-secondary">ns:</code> or <code className="text-theme-text-secondary">kind:</code> for value suggestions.
+        </div>
+      </PopoverSurface>
     </>
   )
 }

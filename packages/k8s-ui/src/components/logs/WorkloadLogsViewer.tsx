@@ -13,6 +13,7 @@ import type { WorkloadPodInfo } from '../../types'
 import { useToast } from '../ui/Toast'
 import { toneTextClass } from '../ui/status-tone'
 import { initContainerNames, initializingPodsNotice, containerRole, podContainerKey, viewMixesContainers, viewMixesPods, containerColumnWidth, unshownBlockingInitContainer } from '../../utils/workload-log-sources'
+import { PopoverSurface } from '../ui/PopoverSurface'
 
 export interface WorkloadRawLog {
   pod: string
@@ -443,47 +444,46 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
           <ChevronDown className="w-3 h-3" />
         </button>
 
-        {showPodFilter && (
-          <div className={`absolute top-full left-0 mt-1 w-64 ${palette.menuBg} border ${palette.border} rounded-lg shadow-lg z-50 max-h-64 overflow-y-auto`}>
-            <div className={`p-2 border-b ${palette.border}`}>
-              <button onClick={toggleAllPods} className={`text-xs ${palette.textAccent} hover:underline`}>
-                {pods.every(p => selectedPods.has(p.name)) ? 'Deselect all' : 'Select all'}
-              </button>
-            </div>
-            {pods.map(pod => {
-              const dotBg = palette.podColors[(podColorIndex.get(pod.name) ?? 0) % palette.podColors.length].bg
-              const primaryLabel = sourceLabels[pod.name] || pod.stepName || pod.name
-              const secondaryLabel = pod.stepName ? pod.name : ''
-              const stateLabel = pod.stepPhase || pod.phase || (pod.ready ? 'Ready' : 'Not Ready')
-              let readyColor: string
-              if (stateLabel === 'Failed' || stateLabel === 'Error') {
-                readyColor = isDark ? 'text-red-400' : 'text-red-700'
-              } else if (pod.ready || stateLabel === 'Succeeded') {
-                readyColor = isDark ? 'text-emerald-400' : 'text-emerald-700'
-              } else {
-                readyColor = isDark ? 'text-amber-400' : 'text-amber-700'
-              }
-              return (
-                <label key={pod.name} className={`flex items-center gap-2 px-3 py-2 ${palette.hoverBg}`}>
-                  <input
-                    type="checkbox"
-                    checked={selectedPods.has(pod.name)}
-                    onChange={() => togglePod(pod.name)}
-                    className={`w-3 h-3 rounded ${palette.borderLight} ${palette.elevatedBg} text-blue-500 focus:ring-blue-500 focus:ring-offset-0`}
-                  />
-                  <span className={`w-2 h-2 rounded-full ${dotBg}`} />
-                  <span className="min-w-0 flex-1">
-                    <span className={`block truncate text-xs ${palette.textPrimary}`}>{primaryLabel}</span>
-                    {secondaryLabel && <span className={`block truncate text-[10px] ${palette.textTertiary}`}>{secondaryLabel}</span>}
-                  </span>
-                  <span className={`text-xs ${readyColor}`}>
-                    {stateLabel}
-                  </span>
-                </label>
-              )
-            })}
+        <PopoverSurface open={showPodFilter} origin="top-left" className={`absolute top-full left-0 mt-1 w-64 ${palette.menuBg} border ${palette.border} rounded-lg shadow-lg z-50 max-h-64 overflow-y-auto`}>
+          <div className={`p-2 border-b ${palette.border}`}>
+            <button onClick={toggleAllPods} className={`text-xs ${palette.textAccent} hover:underline`}>
+              {pods.every(p => selectedPods.has(p.name)) ? 'Deselect all' : 'Select all'}
+            </button>
           </div>
-        )}
+          {/* The viewer renders with every log line; the list is built only while it shows. */}
+          {showPodFilter && pods.map(pod => {
+            const dotBg = palette.podColors[(podColorIndex.get(pod.name) ?? 0) % palette.podColors.length].bg
+            const primaryLabel = sourceLabels[pod.name] || pod.stepName || pod.name
+            const secondaryLabel = pod.stepName ? pod.name : ''
+            const stateLabel = pod.stepPhase || pod.phase || (pod.ready ? 'Ready' : 'Not Ready')
+            let readyColor: string
+            if (stateLabel === 'Failed' || stateLabel === 'Error') {
+              readyColor = isDark ? 'text-red-400' : 'text-red-700'
+            } else if (pod.ready || stateLabel === 'Succeeded') {
+              readyColor = isDark ? 'text-emerald-400' : 'text-emerald-700'
+            } else {
+              readyColor = isDark ? 'text-amber-400' : 'text-amber-700'
+            }
+            return (
+              <label key={pod.name} className={`flex items-center gap-2 px-3 py-2 ${palette.hoverBg}`}>
+                <input
+                  type="checkbox"
+                  checked={selectedPods.has(pod.name)}
+                  onChange={() => togglePod(pod.name)}
+                  className={`w-3 h-3 rounded ${palette.borderLight} ${palette.elevatedBg} text-blue-500 focus:ring-blue-500 focus:ring-offset-0`}
+                />
+                <span className={`w-2 h-2 rounded-full ${dotBg}`} />
+                <span className="min-w-0 flex-1">
+                  <span className={`block truncate text-xs ${palette.textPrimary}`}>{primaryLabel}</span>
+                  {secondaryLabel && <span className={`block truncate text-[10px] ${palette.textTertiary}`}>{secondaryLabel}</span>}
+                </span>
+                <span className={`text-xs ${readyColor}`}>
+                  {stateLabel}
+                </span>
+              </label>
+            )
+          })}
+        </PopoverSurface>
       </div>
 
       <ContainerSelect

@@ -13,6 +13,7 @@ import { Input } from '../ui/Input'
 import { MiddleEllipsis } from '../ui/MiddleEllipsis'
 import { StatusDot, type StatusTone } from '../ui/status-tone'
 import { useKeepInViewport } from '../../hooks/useKeepInViewport'
+import { PopoverSurface } from '../ui/PopoverSurface'
 
 export interface ClusterSwitcherItem {
   id: string
@@ -213,7 +214,7 @@ export const ClusterSwitcher = forwardRef<ClusterSwitcherHandle, ClusterSwitcher
     }
   }
 
-  const positionClass = align === 'right' ? 'right-0 origin-top-right' : 'left-0 origin-top-left'
+  const positionClass = align === 'right' ? 'right-0' : 'left-0'
 
   return (
     <div className={`relative ${className}`} ref={rootRef}>
@@ -289,165 +290,165 @@ export const ClusterSwitcher = forwardRef<ClusterSwitcherHandle, ClusterSwitcher
         <ChevronDown className={`w-3 h-3 shrink-0 transition-transform ${variant === 'segment' ? '' : 'ml-auto'} ${isOpen ? 'rotate-180' : ''}`} />
       </button>
 
-      {isOpen && (
-        <div
-          ref={menuRef}
-          className={`absolute top-full ${positionClass} mt-1 z-50 min-w-[280px] max-w-[420px] bg-theme-raised border border-theme-border-light rounded-lg shadow-xl overflow-hidden`}
-        >
-          {searchable && (
-            <div className="p-2 border-b border-theme-border">
-              <div className="relative">
-                <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-theme-text-tertiary" />
-                <Input
-                  ref={searchInputRef}
-                  value={search}
-                  onChange={e => setSearch(e.target.value)}
-                  onKeyDown={onSearchKeyDown}
-                  placeholder="Search clusters..."
-                  className="w-full bg-theme-field text-theme-text-primary text-xs rounded px-2 py-1.5 pl-7 pr-7 border border-theme-border-light focus:outline-none focus:ring-1 focus:ring-[var(--color-brand)] placeholder:text-theme-text-tertiary"
-                />
-                {search && (
-                  <button
-                    type="button"
-                    onClick={() => setSearch('')}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-theme-text-tertiary hover:text-theme-text-secondary"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
+      <PopoverSurface
+        open={isOpen}
+        origin={align === 'right' ? 'top-right' : 'top-left'}
+        ref={menuRef}
+        className={`absolute top-full ${positionClass} mt-1 z-50 min-w-[280px] max-w-[420px] bg-theme-raised border border-theme-border-light rounded-lg shadow-xl overflow-hidden`}
+      >
+        {searchable && (
+          <div className="p-2 border-b border-theme-border">
+            <div className="relative">
+              <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-theme-text-tertiary" />
+              <Input
+                ref={searchInputRef}
+                value={search}
+                onChange={e => setSearch(e.target.value)}
+                onKeyDown={onSearchKeyDown}
+                placeholder="Search clusters..."
+                className="w-full bg-theme-field text-theme-text-primary text-xs rounded px-2 py-1.5 pl-7 pr-7 border border-theme-border-light focus:outline-none focus:ring-1 focus:ring-[var(--color-brand)] placeholder:text-theme-text-tertiary"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-theme-text-tertiary hover:text-theme-text-secondary"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
-          )}
-
-          <div className="max-h-[400px] overflow-y-auto">
-            {flat.length === 0 ? (
-              <div className="px-3 py-6 text-center text-xs text-theme-text-tertiary">
-                {search ? `No clusters match "${search}"` : emptyText}
-              </div>
-            ) : (
-              groups.map((group, gi) => (
-                <div key={group.key || `g${gi}`}>
-                  {gi > 0 && <div className="border-t border-theme-border-light my-1" />}
-                  {showGroupHeaders && group.label && (
-                    <div className="px-3 py-1 bg-theme-elevated/60 border-b border-theme-border/60">
-                      <span className="text-[11px] text-theme-text-secondary font-semibold">
-                        {group.label}
-                      </span>
-                    </div>
-                  )}
-                  {group.items.map(item => {
-                    const idx = indexById.get(item.id) ?? -1
-                    const isCurrent = item.id === currentId
-                    return (
-                      <button
-                        type="button"
-                        key={item.id}
-                        data-highlighted={idx === highlightedIndex}
-                        onClick={() => select(item)}
-                        onMouseEnter={() => setHighlightedIndex(idx)}
-                        disabled={(isCurrent && !currentSelectable) || item.disabled}
-                        title={item.title}
-                        className={`
-                          w-full flex items-center gap-2 px-3 py-2 text-left transition-colors
-                          ${isCurrent
-                            ? `selection${currentSelectable ? ' cursor-pointer' : ''}`
-                            : idx === highlightedIndex
-                              ? 'bg-theme-hover cursor-pointer'
-                              : 'hover:bg-theme-hover cursor-pointer'}
-                          disabled:opacity-50
-                        `}
-                      >
-                        <div className="shrink-0 w-4 h-4 flex items-center justify-center">
-                          {isCurrent ? (
-                            <Check className="w-3.5 h-3.5 selection-text" />
-                          ) : showCurrentBullet ? (
-                            <div className="w-1.5 h-1.5 rounded-full bg-theme-text-tertiary/30" />
-                          ) : null}
-                        </div>
-                        {item.status && (
-                          <span className="shrink-0">
-                            <StatusDot tone={item.status} />
-                          </span>
-                        )}
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            {/* No tooltip on row names — each row already
-                                renders the raw context inline below the
-                                name (item.secondary), so the hover tooltip
-                                would just repeat what's already visible. */}
-                            <ClusterName
-                              name={item.name}
-                              noTooltip
-                              className={`text-sm font-medium flex-1 ${
-                                isCurrent
-                                  ? 'selection-text'
-                                  : item.disabled
-                                    ? 'text-theme-text-tertiary'
-                                    : 'text-theme-text-primary'
-                              }`}
-                            />
-                            {item.nameQualifier && (
-                              <span
-                                className="shrink-0 max-w-[120px] truncate text-xs font-normal text-theme-text-tertiary"
-                                title={item.nameQualifier}
-                              >
-                                {item.nameQualifier}
-                              </span>
-                            )}
-                            {item.badge && (
-                              <span className="shrink-0 text-[10px] text-theme-text-tertiary bg-theme-elevated px-1 rounded">
-                                {item.badge}
-                              </span>
-                            )}
-                          </div>
-                          {item.sourceLabel && (
-                            // Source chip lives on its own line under the
-                            // name so long folder paths get the full row
-                            // width to render via MiddleEllipsis. Inline
-                            // would steal width from the name and force
-                            // both to truncate.
-                            <div
-                              className="flex items-center gap-0.5 text-[10px] text-theme-text-tertiary opacity-80 mt-0.5"
-                              title={`From kubeconfig: ${item.sourceLabel}`}
-                            >
-                              <FolderOpen className="w-2.5 h-2.5 shrink-0" />
-                              <MiddleEllipsis text={item.sourceLabel} className="font-mono" />
-                            </div>
-                          )}
-                          {item.secondary && (
-                            <div
-                              className="text-[10px] text-theme-text-tertiary opacity-70 truncate mt-0.5"
-                              title={item.secondary}
-                            >
-                              {item.secondary}
-                            </div>
-                          )}
-                        </div>
-                      </button>
-                    )
-                  })}
-                </div>
-              ))
-            )}
           </div>
+        )}
 
-          {search && flat.length > 0 && flat.length < items.length && (
-            <div className="px-3 py-1.5 text-[10px] text-theme-text-tertiary border-t border-theme-border bg-theme-base">
-              {flat.length} of {items.length} clusters
+        <div className="max-h-[400px] overflow-y-auto">
+          {flat.length === 0 ? (
+            <div className="px-3 py-6 text-center text-xs text-theme-text-tertiary">
+              {search ? `No clusters match "${search}"` : emptyText}
             </div>
-          )}
-
-          {footerSlot && (
-            <div className="border-t border-theme-border bg-theme-base">{footerSlot}</div>
-          )}
-
-          {errorSlot && (
-            <div className="px-3 py-2 bg-red-500/10 border-t border-red-500/20">
-              {errorSlot}
-            </div>
+          ) : (
+            groups.map((group, gi) => (
+              <div key={group.key || `g${gi}`}>
+                {gi > 0 && <div className="border-t border-theme-border-light my-1" />}
+                {showGroupHeaders && group.label && (
+                  <div className="px-3 py-1 bg-theme-elevated/60 border-b border-theme-border/60">
+                    <span className="text-[11px] text-theme-text-secondary font-semibold">
+                      {group.label}
+                    </span>
+                  </div>
+                )}
+                {group.items.map(item => {
+                  const idx = indexById.get(item.id) ?? -1
+                  const isCurrent = item.id === currentId
+                  return (
+                    <button
+                      type="button"
+                      key={item.id}
+                      data-highlighted={idx === highlightedIndex}
+                      onClick={() => select(item)}
+                      onMouseEnter={() => setHighlightedIndex(idx)}
+                      disabled={(isCurrent && !currentSelectable) || item.disabled}
+                      title={item.title}
+                      className={`
+                        w-full flex items-center gap-2 px-3 py-2 text-left transition-colors
+                        ${isCurrent
+                          ? `selection${currentSelectable ? ' cursor-pointer' : ''}`
+                          : idx === highlightedIndex
+                            ? 'bg-theme-hover cursor-pointer'
+                            : 'hover:bg-theme-hover cursor-pointer'}
+                        disabled:opacity-50
+                      `}
+                    >
+                      <div className="shrink-0 w-4 h-4 flex items-center justify-center">
+                        {isCurrent ? (
+                          <Check className="w-3.5 h-3.5 selection-text" />
+                        ) : showCurrentBullet ? (
+                          <div className="w-1.5 h-1.5 rounded-full bg-theme-text-tertiary/30" />
+                        ) : null}
+                      </div>
+                      {item.status && (
+                        <span className="shrink-0">
+                          <StatusDot tone={item.status} />
+                        </span>
+                      )}
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          {/* No tooltip on row names — each row already
+                              renders the raw context inline below the
+                              name (item.secondary), so the hover tooltip
+                              would just repeat what's already visible. */}
+                          <ClusterName
+                            name={item.name}
+                            noTooltip
+                            className={`text-sm font-medium flex-1 ${
+                              isCurrent
+                                ? 'selection-text'
+                                : item.disabled
+                                  ? 'text-theme-text-tertiary'
+                                  : 'text-theme-text-primary'
+                            }`}
+                          />
+                          {item.nameQualifier && (
+                            <span
+                              className="shrink-0 max-w-[120px] truncate text-xs font-normal text-theme-text-tertiary"
+                              title={item.nameQualifier}
+                            >
+                              {item.nameQualifier}
+                            </span>
+                          )}
+                          {item.badge && (
+                            <span className="shrink-0 text-[10px] text-theme-text-tertiary bg-theme-elevated px-1 rounded">
+                              {item.badge}
+                            </span>
+                          )}
+                        </div>
+                        {item.sourceLabel && (
+                          // Source chip lives on its own line under the
+                          // name so long folder paths get the full row
+                          // width to render via MiddleEllipsis. Inline
+                          // would steal width from the name and force
+                          // both to truncate.
+                          <div
+                            className="flex items-center gap-0.5 text-[10px] text-theme-text-tertiary opacity-80 mt-0.5"
+                            title={`From kubeconfig: ${item.sourceLabel}`}
+                          >
+                            <FolderOpen className="w-2.5 h-2.5 shrink-0" />
+                            <MiddleEllipsis text={item.sourceLabel} className="font-mono" />
+                          </div>
+                        )}
+                        {item.secondary && (
+                          <div
+                            className="text-[10px] text-theme-text-tertiary opacity-70 truncate mt-0.5"
+                            title={item.secondary}
+                          >
+                            {item.secondary}
+                          </div>
+                        )}
+                      </div>
+                    </button>
+                  )
+                })}
+              </div>
+            ))
           )}
         </div>
-      )}
+
+        {search && flat.length > 0 && flat.length < items.length && (
+          <div className="px-3 py-1.5 text-[10px] text-theme-text-tertiary border-t border-theme-border bg-theme-base">
+            {flat.length} of {items.length} clusters
+          </div>
+        )}
+
+        {footerSlot && (
+          <div className="border-t border-theme-border bg-theme-base">{footerSlot}</div>
+        )}
+
+        {errorSlot && (
+          <div className="px-3 py-2 bg-red-500/10 border-t border-red-500/20">
+            {errorSlot}
+          </div>
+        )}
+      </PopoverSurface>
     </div>
   )
 })

@@ -106,7 +106,7 @@ web/src → (npm run build) → web/dist → (make embed) → internal/static/di
 `make help` lists every target — read the Makefile when uncertain. The day-to-day set: `make build` (frontend + embed + binary), `make restart` (full rebuild + restart) / `make restart-fe` (frontend + embed + restart), `make watch-backend` / `make watch-frontend` (Air :9280 + Vite :9273), `make test`, `make tsc`, `make lint` (`go vet` on both Go modules, the root and `pkg/`). `go run ./cmd/explorer --dev` serves the frontend from `web/dist` without the embed step. Web unit tests: `cd web && npm test`; the Playwright specs in `web/e2e` run separately (`npm run test:e2e:settings`).
 
 **Fast dev loop above all.** While iterating, run `make test-changed` (only the changed Go packages, tsc, and `vitest related` for changed frontend files) once per batch of fixes, not a full suite per edit. The full run happens once at the end, and CI on the pushed head is that run; run the full suite locally only for a branch CI won't test, such as a stacked PR. Don't run suites alongside other heavy work; a failure in an untouched file under load gets rerun alone before anyone debugs it. Details: `.claude/commands/qa.md`.
-- Always use `make test-changed` or `npm run tsc` (native TS 7, ~1.5s) — never raw `npx tsc` (slow TS 6) or `npm run lint` / `npx eslint` (broken/hangs; run `node web/scripts/check-no-native-title.mjs` for the title-attribute check).
+- Always use `make test-changed` or `npm run tsc` (native TS 7, ~1.5s) — never raw `npx tsc` (slow TS 6) or `npm run lint` / `npx eslint` (broken/hangs; run `node scripts/check-no-native-title.mjs` and `node scripts/check-floating-motion.mjs` in `web/` for the title-attribute and floating-panel checks).
 - When running Vitest concurrently across multiple git worktrees, do not symlink whole writable `node_modules` dirs between them (concurrent `.vite-temp` writes collide) — install per worktree or isolate `node_modules`.
 
 ### Visual Testing
@@ -288,7 +288,7 @@ Centralized `@layer components` classes in `theme/components.css` (Tailwind util
 - Buttons: `.btn-brand` — not hand-rolled `bg-blue-*`
 - Badges: `<Badge severity="...">` or `<Badge kind="...">` — never hand-write color strings
 - Shadows: `shadow-theme-sm/md/lg` — not raw Tailwind shadows
-- Motion: `<Collapse>` / `<CollapseChevron>` / `useDisclosure` for anything that expands in place; `useAnimatedUnmount(open, overlayExitMs(kind))` + `overlayTransitionStyle` for menus, dialogs, sheets. All timing comes from `packages/k8s-ui/src/utils/animation.ts` — never an inline duration or curve, never `open && (...)` for a disclosure, no native `<details>`. See DESIGN.md §7 Motion.
+- Motion: `<Collapse>` / `<CollapseChevron>` / `useDisclosure` for anything that expands in place; `<PopoverSurface open>` for menus and popovers; `useAnimatedUnmount(open, overlayExitMs(kind))` + `overlayTransitionStyle` for other overlays. All timing comes from `packages/k8s-ui/src/utils/animation.ts` — never an inline duration or curve, never `open && (...)` for a disclosure, no native `<details>`. See DESIGN.md §7 Motion.
 
 ### Printer columns (uncurated CRDs)
 

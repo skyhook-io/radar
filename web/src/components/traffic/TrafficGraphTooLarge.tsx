@@ -8,6 +8,7 @@ import { TrafficConnectionsTable } from './TrafficConnectionsTable'
 import { TrafficFocusSearch } from './TrafficFocusSearch'
 import type { TrafficGraphSelection } from './TrafficGraph'
 import { formatRate, namespaceOverBudget, type EndpointSummary, type NamespaceSummary, type TrafficFocus } from './trafficFilters'
+import { PopoverSurface } from '@skyhook-io/k8s-ui/components/ui/PopoverSurface'
 
 const count = (n: number, noun: string) => `${n.toLocaleString()} ${pluralNoun(n, noun)}`
 
@@ -87,33 +88,31 @@ export function TrafficGraphTooLarge(props: TrafficGraphTooLargeProps) {
                   >
                     Narrow to a namespace <ChevronDown className="h-3.5 w-3.5" />
                   </button>
-                  {pickerOpen && (
-                    <div className="absolute left-0 top-full z-50 mt-1 w-80 rounded-lg border border-theme-border bg-theme-raised p-2 shadow-theme-lg">
-                      <LargeClusterNamespacePicker
-                        namespaces={namespaces}
-                        ranked
-                        onSelect={ns => {
-                          setPickerOpen(false)
-                          onPickNamespace(ns)
-                        }}
-                        renderMeta={name => {
-                          const ns = statsByName.get(name)
-                          if (!ns) return null
-                          return (
-                            <span className="flex shrink-0 items-center gap-1.5 text-[10px] tabular-nums text-theme-text-tertiary">
-                              {ns.drops > 0 && <span className={SEVERITY_TEXT.error}>{ns.drops.toLocaleString()} dropped</span>}
-                              {ns.errors > 0 && <span className={SEVERITY_TEXT.error}>{isRateBased ? `${formatRate(ns.errors)}/s` : ns.errors.toLocaleString()} 5xx</span>}
-                              <span>{count(ns.endpoints, 'endpoint')}</span>
-                              {namespaceOverBudget(ns) && <span className={SEVERITY_TEXT.warning}>too large to map</span>}
-                            </span>
-                          )
-                        }}
-                      />
-                      <p className="mt-1 px-1 text-[10px] text-theme-text-tertiary">
-                        Sets the namespace for all of Radar. Traffic to and from other namespaces stays in view.
-                      </p>
-                    </div>
-                  )}
+                  <PopoverSurface open={pickerOpen} origin="top-left" className="absolute left-0 top-full z-50 mt-1 w-80 rounded-lg border border-theme-border bg-theme-raised p-2 shadow-theme-lg">
+                    <LargeClusterNamespacePicker
+                      namespaces={namespaces}
+                      ranked
+                      onSelect={ns => {
+                        setPickerOpen(false)
+                        onPickNamespace(ns)
+                      }}
+                      renderMeta={name => {
+                        const ns = statsByName.get(name)
+                        if (!ns) return null
+                        return (
+                          <span className="flex shrink-0 items-center gap-1.5 text-[10px] tabular-nums text-theme-text-tertiary">
+                            {ns.drops > 0 && <span className={SEVERITY_TEXT.error}>{ns.drops.toLocaleString()} dropped</span>}
+                            {ns.errors > 0 && <span className={SEVERITY_TEXT.error}>{isRateBased ? `${formatRate(ns.errors)}/s` : ns.errors.toLocaleString()} 5xx</span>}
+                            <span>{count(ns.endpoints, 'endpoint')}</span>
+                            {namespaceOverBudget(ns) && <span className={SEVERITY_TEXT.warning}>too large to map</span>}
+                          </span>
+                        )
+                      }}
+                    />
+                    <p className="mt-1 px-1 text-[10px] text-theme-text-tertiary">
+                      Sets the namespace for all of Radar. Traffic to and from other namespaces stays in view.
+                    </p>
+                  </PopoverSurface>
                 </div>
               )}
               <TrafficFocusSearch

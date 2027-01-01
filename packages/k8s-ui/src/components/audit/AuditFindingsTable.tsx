@@ -9,6 +9,7 @@ import { FilterPill } from '../ui/FilterPill'
 import { pluralize } from '../../utils/pluralize'
 import { SEVERITY_TEXT_CLASS } from '../checks/severity'
 import { Collapse, CollapseChevron, useDisclosure, disclosurePanelId } from '../ui/Collapse'
+import { PopoverSurface } from '../ui/PopoverSurface'
 
 const CATEGORIES = ['Security', 'Reliability', 'Efficiency'] as const
 const RAW_SEVERITIES = ['danger', 'warning'] as const
@@ -582,20 +583,18 @@ function ContextMenu({ items }: { items: ContextMenuItem[] }) {
       >
         <MoreHorizontal className="w-4 h-4" />
       </button>
-      {open && (
-        <div className="absolute right-0 top-full mt-1 min-w-48 bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50 py-1">
-          {items.map((item, i) => (
-            <button
-              key={i}
-              onClick={(e) => { e.stopPropagation(); item.onClick(); setOpen(false) }}
-              className="w-full text-left px-3 py-1.5 text-xs text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-hover transition-colors flex items-center gap-2"
-            >
-              <EyeOff className="w-3.5 h-3.5 shrink-0" />
-              {item.label}
-            </button>
-          ))}
-        </div>
-      )}
+      <PopoverSurface open={open} origin="top-right" className="absolute right-0 top-full mt-1 min-w-48 bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50 py-1">
+        {items.map((item, i) => (
+          <button
+            key={i}
+            onClick={(e) => { e.stopPropagation(); item.onClick(); setOpen(false) }}
+            className="w-full text-left px-3 py-1.5 text-xs text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-hover transition-colors flex items-center gap-2"
+          >
+            <EyeOff className="w-3.5 h-3.5 shrink-0" />
+            {item.label}
+          </button>
+        ))}
+      </PopoverSurface>
     </div>
   )
 }

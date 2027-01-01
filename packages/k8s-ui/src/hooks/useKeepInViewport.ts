@@ -1,4 +1,5 @@
 import { useLayoutEffect, useEffect, type RefObject } from 'react'
+import { prefersReducedMotion } from '../utils/animation'
 
 /** Keeps an open menu or popover horizontally inside the visible area: the
  *  viewport, narrowed by any ancestor that clips horizontally (a content
@@ -7,8 +8,8 @@ import { useLayoutEffect, useEffect, type RefObject } from 'react'
  *  screen a trigger near the edge pushes the menu out of view. After each
  *  layout, and on resize while open, this shifts the element back with the
  *  `translate` property (which moves it whichever side it's anchored to), and
- *  narrows it only if it can't fit. Don't use it on an element whose own
- *  motion animates `translate`: the inline value would override it.
+ *  narrows it only if it can't fit. A shifted menu gives up any `translate`
+ *  of its own, such as PopoverSurface's small slide; its scale and fade stay.
  *
  *  Runs after every render while `active`, so a menu whose content changes
  *  width (a filter narrowing a list) is re-measured. */
@@ -31,16 +32,29 @@ const sizedBy = new WeakMap<HTMLElement, { minWidth: string; maxWidth: string }>
 
 function keepInView(el: HTMLElement | null, margin: number): void {
   if (!el) return
-  // Measure and move with transitions off. Under reduced motion every
-  // element gets a near-zero transition on all properties, and a transitioned
-  // element reports its pre-change box in the same frame: a menu just moved
-  // from left 0 to its trigger still measured at 0, and was pushed off its
+  // This often runs in the frame a menu starts easing in. Let that start, then
+  // leave it alone: a zero duration, unlike `transition: none`, doesn't cut
+  // short what is already running. Under reduced motion nothing may start:
+  // there every property has a near-zero transition, and a menu just moved from
+  // left 0 to its trigger would still measure at 0 and be pushed off its
   // trigger by the margin.
-  const transition = el.style.transition
-  el.style.transition = 'none'
+  if (!prefersReducedMotion()) el.getBoundingClientRect()
+  const duration = el.style.transitionDuration
+  el.style.setProperty('transition-duration', '0s', 'important') // the reduced-motion rule is !important
   place(el, margin)
   el.getBoundingClientRect() // apply the move before transitions return
-  el.style.transition = transition
+  el.style.setProperty('transition-duration', duration)
+}
+
+/** The element's box without the scale a menu has while it eases in. */
+function fullSizeEdges(el: HTMLElement): { left: number; right: number } {
+  const { left, right, width } = el.getBoundingClientRect()
+  const { scale, transformOrigin } = getComputedStyle(el)
+  const factor = parseFloat(scale) || 1 // 'none' when it has no scale
+  // How far along the menu its fixed point is, 0 at the left edge and 1 at the right.
+  const fixed = (parseFloat(transformOrigin) || 0) / (el.offsetWidth || 1)
+  const missing = width / factor - width
+  return { left: left - fixed * missing, right: right + (1 - fixed) * missing }
 }
 
 function place(el: HTMLElement, margin: number): void {
@@ -55,14 +69,17 @@ function place(el: HTMLElement, margin: number): void {
   const room = boundRight - boundLeft
   // Only a menu that can't fit gets resized; otherwise the caller's own
   // minimum and maximum widths stand.
-  if (el.offsetWidth > room) {
+  // Radar Desktop zooms the page on Windows: bounds are in screen pixels, while
+  // an element's own widths and translate are in the page's.
+  const zoom = el.currentCSSZoom ?? 1
+  if (el.offsetWidth * zoom > room) {
     sizedBy.set(el, { minWidth: el.style.minWidth, maxWidth: el.style.maxWidth })
     el.style.minWidth = '0'
-    el.style.maxWidth = `${room}px`
+    el.style.maxWidth = `${room / zoom}px`
   }
-  const { left, right } = el.getBoundingClientRect()
+  const { left, right } = fullSizeEdges(el)
   const shift = keepInViewportShift(left, right, boundLeft, boundRight)
-  if (shift !== 0) el.style.translate = `${shift}px 0`
+  if (shift !== 0) el.style.translate = `${shift / zoom}px 0`
 }
 
 function visibleBounds(el: HTMLElement, margin: number): [number, number] {

@@ -243,7 +243,8 @@ describe('NamespacePicker Only button', () => {
   const checkbox = (ns: string) => row(ns).querySelector<HTMLInputElement>('input[type="checkbox"]')!
   const doneButton = () =>
     Array.from(document.querySelectorAll('button')).find(b => b.textContent === 'Done')!
-  const isOpen = () => document.querySelector('input[type="checkbox"]') !== null
+  // A closed dropdown stays in the DOM, inert, while it fades.
+  const isOpen = () => document.querySelector('input[type="checkbox"]:not([inert] *)') !== null
 
   it('puts an Only button on every row', async () => {
     await open()

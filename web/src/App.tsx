@@ -133,6 +133,7 @@ import {
   stripArchK8sHistoryState,
   type ArchK8sScope,
 } from './components/topology/architecture/archK8sScope'
+import { PopoverSurface } from '@skyhook-io/k8s-ui/components/ui/PopoverSurface'
 import { runArchZoomTransition } from './components/topology/architecture/archZoomTransition'
 import { type OmnibarHandle } from './components/ui/Omnibar'
 import { RadarOmnibar } from './components/ui/RadarOmnibar'
@@ -3709,36 +3710,36 @@ function GitHubStarButton() {
       </a>
 
       {/* Callout popover — synced with CLI star.json state */}
-      {showCallout && (
-        <div
-          ref={calloutRef}
-          className="absolute top-full right-0 mt-2 w-64 p-3 bg-theme-raised border border-theme-border rounded-lg shadow-lg z-50"
-        >
-          {/* Arrow */}
-          <div className="absolute -top-1.5 right-4 w-3 h-3 bg-theme-raised border-l border-t border-theme-border rotate-45" />
-          <p className="text-sm text-theme-text-primary mb-2">
-            Enjoying Radar? Show your support with a star!
-          </p>
-          <div className="flex items-center gap-2">
-            <a
-              href="https://github.com/skyhook-io/radar"
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={handleClick}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-yellow-500/15 text-yellow-500 hover:bg-yellow-500/25 rounded-md transition-colors"
-            >
-              <Star className="w-3.5 h-3.5" />
-              Star on GitHub
-            </a>
-            <button
-              onClick={handleDismiss}
-              className="px-2 py-1.5 text-xs text-theme-text-tertiary hover:text-theme-text-secondary transition-colors"
-            >
-              Maybe later
-            </button>
-          </div>
+      <PopoverSurface
+        open={showCallout}
+        origin="top-right"
+        ref={calloutRef}
+        className="absolute top-full right-0 mt-2 w-64 p-3 bg-theme-raised border border-theme-border rounded-lg shadow-lg z-50"
+      >
+        {/* Arrow */}
+        <div className="absolute -top-1.5 right-4 w-3 h-3 bg-theme-raised border-l border-t border-theme-border rotate-45" />
+        <p className="text-sm text-theme-text-primary mb-2">
+          Enjoying Radar? Show your support with a star!
+        </p>
+        <div className="flex items-center gap-2">
+          <a
+            href="https://github.com/skyhook-io/radar"
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={handleClick}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-yellow-500/15 text-yellow-500 hover:bg-yellow-500/25 rounded-md transition-colors"
+          >
+            <Star className="w-3.5 h-3.5" />
+            Star on GitHub
+          </a>
+          <button
+            onClick={handleDismiss}
+            className="px-2 py-1.5 text-xs text-theme-text-tertiary hover:text-theme-text-secondary transition-colors"
+          >
+            Maybe later
+          </button>
         </div>
-      )}
+      </PopoverSurface>
     </div>
   )
 }

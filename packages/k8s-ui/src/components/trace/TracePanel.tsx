@@ -4,6 +4,7 @@ import { Tooltip } from '../ui/Tooltip'
 import type { Trace, Finding, FindingSeverity, ProbeResult, ResourceRef, RouteResult, Coverage } from './types'
 import { Badge } from '../ui/Badge'
 import { StatusDot, type StatusTone } from '../ui/status-tone'
+import { PopoverSurface } from '../ui/PopoverSurface'
 
 export interface TracePanelProps {
   trace: Trace | undefined
@@ -348,35 +349,33 @@ function ProbeOptionsMenu({ probePath, onApplyProbePath }: { probePath?: string;
           <MoreHorizontal className="w-3.5 h-3.5" />
         </button>
       </Tooltip>
-      {open && (
-        <div className="absolute right-0 mt-1 z-20 w-72 rounded-lg border border-theme-border bg-theme-raised shadow-theme-lg p-1 text-xs">
-          {!editing ? (
-            <button type="button" onClick={() => setEditing(true)} className="w-full text-left px-2 py-1.5 rounded hover:bg-theme-hover flex items-center gap-2 text-theme-text-primary">
-              <Pencil className="w-3.5 h-3.5 shrink-0" /> Customize what we test…
-            </button>
-          ) : (
-            <div className="p-1.5 flex flex-col gap-2">
-              <div className="text-[10px] uppercase tracking-wide text-theme-text-tertiary">What to test</div>
-              <label className="text-theme-text-secondary">HTTP path to request</label>
-              <input
-                autoFocus
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') apply(); if (e.key === 'Escape') { setOpen(false); setEditing(false) } }}
-                placeholder="/"
-                className="px-2 py-1 rounded border border-theme-border bg-theme-well font-mono text-theme-text-primary"
-              />
-              <div className="text-[11px] text-theme-text-tertiary">
-                Method GET. A custom path applies to the reachability + in-cluster test; leave &ldquo;/&rdquo; and the in-cluster test uses each route&rsquo;s own declared path.
-              </div>
-              <div className="flex items-center justify-between pt-0.5">
-                <button type="button" onClick={() => setDraft('/')} className="text-theme-text-tertiary hover:text-theme-text-primary">Reset to /</button>
-                <button type="button" onClick={apply} className="btn-brand px-2.5 py-1 inline-flex items-center gap-1.5"><RefreshCw className="w-3 h-3" /> Apply &amp; run</button>
-              </div>
+      <PopoverSurface open={open} origin="top-right" className="absolute right-0 mt-1 z-20 w-72 rounded-lg border border-theme-border bg-theme-raised shadow-theme-lg p-1 text-xs">
+        {!editing ? (
+          <button type="button" onClick={() => setEditing(true)} className="w-full text-left px-2 py-1.5 rounded hover:bg-theme-hover flex items-center gap-2 text-theme-text-primary">
+            <Pencil className="w-3.5 h-3.5 shrink-0" /> Customize what we test…
+          </button>
+        ) : (
+          <div className="p-1.5 flex flex-col gap-2">
+            <div className="text-[10px] uppercase tracking-wide text-theme-text-tertiary">What to test</div>
+            <label className="text-theme-text-secondary">HTTP path to request</label>
+            <input
+              autoFocus
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') apply(); if (e.key === 'Escape') { setOpen(false); setEditing(false) } }}
+              placeholder="/"
+              className="px-2 py-1 rounded border border-theme-border bg-theme-well font-mono text-theme-text-primary"
+            />
+            <div className="text-[11px] text-theme-text-tertiary">
+              Method GET. A custom path applies to the reachability + in-cluster test; leave &ldquo;/&rdquo; and the in-cluster test uses each route&rsquo;s own declared path.
             </div>
-          )}
-        </div>
-      )}
+            <div className="flex items-center justify-between pt-0.5">
+              <button type="button" onClick={() => setDraft('/')} className="text-theme-text-tertiary hover:text-theme-text-primary">Reset to /</button>
+              <button type="button" onClick={apply} className="btn-brand px-2.5 py-1 inline-flex items-center gap-1.5"><RefreshCw className="w-3 h-3" /> Apply &amp; run</button>
+            </div>
+          </div>
+        )}
+      </PopoverSurface>
     </div>
   )
 }
