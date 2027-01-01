@@ -345,6 +345,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
 
     try {
       await rollbackWithProgress(
+        queryClient,
         helmNamespace,
         release.name,
         rollbackRevision,
@@ -508,6 +509,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
 
     try {
       await upgradeWithProgress(
+        queryClient,
         helmNamespace,
         release.name,
         versionToApply,

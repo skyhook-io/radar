@@ -2220,6 +2220,13 @@ function cachedContextName(queryClient: QueryClient): string | undefined {
     ?? queryClient.getQueryData<{ context: string }>(["connection-status"])?.context;
 }
 
+function onCurrentCluster(queryClient: QueryClient, resource: string): string {
+  const clusterId = /^\/c\/([^/]+)$/.exec(getBasename())?.[1];
+  const context = cachedContextName(queryClient);
+  const cluster = clusterId ?? (context && context !== "in-cluster" ? parseContextName(context).clusterName : undefined);
+  return cluster ? `${resource} on ${cluster}` : resource;
+}
+
 // Version check
 export type InstallMethod =
   "homebrew" | "krew" | "scoop" | "direct" | "desktop";
@@ -7935,6 +7942,7 @@ function streamHelmProgress(
 // When `values` is provided, the upgrade applies exactly those edited values
 // instead of carrying the release's prior values over blindly.
 export function upgradeWithProgress(
+  queryClient: QueryClient,
   namespace: string,
   name: string,
   version: string,
@@ -7955,7 +7963,7 @@ export function upgradeWithProgress(
   return streamHelmProgress(
     `${getApiBase()}/helm/releases/${namespace}/${name}/${sourceUpgrade ? "source/upgrade-stream" : "upgrade-stream"}?${params.toString()}`,
     options,
-    `${namespace}/${name}`,
+    onCurrentCluster(queryClient, `${namespace}/${name}`),
     onProgress,
     "Upgrade failed",
   ).then(() => {});
@@ -7963,6 +7971,7 @@ export function upgradeWithProgress(
 
 // Rollback a release with progress streaming via SSE
 export function rollbackWithProgress(
+  queryClient: QueryClient,
   namespace: string,
   name: string,
   revision: number,
@@ -7971,7 +7980,7 @@ export function rollbackWithProgress(
   return streamHelmProgress(
     `${getApiBase()}/helm/releases/${namespace}/${name}/rollback-stream?revision=${revision}`,
     { method: "POST" },
-    `${namespace}/${name}`,
+    onCurrentCluster(queryClient, `${namespace}/${name}`),
     onProgress,
     "Rollback failed",
   ).then(() => {});
@@ -8041,9 +8050,10 @@ export function useHelmApplyValues() {
     meta: {
       errorMessage: "Failed to apply values",
     },
-    onSuccess: (data: { failedDeletions?: HelmFailedDeletion[] }, variables) => {
+    onMutate: ({ namespace, name }) => onCurrentCluster(queryClient, `${namespace}/${name}`),
+    onSuccess: (data: { failedDeletions?: HelmFailedDeletion[] }, variables, release) => {
       if (data.failedDeletions) {
-        showFailedDeletions(`${variables.namespace}/${variables.name}`, data.failedDeletions);
+        showFailedDeletions(release, data.failedDeletions);
       } else {
         showApiSuccess("Values applied");
       }
@@ -8344,6 +8354,7 @@ export interface InstallProgressEvent {
 
 // Install a chart with progress streaming via SSE
 export function installChartWithProgress(
+  queryClient: QueryClient,
   req: InstallChartRequest,
   onProgress: (event: InstallProgressEvent) => void,
 ): Promise<HelmRelease> {
@@ -8354,7 +8365,7 @@ export function installChartWithProgress(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(req),
     },
-    `${req.namespace}/${req.releaseName}`,
+    onCurrentCluster(queryClient, `${req.namespace}/${req.releaseName}`),
     onProgress,
     "Install failed",
   ).then((event) => event.release as HelmRelease);
@@ -8431,11 +8442,7 @@ type GitOpsConnection = { apiBase: string; connectionId?: string };
 type GitOpsTargetVars = ArgoAppVars & { kind?: string; expectedConnection?: GitOpsConnection };
 
 function gitOpsRequestTarget(queryClient: QueryClient, { namespace, name, kind }: GitOpsTargetVars): string {
-  const clusterId = /^\/c\/([^/]+)$/.exec(getBasename())?.[1];
-  const context = cachedContextName(queryClient);
-  const cluster = clusterId ?? (context && context !== "in-cluster" ? parseContextName(context).clusterName : undefined);
-  const resource = `${kind ? pluralToKind(kind) : "Application"} ${namespace}/${name}`;
-  return cluster ? `${resource} on ${cluster}` : resource;
+  return onCurrentCluster(queryClient, `${kind ? pluralToKind(kind) : "Application"} ${namespace}/${name}`);
 }
 
 const GITOPS_PERMISSION_MAX_AGE = 120_000;

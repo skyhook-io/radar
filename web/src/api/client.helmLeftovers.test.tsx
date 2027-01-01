@@ -12,21 +12,32 @@ vi.mock('@skyhook-io/k8s-ui', async (original) => ({
 }))
 
 const { rollbackWithProgress, useHelmApplyValues } = await import('./client')
+const { setBasename } = await import('./config')
+
+let client: QueryClient
+const showCluster = (context: string) => client.setQueryData(['cluster-info'], { context })
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   toasts.notice.mockClear()
   toasts.success.mockClear()
+  client = new QueryClient()
+  showCluster('staging')
 })
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  setBasename('')
+})
 
 const budget = { kind: 'PodDisruptionBudget', apiVersion: 'policy/v1', namespace: 'shop', name: 'web-budget', error: 'forbidden' }
-const answer = (body: string) => vi.stubGlobal('fetch', vi.fn(async () => new Response(body)))
+const answer = (body: string) => vi.stubGlobal('fetch', vi.fn(async () => {
+  showCluster('production') // the tab switches while the change runs
+  return new Response(body)
+}))
 
-const rollback = () => rollbackWithProgress('shop', 'web', 1, () => {})
+const rollback = () => rollbackWithProgress(client, 'shop', 'web', 1, () => {})
 
 async function applyValues() {
-  const client = new QueryClient()
   let apply!: ReturnType<typeof useHelmApplyValues>['mutateAsync']
   function Probe() {
     apply = useHelmApplyValues().mutateAsync
@@ -46,7 +57,7 @@ it.each([
   await change()
   expect(toasts.notice).toHaveBeenCalledExactlyOnceWith(
     "Helm couldn't delete 1 resource",
-    "shop/web is updated and no longer includes:\n\nPodDisruptionBudget shop/web-budget: forbidden\n\nHelm won't try again, even on uninstall. If it's still there and nothing needs it, delete it or ask someone who can.",
+    "shop/web on staging is updated and no longer includes:\n\nPodDisruptionBudget shop/web-budget: forbidden\n\nHelm won't try again, even on uninstall. If it's still there and nothing needs it, delete it or ask someone who can.",
     'warning',
     { duration: 0 },
   )
@@ -67,4 +78,16 @@ it('lists every resource and leaves out the namespace of a cluster-wide one', as
   expect(title).toBe("Helm couldn't delete 12 resources")
   expect(detail).toContain('\nClusterRole role-0: forbidden\n')
   expect(detail).toContain('\nClusterRole role-11: forbidden\n')
+})
+
+it.each([
+  ['gke_acme_us-east1_staging', '', 'shop/web on staging is updated'],
+  ['in-cluster', '/c/staging-id', 'shop/web on staging-id is updated'],
+  ['in-cluster', '', 'shop/web is updated'],
+])('names the cluster of %s at "%s"', async (context, basename, text) => {
+  setBasename(basename)
+  showCluster(context)
+  answer(`data: ${JSON.stringify({ type: 'complete', failedDeletions: [budget] })}\n\n`)
+  await rollback()
+  expect(toasts.notice.mock.calls[0][1]).toContain(text)
 })
