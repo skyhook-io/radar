@@ -52,6 +52,7 @@ import {
   costWithheldScope,
   isCostDiscoveryPending,
 } from './source'
+import { TRANSITION_BAR } from '../../utils/animation'
 
 interface CostViewProps {
   onBack: () => void
@@ -313,16 +314,16 @@ function CostOverview({ onBack, onOpenResource }: CostViewProps) {
           </div>
           <div className="h-3 rounded-full overflow-hidden bg-theme-hover flex">
             <div
-              className="h-full bg-accent transition-all duration-300"
+              className={`h-full bg-accent ${TRANSITION_BAR}`}
               style={{ width: `${cpuPct}%` }}
             />
             <div
-              className="h-full bg-amber-500 transition-all duration-300"
+              className={`h-full bg-amber-500 ${TRANSITION_BAR}`}
               style={{ width: `${memPct}%` }}
             />
             {hasStorage && !storageUnknown && (
               <div
-                className="h-full bg-teal-500 transition-all duration-300"
+                className={`h-full bg-teal-500 ${TRANSITION_BAR}`}
                 style={{ width: `${storagePct}%` }}
               />
             )}

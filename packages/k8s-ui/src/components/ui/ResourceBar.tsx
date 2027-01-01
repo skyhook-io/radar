@@ -1,6 +1,7 @@
 import { clsx } from 'clsx'
 import { type ReactNode } from 'react'
 import { openTooltipOnKeyboardFocusOnly, Tooltip } from './Tooltip'
+import { TRANSITION_BAR } from '../../utils/animation'
 
 type ColorScheme = 'utilization' | 'count' | 'quiet'
 
@@ -71,7 +72,7 @@ export function ResourceTrack({
     <div className={clsx('relative', className)}>
       <div className={clsx('rounded-full border border-theme-border overflow-hidden', dashed ? 'border-dashed' : 'bg-theme-elevated', thin ? 'h-1' : 'h-1.5')}>
         <div
-          className={clsx('h-full rounded-full transition-[width] duration-300 ease-out', getBarColor(clampedPercent, colorScheme))}
+          className={clsx('h-full rounded-full', TRANSITION_BAR, getBarColor(clampedPercent, colorScheme))}
           style={{ width: `${clampedPercent}%` }}
         />
       </div>

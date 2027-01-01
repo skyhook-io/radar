@@ -40,6 +40,7 @@ import { actionSeverity, CapacityFreshness, capacityManagerLabel, coverageHasObs
 import { CertaintyGlyph, PageArtFrame } from "@skyhook-io/k8s-ui";
 import { Notice, ScreenEmptyState } from "../workspace/layout";
 import { ROW_HOVER, TABLE_HEAD, TABLE_WRAP, TBODY, TD, TH } from "../workspace/table";
+import { scrollBehavior } from "../../utils/animation";
 
 const EXPLAIN_CARDS: { term: string; body: string }[] = [
   {
@@ -457,7 +458,7 @@ export function CapacityOverview({
           linkLabel="View inventory ↓"
           onClick={() =>
             inventoryRef.current?.scrollIntoView({
-              behavior: "smooth",
+              behavior: scrollBehavior(),
               block: "start",
             })
           }
@@ -539,7 +540,7 @@ export function CapacityOverview({
             linkLabel="Inspect queues ↓"
             onClick={() =>
               kueueRef.current?.scrollIntoView({
-                behavior: "smooth",
+                behavior: scrollBehavior(),
                 block: "start",
               })
             }

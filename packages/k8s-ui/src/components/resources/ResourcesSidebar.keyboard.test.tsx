@@ -126,3 +126,20 @@ it('lets a destination that is a kind\'s list be pinned, and tells the host when
   expect(view).toHaveBeenCalledTimes(1)
   expect(chosen).toHaveBeenCalledTimes(1)
 })
+it('jumps to the chosen kind without gliding when the system asks for reduced motion', async () => {
+  const scroll = vi.fn()
+  Element.prototype.scrollIntoView = scroll
+  const normal = window.matchMedia
+  window.matchMedia = vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host)
+  const resources = ['Cluster', 'Pooler'].map((kind) => ({ group: 'postgresql.cnpg.io', version: 'v1', kind, name: `${kind.toLowerCase()}s`, namespaced: true, isCrd: true, verbs: ['list'] }))
+  const select = async (r: typeof resources[number]) => {
+    act(() => root.render(<ResourcesSidebar selectedKind={{ name: r.name, kind: r.kind, group: r.group }} onSelectedKindChange={() => {}} apiResources={resources} />))
+    await act(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+  }
+  await select(resources[0])
+  await select(resources[1])
+  window.matchMedia = normal
+  expect(scroll).toHaveBeenCalledTimes(2)
+  expect(scroll).not.toHaveBeenCalledWith(expect.objectContaining({ behavior: 'smooth' }))
+})

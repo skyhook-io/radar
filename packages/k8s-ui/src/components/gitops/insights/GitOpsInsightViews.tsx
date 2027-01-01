@@ -45,6 +45,7 @@ import {
 } from './insights-helpers'
 import { DriftPanel } from './DriftPanel'
 import { TABLE_DENSITY } from '../../ui/table-density'
+import { scrollBehavior } from '../../../utils/animation'
 
 const RESOURCE_COLUMNS = 'grid-cols-[minmax(0,1fr)_120px_120px_132px] @max-[900px]/gitops-resources:grid-cols-[minmax(0,1fr)_100px_100px_120px]'
 
@@ -1129,7 +1130,7 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
     const node = rowRefs.current.get(focusKey)
       ?? [...rowRefs.current.entries()].find(([k]) => k.slice(k.indexOf('/') + 1) === focusKey)?.[1]
     if (node) {
-      node.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      node.scrollIntoView({ behavior: scrollBehavior(), block: 'center' })
       scrolledFor.current = focusKey
     }
   }, [focusKey, search, statusFilters])

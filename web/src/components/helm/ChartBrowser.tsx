@@ -438,9 +438,10 @@ function RepoDropdownItem({ repo, isSelected, onSelect, onUpdate, isUpdating, ca
       </button>
       <Tooltip content={canUpdate ? "Update repository" : (cantUpdateReason ?? "Helm write permissions required")}>
       <button
+        aria-label="Update repository"
         onClick={(e) => { e.stopPropagation(); onUpdate() }}
         disabled={isUpdating || !canUpdate}
-        className="p-1 text-theme-text-tertiary hover:text-theme-text-primary opacity-0 group-hover:opacity-100 transition-opacity disabled:opacity-50 disabled:pointer-events-none"
+        className="p-1 text-theme-text-tertiary hover:text-theme-text-primary opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity disabled:opacity-50 disabled:pointer-events-none"
       >
         <RefreshCw className={clsx('w-3.5 h-3.5', isUpdating && 'animate-spin')} />
       </button>
@@ -496,7 +497,7 @@ function LocalChartCard({ chart, onSelect }: LocalChartCardProps) {
             )}
           </div>
         </div>
-        <ExternalLink className="w-4 h-4 text-theme-text-tertiary opacity-0 group-hover:opacity-100 shrink-0" />
+        <ExternalLink className="w-4 h-4 text-theme-text-tertiary opacity-0 transition-opacity group-hover:opacity-100 shrink-0" />
       </div>
       {chart.description && (
         <p className="mt-2 text-xs text-theme-text-secondary line-clamp-2">

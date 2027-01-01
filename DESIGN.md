@@ -343,6 +343,7 @@ One curve, a handful of durations, and a primitive per surface. All timing lives
 | Docked side panel that pushes the page (AI investigations) | `TRANSITION_SIDE_PANEL` on the panel, `sidePanelInsetTransition(property)` on everything that makes room for it | 300ms both ways, slide only. Both edges run one clock, so neither a gap nor an overlap opens between them. The page waits for a lazily loaded panel to mount, and follows the pointer with no transition while the edge is dragged |
 | Hover-revealed row action (row content that swaps for an action on hover / keyboard focus) | `HOVER_REVEAL_REST` on what it replaces, `HOVER_REVEAL_ACTION` on the overlay that brings the action in, `HOVER_REVEAL_HIT` on the control inside it, all in one `group` | `DURATION_HOVER_REVEAL_IN` 200ms after `HOVER_INTENT_DELAY` 60ms / `DURATION_HOVER_REVEAL_OUT` 120ms with no delay, 3px of travel. Slower than the menu clock to match Radar's 150–200ms hover effects; the delay stops actions rippling in as the pointer sweeps a long list. Only the control takes clicks, and only while shown |
 | Card that opens a page (Home cards) | `CARD_HOVER_LIFT` on the card with a hover border in its own tone, `CARD_HOVER_CHEVRON` on its chevron, in one `group`. A card whose body has its own links puts the `group` on its header and doesn't rise | 200ms on the UI curve: rises 2px onto `shadow-theme-lg`, settles back while pressed (100ms); the chevron slides 4px and takes the accent |
+| Bar whose fill follows a value (usage, progress, shares) | `TRANSITION_BAR` on the fill | 300ms on the UI curve |
 | Dock height, drawer↔fullscreen morph | `dockTransition`, `DURATION_DRAWER_MORPH`; whatever ends where the dock begins uses `useDockInsetTransition(property)` | Deliberately their own clocks — direct manipulation, not a reveal. The page makes room for the dock only once its code has loaded |
 
 The curve everywhere is `CSS_EASE` = `cubic-bezier(0.32, 0.72, 0, 1)` (fast out of the gate, gentle settle: the click reads as the cause of the motion and content is legible early).
@@ -362,7 +363,7 @@ The curve everywhere is `CSS_EASE` = `cubic-bezier(0.32, 0.72, 0, 1)` (fast out 
 - Modal: focus restore and scroll unlock happen at logical close, not after the exit.
 - A lazily loaded surface whose parent owns `useAnimatedUnmount` goes through `<LazyEntrance>` inside its Suspense boundary. The hook's clock starts at the click, so without it the first open appears already open once the code arrives.
 
-**Reduced motion** is an app-level policy in `web/src/index.css` (durations and delays → 0, every loop runs once, spinners exempt), not a per-class list. JS-coordinated motion checks `prefersReducedMotion()` and disposes at logical close.
+**Reduced motion** is an app-level policy in `web/src/index.css` (durations and delays → 0, every loop runs once, spinners exempt), not a per-class list. JS-coordinated motion checks `prefersReducedMotion()` and disposes at logical close. A scroll started from JS takes its behavior from `scrollBehavior()`, never a literal `'smooth'`.
 
 ## 8. Do's and Don'ts
 

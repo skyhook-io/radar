@@ -12,7 +12,7 @@ import {
 import type { DesktopUpdateState, VersionInfo } from '../../api/client'
 import { getApiBase } from '../../api/config'
 import { useToast } from './Toast'
-import { TRANSITION_MENU, overlayExitMs, overlayTransitionStyle } from '../../utils/animation'
+import { TRANSITION_MENU, overlayExitMs, overlayTransitionStyle, TRANSITION_BAR } from '../../utils/animation'
 import { useAnimatedUnmount } from '../../hooks/useAnimatedUnmount'
 import { IN_CLUSTER_UPGRADE_URL } from '../../utils/version'
 import { LAUNCH_NOTICE_DISMISSED_EVENT, launchNoticeHoldsCorner, launchPhase, resolveLaunch } from '../product-hunt/launchWindow'
@@ -451,7 +451,7 @@ function DesktopUpdateControls({
         <div className="mt-2 space-y-1">
           <div className="w-full bg-theme-elevated rounded-full h-1.5 overflow-hidden">
             <div
-              className="bg-accent h-full rounded-full transition-all duration-300"
+              className={`bg-accent h-full rounded-full ${TRANSITION_BAR}`}
               style={{ width: `${Math.round((progress ?? 0) * 100)}%` }}
             />
           </div>

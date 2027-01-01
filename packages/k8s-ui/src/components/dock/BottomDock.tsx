@@ -251,7 +251,8 @@ function TabButton({
           e.stopPropagation()
           onClose()
         }}
-        className="p-0.5 rounded opacity-0 group-hover:opacity-100 hover:bg-theme-hover"
+        aria-label={`Close ${tab.title}`}
+        className="p-0.5 rounded opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 hover:bg-theme-hover"
       >
         <X className="w-3 h-3" />
       </button>

@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
 import {
   DURATION_DISCLOSURE,
-  prefersReducedMotion as sharedPrefersReducedMotion,
+  prefersReducedMotion,
 } from "@skyhook-io/k8s-ui/utils/animation";
 
 // Shared Collapse runs DURATION_DISCLOSURE. Keep a small paint margin before
@@ -9,7 +9,6 @@ import {
 // timing change cannot leave this stale. Reduced-motion users get an immediate
 // disclosure and focus hand-off because Collapse disables motion.
 export const INVESTIGATION_DISCLOSURE_SETTLE_MS = DURATION_DISCLOSURE + 20;
-export const prefersReducedMotion = sharedPrefersReducedMotion;
 
 export function investigationDisclosureSettleDelay(
   reducedMotion: boolean,

@@ -36,6 +36,7 @@ import { executionDefinitionDiffers, executionDefinitionSummary, type ExecutionD
 import { batchRunHasContainerOutcome, batchRunNextStep, isFailedRunPhase, type BatchRunNextStep } from './batch-run-actions'
 import { JobSetAdmission } from './JobSetAdmission'
 import { runStateLabel } from './runState'
+import { scrollBehavior } from '../../utils/animation'
 
 const EMPTY_RUNS: WorkloadRun[] = []
 const SCHEDULED_KINDS = new Set(['CronJob', 'CronWorkflow', 'WorkflowTemplate', 'ClusterWorkflowTemplate', 'ScaledJob', 'JobSet'])
@@ -169,7 +170,7 @@ function BatchExecutionContent({ leadContent, kind, apiKind, namespace, name, re
   const selectedDetail = useRef<HTMLElement>(null)
   const scrollToSelection = useRef(false)
   const selectMember = (key: string) => {
-    if (key === selectedRunKey && selectedDetail.current) { selectedDetail.current.scrollIntoView({ behavior: 'smooth', block: 'start' }); return }
+    if (key === selectedRunKey && selectedDetail.current) { selectedDetail.current.scrollIntoView({ behavior: scrollBehavior(), block: 'start' }); return }
     scrollToSelection.current = true
     onSelectRun?.(key)
   }
@@ -238,7 +239,7 @@ function BatchExecutionContent({ leadContent, kind, apiKind, namespace, name, re
   )
   useEffect(() => {
     if (scrollToSelection.current && selectedRun && selectedDetail.current) {
-      selectedDetail.current.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      selectedDetail.current.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
       scrollToSelection.current = false
     }
   }, [selectedRun, selectedRunKey])

@@ -2,6 +2,7 @@ import { useState, useMemo, useCallback, useDeferredValue, useEffect, useRef } f
 import type { VirtuosoHandle } from 'react-virtuoso'
 import type { LogEntry } from './useLogBuffer'
 import { stripAnsi, escapeRegExp } from '../../utils/log-format'
+import { scrollBehavior } from '../../utils/animation'
 
 export type LogSearchMode = 'highlight' | 'only' | 'hide'
 
@@ -131,14 +132,14 @@ export function useLogSearch(
       virtuosoRef.current?.scrollToIndex({
         index,
         align: 'center',
-        behavior: 'smooth',
+        behavior: scrollBehavior(),
       })
     } else {
       const entryIndex = matchIndices[matchIdx]
       virtuosoRef.current?.scrollToIndex({
         index: entryIndex,
         align: 'center',
-        behavior: 'smooth',
+        behavior: scrollBehavior(),
       })
     }
   }, [entries, matchIndices, mode, filteredIndexById, virtuosoRef, onNavigate])
