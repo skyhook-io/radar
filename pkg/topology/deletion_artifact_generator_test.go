@@ -58,8 +58,8 @@ func TestPreviewDeletionArtifactGenerator(t *testing.T) {
 		resources   []string
 		contents    bool
 	}{
-		{name: "prunes namespaces", prune: true, inventory: recorded, resources: []string{"ExternalArtifact", "Namespace"}, contents: true},
-		{name: "a paused generator still prunes", prune: true, inventory: recorded, annotations: map[string]string{group + "/reconcile": "disabled"}, resources: []string{"ExternalArtifact", "Namespace"}, contents: true},
+		{name: "prunes namespaces", prune: true, inventory: recorded, resources: []string{"Namespace", "ExternalArtifact"}, contents: true},
+		{name: "a paused generator still prunes", prune: true, inventory: recorded, annotations: map[string]string{group + "/reconcile": "disabled"}, resources: []string{"Namespace", "ExternalArtifact"}, contents: true},
 		{name: "names namespaces the caller can't read", prune: true, inventory: recorded, access: namespacesDenied{}, resources: []string{"ExternalArtifact"}, contents: true},
 		{name: "keeps namespaces", inventory: recorded, resources: []string{"ExternalArtifact"}},
 		{name: "entry without a kind or namespace", inventory: []any{map[string]any{"name": "shared"}}, resources: []string{"ExternalArtifact"}},

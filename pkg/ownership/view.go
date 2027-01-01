@@ -458,7 +458,7 @@ func (v *View) Members(manager resourceid.Ref) MembersAnswer {
 // a GitOps manager, as Members reads a manager's.
 func (v *View) Recorded(subject resourceid.Ref, refs []resourceid.Ref) MembersAnswer {
 	a := MembersAnswer{Subject: v.subject(subject), Membership: MembersRecorded}
-	v.readMembers(&a, refs)
+	v.readMembers(&a, slices.SortedFunc(slices.Values(refs), compareRefs))
 	return a
 }
 

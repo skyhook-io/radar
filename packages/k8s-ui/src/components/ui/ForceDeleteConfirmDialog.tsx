@@ -88,6 +88,7 @@ export function ForceDeleteConfirmDialog({
   const profile = resourceData as { kind?: string; apiVersion?: string; spec?: { syncMode?: string } } | undefined
   const deletingPreview = profile && isApiGroup(profile.apiVersion, SVELTOS_CONFIG_GROUP) &&
     (profile.kind === 'Profile' || profile.kind === 'ClusterProfile') && profile.spec?.syncMode === 'DryRun'
+  const generator = resourceData as { spec?: { managedNamespaces?: { prune?: boolean } } } | undefined
   const orphaning = cascadeDetail?.propagation === 'Orphan' && !forceDelete
   const isNamespace = resourceKind.toLowerCase() === 'namespace'
   const isCRD = ['customresourcedefinition', 'customresourcedefinitions'].includes(resourceKind.toLowerCase())
@@ -154,7 +155,7 @@ export function ForceDeleteConfirmDialog({
           <p className="text-xs text-theme-text-secondary">This preview is partial: Radar may not collect or you may not be allowed to read all dependents. Additional resources may be deleted.</p>
         ) : null}
         {!cascadeLoading && !cascadePreviewFailed && cascadeDetail?.controllerTeardown && (
-          <ControllerTeardownNotice teardown={cascadeDetail.controllerTeardown} force={forceDelete} />
+          <ControllerTeardownNotice teardown={cascadeDetail.controllerTeardown} force={forceDelete} prunesNamespaces={generator?.spec?.managedNamespaces?.prune === true} />
         )}
 
         {!cascadeLoading && !cascadePreviewFailed && cascadeRootResolved === false && (
@@ -202,7 +203,7 @@ function optOut(teardown: NonNullable<CascadeDetail['controllerTeardown']>): str
   return undefined
 }
 
-function ControllerTeardownNotice({ teardown, force }: { teardown: NonNullable<CascadeDetail['controllerTeardown']>; force: boolean }) {
+function ControllerTeardownNotice({ teardown, force, prunesNamespaces }: { teardown: NonNullable<CascadeDetail['controllerTeardown']>; force: boolean; prunesNamespaces: boolean }) {
   const resources = teardown.resources ?? []
   const destinationNotice = teardown.destination === 'remote'
     ? 'This controller targets a destination Radar cannot confirm is this cluster. Radar cannot list what it will delete there.'
@@ -238,12 +239,12 @@ function ControllerTeardownNotice({ teardown, force }: { teardown: NonNullable<C
     : teardown.action === 'uninstall'
       ? ` Helm skips manifest documents marked ${optOutAnnotation}; deleting their Namespace, CRD, or owner can still remove them.`
       : teardown.controller === 'source-watcher'
-        ? ` It keeps namespaces marked ${optOutAnnotation}.`
+        ? prunesNamespaces ? ` It keeps namespaces marked ${optOutAnnotation}.` : ''
         : ` ${teardown.controller} skips resources marked ${optOutAnnotation}; deleting their Namespace, CRD, or owner can still remove them.`
   const deletes = teardown.action === 'uninstall'
     ? 'Helm uninstalls resources in its stored release manifest'
     : teardown.controller === 'source-watcher'
-      ? 'source-watcher deletes the artifacts it generated and the namespaces it prunes'
+      ? `source-watcher deletes the artifacts it generated${prunesNamespaces ? ' and the namespaces it prunes' : ''}`
       : `${teardown.controller} deletes what its own inventory records`
   return (
     <CascadeDependentsList
