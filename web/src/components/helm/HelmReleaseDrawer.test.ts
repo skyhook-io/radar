@@ -6,7 +6,7 @@ import { NavCustomizationProvider } from '../../context/NavCustomization'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 import { controllerManagedText, otherController, releaseControllerOf } from './releaseController'
-import { HelmReleaseDrawer, DEFAULT_SHOW_EFFECTIVE_VALUES, effectiveHelmStorageNamespace, isUpgradeSourceIssueActionable, upgradePickerVersions } from './HelmReleaseDrawer'
+import { HelmReleaseDrawer, DEFAULT_SHOW_EFFECTIVE_VALUES, effectiveHelmStorageNamespace, getUpgradeSourceIssueLabel, isUpgradeSourceIssueActionable, upgradePickerVersions } from './HelmReleaseDrawer'
 
 describe('Helm values view', () => {
   it('opens on user overrides', () => {
@@ -109,9 +109,10 @@ const drawer = vi.hoisted(() => ({
   stuck: false,
   error: null as Error | null,
   rollback: vi.fn(),
+  upgrade: { updateAvailable: true, latestVersion: '3.4.5' } as Record<string, unknown>,
 }))
 
-vi.mock('./TrackChartSourceDialog', () => ({ TrackChartSourceDialog: () => null }))
+vi.mock('./TrackChartSourceDialog', () => ({ TrackChartSourceDialog: ({ open }: { open: boolean }) => (open ? 'chart source dialog' : null) }))
 
 vi.mock('../../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/client')>()),
@@ -131,7 +132,7 @@ vi.mock('../../api/client', async (importOriginal) => ({
   useRadarFeature: () => ({ support: 'supported' }),
   useHelmManifest: () => ({}),
   useHelmValues: () => ({}),
-  useHelmUpgradeInfo: () => ({ data: { updateAvailable: true, latestVersion: '3.4.5' } }),
+  useHelmUpgradeInfo: () => ({ data: drawer.upgrade }),
   useHelmReleaseVersions: () => ({}),
   useHelmSourceVersions: () => ({}),
   useHelmUninstall: () => ({}),
@@ -176,6 +177,47 @@ describe('Sveltos delivery', () => {
       expect(Array.from(document.querySelectorAll('button')).some(button => button.textContent?.includes('3.4.5'))).toBe(!active)
     } finally {
       act(() => root.unmount())
+    }
+  })
+})
+
+describe('chart source badge', () => {
+  const show = (allowed: boolean, check: (badge: HTMLElement) => void) => {
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    const upgrade = drawer.upgrade
+    drawer.allowed = allowed
+    drawer.upgrade = { updateAvailable: false, error: 'chart source is not tracked', sourceIssue: 'untracked' }
+    try {
+      act(() => root.render(createElement(QueryClientProvider, { client: new QueryClient() },
+        createElement(MemoryRouter, {}, createElement(HelmReleaseDrawer, { release: { name: 'web', namespace: 'apps' }, onClose: vi.fn() })),
+      )))
+      check([...document.querySelectorAll<HTMLElement>('.badge')].find((el) => el.textContent?.includes('chart source'))!)
+    } finally {
+      act(() => root.unmount())
+      drawer.allowed = true
+      drawer.upgrade = upgrade
+    }
+  }
+
+  it('says what to do and opens the source picker for someone who can choose', () => {
+    show(true, (badge) => {
+      expect(badge.textContent).toBe('choose chart source')
+      expect(document.body.textContent).not.toContain('chart source dialog')
+      act(() => badge.click())
+      expect(document.body.textContent).toContain('chart source dialog')
+    })
+  })
+
+  it('states the fact as plain text for someone who can’t', () => {
+    show(false, (badge) => {
+      expect(badge.tagName).toBe('SPAN')
+      expect(badge.textContent).toBe('chart source unknown')
+    })
+  })
+
+  it('never tells a reader to choose or confirm', () => {
+    for (const issue of ['untracked', 'ambiguous_repository', 'ambiguous_source', 'source_change_required', 'source_confirmation_required', 'source_unavailable', 'repo_index_error'] as const) {
+      expect(getUpgradeSourceIssueLabel(issue, false)).not.toMatch(/^(choose|confirm) /)
     }
   })
 })

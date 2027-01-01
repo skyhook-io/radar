@@ -70,42 +70,39 @@ function getUpgradeSourceIssue(upgradeInfo: UpgradeInfo): UpgradeSourceIssue | u
   return upgradeInfo.sourceIssue
 }
 
-function getUpgradeSourceIssueLabel(issue: UpgradeSourceIssue) {
+// Someone who can't choose the source gets the fact, not the instruction.
+export function getUpgradeSourceIssueLabel(issue: UpgradeSourceIssue, canChoose: boolean) {
   switch (issue) {
     case 'release_changing': return 'Helm operation in progress'
-    case 'source_confirmation_required': return 'confirm chart source'
-    case 'source_change_required': return 'choose chart source'
-    case 'repo_index_error':
-      return 'upgrade source blocked'
+    case 'source_confirmation_required': return canChoose ? 'confirm chart source' : 'chart source not confirmed'
+    case 'repo_index_error': return 'chart repo index failed'
+    case 'source_unavailable': return 'chart source unavailable'
+    case 'source_change_required':
     case 'ambiguous_repository':
-      return 'upgrade source ambiguous'
     case 'ambiguous_source':
-      return 'upgrade source ambiguous'
-    case 'source_unavailable':
-      return 'recorded source unavailable'
     case 'untracked':
-      return 'upgrade source not tracked'
+      return canChoose ? 'choose chart source' : 'chart source unknown'
   }
 }
 
-function getUpgradeSourceIssueTooltip(issue: UpgradeSourceIssue, error: string | undefined, canHelmWrite: boolean, disabledReason: string | undefined) {
-  if (!canHelmWrite) {
-    return disabledReason ?? error ?? 'Helm actions are disabled.'
+function getUpgradeSourceIssueTooltip(issue: UpgradeSourceIssue, canChoose: boolean, disabledReason: string | undefined) {
+  if (issue === 'release_changing') return 'Wait for the current Helm operation to finish.'
+  if (!canChoose) {
+    return ['Radar can’t look for updates until this release’s chart source is settled.', disabledReason].filter(Boolean).join(' ')
   }
   switch (issue) {
-    case 'release_changing': return 'Wait for the current Helm operation to finish.'
     case 'source_confirmation_required': return 'Verify the recorded source, or select a source for the next upgrade.'
     case 'source_change_required': return 'The previous chart change failed. Select a source and preview again.'
     case 'repo_index_error':
       return 'A configured Helm repo index failed. Fix or refresh that repo, or register an OCI prefix if this chart came from OCI.'
     case 'ambiguous_repository':
-      return 'Select the original chart source, or choose a source for the next upgrade.'
+      return 'More than one configured repository has this chart. Choose the one it came from so Radar can look for updates.'
     case 'ambiguous_source':
-      return 'Multiple configured sources match this chart. Select the original source explicitly.'
+      return 'More than one configured source matches this chart. Choose the one it came from so Radar can look for updates.'
     case 'source_unavailable':
       return 'The recorded source is not configured or cannot verify the installed chart version on this Radar installation.'
     case 'untracked':
-      return "Radar can't tell where this chart was installed from. Register an OCI chart source to track upgrades."
+      return 'Helm doesn’t record which repository a chart came from. Choose the source so Radar can look for updates.'
   }
 }
 
@@ -648,31 +645,28 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
                   source via GitOps
                 </span>
                 </Tooltip>
-              ) : upgradeSourceIssue && !isUpgradeSourceIssueActionable(upgradeSourceIssue) ? (
-                <Tooltip content={getUpgradeSourceIssueTooltip(upgradeSourceIssue, upgradeInfo.error, canHelmWrite, helmActReason)}>
+              ) : upgradeSourceIssue && (!canHelmWrite || !isUpgradeSourceIssueActionable(upgradeSourceIssue)) ? (
+                <Tooltip content={getUpgradeSourceIssueTooltip(upgradeSourceIssue, canHelmWrite, helmActReason)}>
                 <span className="badge bg-theme-hover/50 text-theme-text-secondary">
                   <Link2 className="w-3 h-3" />
-                  {getUpgradeSourceIssueLabel(upgradeSourceIssue)}
+                  {getUpgradeSourceIssueLabel(upgradeSourceIssue, canHelmWrite)}
                 </span>
                 </Tooltip>
-              ) : isUpgradeSourceIssueActionable(upgradeSourceIssue) ? (
-                <Tooltip content={getUpgradeSourceIssueTooltip(upgradeSourceIssue, upgradeInfo.error, canHelmWrite, helmActReason)}>
+              ) : upgradeSourceIssue ? (
+                <Tooltip content={getUpgradeSourceIssueTooltip(upgradeSourceIssue, canHelmWrite, helmActReason)}>
                 <button
-                  onClick={() => canHelmWrite && setShowTrackSource(true)}
-                  disabled={!canHelmWrite}
-                  className={clsx(
-                    'badge transition-colors disabled:pointer-events-none bg-theme-hover/50 text-theme-text-secondary',
-                    canHelmWrite ? 'hover:bg-theme-hover cursor-pointer' : 'opacity-50 cursor-not-allowed'
-                  )}
+                  type="button"
+                  onClick={() => setShowTrackSource(true)}
+                  className="badge cursor-pointer bg-theme-hover/50 text-theme-text-secondary transition-colors hover:bg-theme-hover"
                 >
                   <Link2 className="w-3 h-3" />
-                  {getUpgradeSourceIssueLabel(upgradeSourceIssue)}
+                  {getUpgradeSourceIssueLabel(upgradeSourceIssue, canHelmWrite)}
                 </button>
                 </Tooltip>
               ) : (
                 <Tooltip content={upgradeInfo.error}>
                 <span className="badge bg-theme-hover/50 text-theme-text-secondary">
-                  upgrade source unresolved
+                  chart source unresolved
                 </span>
                 </Tooltip>
               )
