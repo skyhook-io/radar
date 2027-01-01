@@ -35,9 +35,9 @@ func TestRedactCloudInit(t *testing.T) {
 		"documents with CRLF": `{"apiVersion":"v1","kind":"ConfigMap","data":{"a":` + quote("a: 1\r\n---\r\ncloudInitNoCloud:\r\n  userData: SENTINEL\r\n") +
 			`,"b":` + quote("a: 1\n--- # VM\ncloudInitNoCloud:\n  userData: SENTINEL") + `,"c":` + yamlText(t, template) + `}}`,
 		"one-line chart template": `{"apiVersion":"v1","kind":"ConfigMap","data":{"a":` + quote("{{ if .x }}cloudInitNoCloud: {userData: SENTINEL}{{ end }}") + `,"b":` + yamlText(t, template) + `}}`,
-		"list of texts":  `{"apiVersion":"argoproj.io/v1alpha1","kind":"Application","spec":{"patches":[` + yamlText(t, template) + `]}}`,
-		"chart template": `{"apiVersion":"v1","kind":"ConfigMap","data":{"a":` + quote("{{ if .x }}\ncloudInitNoCloud:\n  userData: SENTINEL\n{{ end }}") + `,"b":` + yamlText(t, template) + `}}`,
-		"foreign group":  `{"apiVersion":"kro.run/v1alpha1","kind":"ResourceGraphDefinition","spec":{"resources":[{"template":` + template + `}]}}`,
+		"list of texts":           `{"apiVersion":"argoproj.io/v1alpha1","kind":"Application","spec":{"patches":[` + yamlText(t, template) + `]}}`,
+		"chart template":          `{"apiVersion":"v1","kind":"ConfigMap","data":{"a":` + quote("{{ if .x }}\ncloudInitNoCloud:\n  userData: SENTINEL\n{{ end }}") + `,"b":` + yamlText(t, template) + `}}`,
+		"foreign group":           `{"apiVersion":"kro.run/v1alpha1","kind":"ResourceGraphDefinition","spec":{"resources":[{"template":` + template + `}]}}`,
 		// The live object moved its cloud-init to a Secret; the applied copy hasn't.
 		"old applied copy": `{"apiVersion":"kubevirt.io/v1","kind":"VirtualMachine","metadata":{"annotations":{"kubectl.kubernetes.io/last-applied-configuration":"SENTINEL"}},
 			"spec":{"template":{"spec":{"volumes":[{"cloudInitNoCloud":{"secretRef":{"name":"keep-a-secret"}}},{"persistentVolumeClaim":{"claimName":"keep-a-claim"}}]}}}}`,
