@@ -2,6 +2,7 @@ package issues
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -57,7 +58,8 @@ func isAdmissionWebhookBackendService(issue Issue) bool {
 	if issue.Source != SourceProblem || issue.Kind != "Service" {
 		return false
 	}
-	if issue.Fingerprint == k8s.NoReadyEndpointsFingerprint || issue.Fingerprint == k8s.ScaledToZeroFingerprint {
+	if issue.Fingerprint == k8s.NoReadyEndpointsFingerprint || issue.Fingerprint == k8s.ScaledToZeroFingerprint ||
+		issue.Fingerprint == k8s.DaemonSetNoNodesFingerprint {
 		return true
 	}
 	return issue.Reason == k8s.SelectorMatchesNoPodsReason || issue.Reason == k8s.SelectorMatchesOnlyCompletedPodsReason
@@ -69,23 +71,12 @@ func isMissingAdmissionWebhookBackend(issue Issue) bool {
 }
 
 func elevateAdmissionWebhookBackendSeverity(issues []Issue, p Provider) []Issue {
-	provider, ok := p.(admissionWebhookContextProvider)
-	if !ok {
-		return issues
-	}
 	for idx := range issues {
 		issue := &issues[idx]
 		if !isAdmissionWebhookBackendService(*issue) {
 			continue
 		}
-		failClosed := false
-		for _, ref := range provider.AdmissionWebhookRefsForService(issue.Namespace, issue.Name) {
-			if ref.FailurePolicy == "Fail" {
-				failClosed = true
-				break
-			}
-		}
-		if !failClosed {
+		if !backsFailClosedWebhook(p, issue.Namespace, issue.Name) {
 			continue
 		}
 		issue.Severity = SeverityCritical
@@ -97,6 +88,16 @@ func elevateAdmissionWebhookBackendSeverity(issues []Issue, p Provider) []Issue 
 		}
 	}
 	return issues
+}
+
+func backsFailClosedWebhook(p Provider, namespace, name string) bool {
+	provider, ok := p.(admissionWebhookContextProvider)
+	if !ok {
+		return false
+	}
+	return slices.ContainsFunc(provider.AdmissionWebhookRefsForService(namespace, name), func(ref AdmissionWebhookRef) bool {
+		return ref.FailurePolicy == "Fail"
+	})
 }
 
 type nodeBlastRadiusProvider interface {

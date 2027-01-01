@@ -186,6 +186,16 @@ type ScanResults struct {
 	// needs. Omitted from the raw scan the Hub fan-out consumes: the Hub
 	// recomputes the rollup itself after applying org Checks policy.
 	GroupedChecks []checks.Check `json:"groupedChecks,omitempty"`
+	// IdleServices pass serviceNoMatchingPods although they have no endpoints,
+	// so a view can say so instead of showing them as serving.
+	IdleServices []IdleService `json:"idleServices,omitempty"`
+}
+
+// IdleService is a Service that selects no Pods because no node matches the
+// DaemonSet behind it.
+type IdleService struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
 }
 
 // ResourceGroup aggregates findings for a single resource.

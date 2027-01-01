@@ -182,7 +182,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   const auditBadges = useMemo(() => {
     if (checksDisabled || !selectedKind || !audit.data?.findings) return undefined
     const wantGroup = selectedKind.group
-    const map: Record<string, { danger: number; warning: number; messages: AuditBadgeMessage[] }> = {}
+    const map: Record<string, { danger: number; warning: number; messages: AuditBadgeMessage[]; noMatchingNodes?: boolean }> = {}
     for (const f of audit.data.findings) {
       if (f.kind !== selectedKindCanonical || (f.group ?? '') !== wantGroup) continue
       if (!isBadgeWorthy(f, audit.data.checks)) continue
@@ -196,8 +196,13 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
     for (const cur of Object.values(map)) {
       cur.messages.sort((a, b) => (a.severity === 'danger' ? 0 : 1) - (b.severity === 'danger' ? 0 : 1))
     }
+    if (selectedKindCanonical === 'Service' && !wantGroup) {
+      for (const s of audit.data.idleServices ?? []) {
+        map[`${s.namespace}/${s.name}`] ??= { danger: 0, warning: 0, messages: [], noMatchingNodes: true }
+      }
+    }
     return map
-  }, [checksDisabled, audit.data?.findings, audit.data?.checks, selectedKind, selectedKindCanonical])
+  }, [checksDisabled, audit.data, selectedKind, selectedKindCanonical])
 
   const selectedCountKey = selectedKind && selectedKindCanonical
     ? resourceCountKey({ ...selectedKind, kind: selectedKindCanonical })

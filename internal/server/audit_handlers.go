@@ -199,10 +199,12 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 type auditBadges struct {
 	Findings []bp.Finding            `json:"findings"`
 	Checks   map[string]bp.CheckMeta `json:"checks"`
+	// IdleServices have no endpoints because no node matches their DaemonSet.
+	IdleServices []bp.IdleService `json:"idleServices,omitempty"`
 }
 
 func auditBadgesResponse(results *bp.ScanResults) auditBadges {
-	out := auditBadges{Findings: []bp.Finding{}, Checks: map[string]bp.CheckMeta{}}
+	out := auditBadges{Findings: []bp.Finding{}, Checks: map[string]bp.CheckMeta{}, IdleServices: results.IdleServices}
 	for _, f := range results.Findings {
 		meta, ok := results.Checks[f.CheckID]
 		if !ok || !meta.BadgeWorthy {

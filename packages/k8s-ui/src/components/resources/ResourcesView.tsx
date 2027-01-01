@@ -91,6 +91,7 @@ import {
   getServiceExternalIP,
   getServiceSelector,
   getServiceEndpointsStatus,
+  NO_MATCHING_NODES,
   getIngressHosts,
   getIngressClass,
   hasIngressTLS,
@@ -4001,7 +4002,7 @@ interface ResourcesViewData {
   operationalIssues?: Record<string, Issue>
   /** Cluster Audit findings keyed by "namespace/name". Raw compatibility
    *  counts render danger as High and warning as Medium. */
-  auditBadges?: Record<string, { danger: number; warning: number; messages?: AuditBadgeMessage[] }>
+  auditBadges?: Record<string, { danger: number; warning: number; messages?: AuditBadgeMessage[]; noMatchingNodes?: boolean }>
   onOpenLogs?: (params: { namespace: string; podName: string; containers: string[]; containerName?: string; initContainers?: string[] }) => void
   onOpenWorkloadLogs?: (params: { namespace: string; workloadKind: string; workloadName: string }) => void
 }
@@ -4077,7 +4078,7 @@ interface ResourcesViewProps {
   operationalIssues?: Record<string, Issue>
   /** Cluster Audit findings keyed by "namespace/name". Raw compatibility
    *  counts render danger as High and warning as Medium. */
-  auditBadges?: Record<string, { danger: number; warning: number; messages?: AuditBadgeMessage[] }>
+  auditBadges?: Record<string, { danger: number; warning: number; messages?: AuditBadgeMessage[]; noMatchingNodes?: boolean }>
   // Pinned kinds
   pinned?: Array<{ name: string; kind: string; group: string }>
   togglePin?: (kind: { name: string; kind: string; group: string }) => void
@@ -10188,6 +10189,13 @@ function ServiceCell({ resource, column }: { resource: any; column: string }) {
           <span className={clsx('badge', flagged.danger > 0 ? 'status-alert' : 'status-degraded')}>
             No endpoints
           </span>
+        )
+      }
+      if (flagged?.noMatchingNodes) {
+        return (
+          <Tooltip content="No endpoints: no node currently matches the DaemonSet that runs this Service's pods.">
+            <span className={clsx('badge', healthColors.neutral)}>{NO_MATCHING_NODES}</span>
+          </Tooltip>
         )
       }
       const { status, color } = getServiceEndpointsStatus(resource)

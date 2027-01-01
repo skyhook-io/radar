@@ -3487,3 +3487,24 @@ func TestPodsDependingOnSecretProducerSealedSecret(t *testing.T) {
 		t.Fatalf("resolver should find the pod referencing the produced Secret, got %+v", pods)
 	}
 }
+
+func TestIdleDaemonSetServiceIsAnIssueOnlyBehindFailClosedWebhook(t *testing.T) {
+	compose := func(policy string) []Issue {
+		return Compose(&fakeProvider{
+			problems: []k8s.Detection{{
+				Kind: "Service", Namespace: "hooks", Name: "policy-webhook", Severity: "info",
+				Reason: k8s.DaemonSetNoNodesReason, Fingerprint: k8s.DaemonSetNoNodesFingerprint,
+			}},
+			webhookRefs: map[string][]AdmissionWebhookRef{
+				"hooks/policy-webhook": {{Configuration: Ref{Group: "admissionregistration.k8s.io", Kind: "ValidatingWebhookConfiguration", Name: "policy"}, WebhookName: "validate.example.com", FailurePolicy: policy}},
+			},
+		}, Filters{Limit: NoLimit, Grouped: true, CanReadClusterScoped: func(string, string) bool { return true }})
+	}
+	if got := compose("Ignore"); len(got) != 0 {
+		t.Fatalf("an idle DaemonSet's Service is not an issue: %+v", got)
+	}
+	got := compose("Fail")
+	if len(got) != 1 || got[0].Severity != SeverityCritical || got[0].Category != issuesapi.CategoryServiceNoEndpoints {
+		t.Fatalf("fail-closed webhook backend = %+v, want one critical issue", got)
+	}
+}

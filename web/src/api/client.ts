@@ -659,6 +659,8 @@ export interface AuditResponse {
   findings: AuditFinding[];
   groups: ResourceGroup[];
   checks: Record<string, CheckMeta>;
+  // Services with no endpoints because no node matches their DaemonSet.
+  idleServices?: { namespace: string; name: string }[];
   // Remediation-queue rollup: findings grouped by check, prioritized. Present
   // on the non-raw scan (standalone + embedded per-cluster views); the Checks
   // queue renders this.
@@ -876,7 +878,7 @@ export function useAudit(namespaces: string[] = []) {
   });
 }
 
-export type AuditBadges = Pick<AuditResponse, "findings" | "checks">;
+export type AuditBadges = Pick<AuditResponse, "findings" | "checks" | "idleServices">;
 
 // Keeps only what a badge view shows: findings of badge-worthy checks and
 // those checks' catalog entries. A Radar that predates include=badges answers
@@ -885,7 +887,7 @@ export function projectAuditBadges(response: AuditBadges): AuditBadges {
   const findings = (response.findings ?? []).filter((f) => isBadgeWorthy(f, response.checks));
   const checks: AuditBadges["checks"] = {};
   for (const f of findings) checks[f.checkID] = response.checks[f.checkID];
-  return { findings, checks };
+  return { findings, checks, ...(response.idleServices && { idleServices: response.idleServices }) };
 }
 
 // The audit as resource badges need it (topology, resource lists): the
@@ -4060,6 +4062,8 @@ export interface ServiceEndpointSlicesResult {
   items: any[];
   /** More slices are labeled for the Service than the server returns in one page. */
   truncated: boolean;
+  /** DaemonSets that explain an empty Service: no node currently matches them. */
+  daemonSetsWithNoMatchingNodes?: string[];
 }
 
 // The EndpointSlices published for one Service, selected server-side by the

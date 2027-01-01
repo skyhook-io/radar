@@ -480,7 +480,9 @@ function reachVerdictBase(trace: Trace, probed?: boolean): ReachVerdictView {
       icon: '⚠',
       tone: 'degraded',
       text: trace.headline || 'No running backends (scaled to 0)',
-      caveat: 'the backing workload is intentionally scaled to 0 - nothing to reach',
+      caveat: routes.some((r) => r.benign && r.evidence?.includes('no matching nodes'))
+        ? 'nothing is running behind this path by design - nothing to reach'
+        : 'the backing workload is intentionally scaled to 0 - nothing to reach',
     }
   }
 

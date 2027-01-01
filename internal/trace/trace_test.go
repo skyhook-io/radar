@@ -1950,3 +1950,42 @@ func TestBuildTrace_ServiceWithMixedBackends(t *testing.T) {
 		})
 	}
 }
+
+// Issues leaves a Service whose DaemonSet matches no node alone, so the trace
+// has to say itself why the path ends there.
+func TestBuildTrace_ServiceWithIdleDaemonSetExplainsEmptyBackend(t *testing.T) {
+	defer k8s.ResetTestState()
+	selector := map[string]string{"app": "exporter"}
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "exporter", Namespace: "prod"},
+		Spec:       corev1.ServiceSpec{Selector: selector, Ports: []corev1.ServicePort{{Port: 80}}},
+	}
+	ds := &appsv1.DaemonSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "exporter", Namespace: "prod"},
+		Spec:       appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: selector}}},
+	}
+	if err := k8s.InitTestResourceCache(fake.NewClientset(svc, ds)); err != nil {
+		t.Fatal(err)
+	}
+	for _, canRead := range []bool{true, false} {
+		tr, err := BuildTraceWithOptions(context.Background(), Deps{
+			Cache: k8s.GetResourceCache(), Issues: issues.NewCacheProviderFor(k8s.Current()),
+			CanReadWorkload: func(string, string, string) bool { return canRead },
+		}, "Service", "prod", "exporter", Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []Finding
+		for _, f := range tr.Downstream[0].Findings {
+			if isDaemonSetNoNodesCode(f.Code) {
+				got = append(got, f)
+			}
+		}
+		if len(got) != 1 || (got[0].Resource != nil) != canRead {
+			t.Fatalf("canRead=%v findings = %+v, want one that names the DaemonSet only when readable", canRead, tr.Downstream[0].Findings)
+		}
+		if tr.Verdict != VerdictDegraded {
+			t.Errorf("verdict = %q, want degraded like a backend scaled to 0", tr.Verdict)
+		}
+	}
+}

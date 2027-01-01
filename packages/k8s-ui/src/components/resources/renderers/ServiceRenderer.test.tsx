@@ -34,6 +34,13 @@ it('separates unavailable, loading and ready-empty inventory', () => {
   expect(renderToStaticMarkup(<ServiceRenderer {...props} endpointSlicesEnabled endpointSlices={[]} />)).toContain('No EndpointSlices found')
 })
 
+it('explains an empty Service by the DaemonSet that no node matches', () => {
+  const html = renderToStaticMarkup(<ServiceRenderer {...props} endpointSlicesEnabled endpointSlices={[]} idleDaemonSets={['exporter']} />)
+  expect(html).toContain('No matching nodes')
+  expect(html).toContain('exporter')
+  expect(renderToStaticMarkup(<ServiceRenderer {...props} endpointSlicesEnabled endpointSlices={[]} />)).not.toContain('No matching nodes')
+})
+
 it('says when the inventory was cut off', () => {
   const html = renderToStaticMarkup(<ServiceRenderer {...props} endpointSlicesEnabled endpointSlicesTruncated endpointSlices={[slice('a'), slice('b')]} />)
   expect(html).toContain('Showing the first 2 EndpointSlices.')

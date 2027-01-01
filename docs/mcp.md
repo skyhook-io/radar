@@ -1896,6 +1896,16 @@ counts, and `diagnose` adds the same breakdown to the Pods hop as an info findin
 for example "Selects 2 pods from 2 workloads: frontend (1), search (1)". This is
 context only. Workloads the caller can't read are withheld, and `omitted` says so.
 
+A Service that selects no Pods because no node matches the DaemonSet behind it (a
+Windows or GPU agent on a cluster without such nodes) is not an issue or an audit
+finding. Resource context still reports zero `selectedPods` and names the DaemonSets
+in `serviceSummary.daemonSetsWithNoMatchingNodes` instead of warning
+`no_selected_pods`, and `diagnose` says on the Service hop why the path ends there.
+Radar concludes this only when the DaemonSet's status is current and no other
+Deployment, StatefulSet, DaemonSet or Rollout matches the selector. A LoadBalancer or
+NodePort Service keeps its warning, and a Service behind a fail-closed admission
+webhook stays critical.
+
 Radar raises a `service_mixed_backends` warning, never critical, and resource
 context adds the `mixed_backends` warning with the same sentence in
 `serviceSummary.mixedBackends`, only when the workloads that receive traffic don't

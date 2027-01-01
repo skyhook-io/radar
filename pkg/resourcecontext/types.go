@@ -767,8 +767,13 @@ type ServiceSummary struct {
 	// MixedBackends explains the mixed_backends warning: the workloads,
 	// whether they are different applications, and any targetPort some of
 	// them don't declare.
-	MixedBackends string           `json:"mixedBackends,omitempty"`
-	Warnings      []ServiceWarning `json:"warnings,omitempty"`
+	MixedBackends string `json:"mixedBackends,omitempty"`
+	// DaemonSetsWithNoMatchingNodes explains a Service that selects no Pods: they
+	// come from these DaemonSets, and no node currently matches them. Nothing is
+	// misconfigured, so it replaces the no_selected_pods warning unless the
+	// Service is exposed outside the cluster.
+	DaemonSetsWithNoMatchingNodes []ContextRef     `json:"daemonSetsWithNoMatchingNodes,omitempty"`
+	Warnings                      []ServiceWarning `json:"warnings,omitempty"`
 }
 
 type ServiceBackendWorkload struct {

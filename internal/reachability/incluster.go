@@ -278,7 +278,7 @@ func noEligibleRoutesResult(tr *trace.Trace, benignSkips int) InClusterTestResul
 	case tr.Subject.Kind == "Gateway":
 		res.Status = "in-cluster testing isn't supported for Gateway subjects yet - no route carries a concrete in-cluster request to test"
 	case benignSkips > 0 && benignSkips == len(tr.Routes):
-		res.Status = "nothing to test in-cluster - every route's backend is intentionally scaled to zero"
+		res.Status = "nothing to test in-cluster - every route's backend is intentionally scaled to zero or has no matching nodes"
 	default:
 		res.Status = "in-cluster testing isn't supported for this subject yet - no route carries a concrete in-cluster request to test"
 	}

@@ -106,6 +106,7 @@ func traceServiceEntry(ctx context.Context, deps Deps, t *Trace) {
 
 	pods, unreadable := selectedPods(deps, svc)
 	appendTargetPortAdvisory(&svcHop, svc, pods)
+	appendIdleDaemonSet(deps, &svcHop, svc)
 	podsHop := buildPodsHop(deps, svc, pods, unreadable)
 	linkNoReadyToCulprit(&svcHop, &podsHop)
 
@@ -1422,6 +1423,7 @@ func traceIngressEntry(ctx context.Context, deps Deps, t *Trace) {
 		if hasPods {
 			selPods, unreadable = selectedPods(deps, svc)
 			appendTargetPortAdvisory(&svcHop, svc, selPods)
+			appendIdleDaemonSet(deps, &svcHop, svc)
 		}
 		hops = append(hops, svcHop)
 		if hasPods {
@@ -1697,6 +1699,7 @@ func traceRouteEntry(ctx context.Context, deps Deps, t *Trace, kind string) {
 		if hasPods {
 			selPods, unreadable = selectedPods(deps, svc)
 			appendTargetPortAdvisory(&svcHop, svc, selPods)
+			appendIdleDaemonSet(deps, &svcHop, svc)
 		}
 		hops = append(hops, svcHop)
 		if hasPods {
@@ -2709,6 +2712,29 @@ func canNameWorkloads(deps Deps, workloads []k8s.ServiceBackendWorkload, namespa
 		}
 	}
 	return true
+}
+
+// appendIdleDaemonSet states why the Service has no pods when no node matches
+// its DaemonSet. Issues leaves that out, as nothing is broken, but a path that
+// ends there still carries no traffic.
+func appendIdleDaemonSet(deps Deps, hop *Hop, svc *corev1.Service) {
+	if slices.ContainsFunc(hop.Findings, func(f Finding) bool { return isDaemonSetNoNodesCode(f.Code) }) {
+		return
+	}
+	idle := k8s.ServiceIdleDaemonSets(deps.Cache, svc)
+	if len(idle) == 0 {
+		return
+	}
+	finding := Finding{
+		Code:     k8s.DaemonSetNoNodesFingerprint,
+		Severity: SeverityWarning,
+		Message:  "No node currently matches the DaemonSet that runs this Service's pods, so it has no endpoints",
+	}
+	if deps.CanReadWorkload != nil && deps.CanReadWorkload("apps", "DaemonSet", svc.Namespace) {
+		finding.Resource = &ResourceRef{Group: "apps", Kind: "DaemonSet", Namespace: svc.Namespace, Name: idle[0].Name}
+		finding.Command = fmt.Sprintf("kubectl get daemonset %s -n %s", idle[0].Name, svc.Namespace)
+	}
+	hop.Findings = append(hop.Findings, finding)
 }
 
 // maxTraceBackendWorkloads caps the breakdown like the per-pod roster; the

@@ -967,3 +967,11 @@ func (l ServiceBackendLookup) GroupServiceBackends(svc *corev1.Service, pods []*
 	}
 	return out
 }
+
+func (l ServiceBackendLookup) IdleDaemonSetsForService(svc *corev1.Service) []resourcecontext.ContextRef {
+	var out []resourcecontext.ContextRef
+	for _, ds := range ServiceIdleDaemonSets(l.Cache, svc) {
+		out = append(out, resourcecontext.ContextRef{Kind: "DaemonSet", Group: "apps", Namespace: ds.Namespace, Name: ds.Name})
+	}
+	return out
+}

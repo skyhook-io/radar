@@ -20,6 +20,7 @@ import (
 	utilversion "k8s.io/apimachinery/pkg/util/version"
 
 	"github.com/skyhook-io/radar/pkg/configrefs"
+	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/rolloutdiag"
 	"github.com/skyhook-io/radar/pkg/timeutil"
@@ -34,6 +35,7 @@ func RunChecks(input *CheckInput) *ScanResults {
 
 	var findings []Finding
 	var missingInputs []string
+	var idleServices []IdleService
 	tr := newEvalTracker()
 
 	// Build indexes needed by cross-resource checks
@@ -120,7 +122,9 @@ func RunChecks(input *CheckInput) *ScanResults {
 	// --- Cross-resource checks --- each needs BOTH sides of its relationship
 	// listed; a nil side would flag every subject as dangling.
 	if input.Services != nil && input.Pods != nil {
-		findings = append(findings, checkServiceNoMatchingPods(tr, input.Services, podsBySelector)...)
+		serviceFindings, idle := checkServiceNoMatchingPods(tr, input, podsBySelector)
+		findings = append(findings, serviceFindings...)
+		idleServices = idle
 	}
 	if input.Ingresses != nil && input.Services != nil {
 		findings = append(findings, checkIngressNoMatchingService(tr, input.Ingresses, servicesByName)...)
@@ -181,6 +185,7 @@ func RunChecks(input *CheckInput) *ScanResults {
 	results.IgnoreChecksAnnotation = IgnoreChecksAnnotation
 	results.AnnotationIgnoredByNamespace = ignored
 	results.NamespaceIgnoreChecks = input != nil && input.Namespaces != nil
+	results.IdleServices = idleServices
 	return results
 }
 
@@ -848,9 +853,14 @@ func checkPodSpecEfficiency(tr *evalTracker, kind, namespace, name string, spec 
 // Cross-resource checks (Radar-native)
 // ============================================================================
 
-func checkServiceNoMatchingPods(tr *evalTracker, services []*corev1.Service, podsBySelector map[string][]*corev1.Pod) []Finding {
+// checkServiceNoMatchingPods also returns the Services left out of the findings
+// because no node matches the DaemonSet behind them. A Service exposed outside
+// the cluster keeps its finding: its callers fail whatever the reason.
+func checkServiceNoMatchingPods(tr *evalTracker, input *CheckInput, podsBySelector map[string][]*corev1.Pod) ([]Finding, []IdleService) {
 	var findings []Finding
-	for _, svc := range services {
+	var idle []IdleService
+	workloadsListed := input.DaemonSets != nil && input.Deployments != nil && input.StatefulSets != nil
+	for _, svc := range input.Services {
 		if len(svc.Spec.Selector) == 0 {
 			continue // headless or external-name services
 		}
@@ -866,15 +876,25 @@ func checkServiceNoMatchingPods(tr *evalTracker, services []*corev1.Service, pod
 				break
 			}
 		}
-		if !found {
-			findings = append(findings, Finding{
-				Kind: "Service", Namespace: svc.Namespace, Name: svc.Name,
-				CheckID: "serviceNoMatchingPods", Category: CategoryReliability, Severity: SeverityWarning,
-				Message: "Service selector matches no pods",
-			})
+		if found {
+			continue
 		}
+		if workloadsListed && !health.ServiceExposedOutsideCluster(svc) &&
+			len(health.IdleDaemonSetsForService(svc, input.DaemonSets, input.Deployments, input.StatefulSets)) > 0 {
+			idle = append(idle, IdleService{Namespace: svc.Namespace, Name: svc.Name})
+			continue
+		}
+		message := "Service selector matches no pods"
+		if input.DaemonSets == nil {
+			message += "; Radar can't read DaemonSets, so one with no matching nodes may be the reason"
+		}
+		findings = append(findings, Finding{
+			Kind: "Service", Namespace: svc.Namespace, Name: svc.Name,
+			CheckID: "serviceNoMatchingPods", Category: CategoryReliability, Severity: SeverityWarning,
+			Message: message,
+		})
 	}
-	return findings
+	return findings, idle
 }
 
 func checkIngressNoMatchingService(tr *evalTracker, ingresses []*networkingv1.Ingress, servicesByName map[string]bool) []Finding {

@@ -162,7 +162,9 @@ func ComposeWithStats(p Provider, f Filters) ([]Issue, ComposeStats) {
 	finalizerObservations := map[string]finalizerObservation{}
 	emit := func(ps []k8s.Detection, source Source) {
 		for _, pr := range ps {
-			if pr.Severity == "info" {
+			// An idle backend is harmless until the API server needs it: behind a
+			// fail-closed webhook it blocks requests, and the row is elevated below.
+			if pr.Severity == "info" && !(pr.Fingerprint == k8s.DaemonSetNoNodesFingerprint && backsFailClosedWebhook(p, pr.Namespace, pr.Name)) {
 				continue
 			}
 			if pr.CapacityRelevantCorrelated && canFoldCorrelation() {

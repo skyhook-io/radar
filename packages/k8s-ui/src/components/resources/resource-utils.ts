@@ -1368,6 +1368,9 @@ export function getServiceSelector(service: any): string {
   return `${pairs.slice(0, 2).join(', ')} +${pairs.length - 2}`
 }
 
+/** Shown for a Service whose pods come from a DaemonSet that no node matches. */
+export const NO_MATCHING_NODES = 'No matching nodes'
+
 export function getServiceEndpointsStatus(service: any): { status: string; color: string } {
   const type = service.spec?.type
   if (type === 'ExternalName') {

@@ -23,6 +23,7 @@ import {
   getPodStatus,
   getReplicaSetOwner,
   getServiceEndpointsStatus,
+  NO_MATCHING_NODES,
   getServicePorts,
   getServiceSelector,
   getServiceStatus,
@@ -309,7 +310,9 @@ const CURATED_CELL_WIDTHS: Record<string, CellWidth> = {
   // An audit finding replaces the badge with "No endpoints", as the cell does.
   'services:endpoints': (r, measure, limit, ctx) => {
     const audit = ctx?.auditBadges?.[`${r?.metadata?.namespace || ''}/${r?.metadata?.name}`]
-    const label = audit && audit.danger + audit.warning > 0 ? 'No endpoints' : getServiceEndpointsStatus(r).status
+    const label = audit && audit.danger + audit.warning > 0
+      ? 'No endpoints'
+      : audit?.noMatchingNodes ? NO_MATCHING_NODES : getServiceEndpointsStatus(r).status
     return measure(label, 'badge', limit) + BADGE_CHROME_PX
   },
   'services:ports': text(getServicePorts),
@@ -443,7 +446,7 @@ export interface ContentContext {
   /** The kind getCellFilterValue expects (generic kinds are prefixed). */
   cellFilterKind: string
   /** Audit findings keyed "namespace/name", which add a badge beside the name. */
-  auditBadges?: Record<string, { danger: number; warning: number }>
+  auditBadges?: Record<string, { danger: number; warning: number; noMatchingNodes?: boolean }>
   /** Readers for cells drawn from data outside the resource (metrics), keyed by column. */
   hostCellWidths?: Record<string, CellWidth>
 }

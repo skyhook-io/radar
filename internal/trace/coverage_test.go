@@ -2323,3 +2323,24 @@ func TestComputeDiagnosis_ConfirmedRouteFailureIsCritical(t *testing.T) {
 		t.Errorf("class = %q, want a fault — this is a real break, not an untested gap", d.Class)
 	}
 }
+
+func TestBenignRoutesNameWhyNothingRuns(t *testing.T) {
+	scaled := RouteResult{Outcome: OutcomeUnreachable, Benign: true, Evidence: "no running backends (" + idleCauseScaledToZero + ")"}
+	noNodes := RouteResult{Outcome: OutcomeUnreachable, Benign: true, Evidence: "no running backends (" + idleCauseNoNodes + ")"}
+	for _, tc := range []struct {
+		routes []RouteResult
+		want   string
+	}{
+		{[]RouteResult{scaled}, "No running backends (scaled to 0)"},
+		{[]RouteResult{noNodes}, "No running backends (no matching nodes)"},
+		{[]RouteResult{scaled, scaled}, "intentionally scaled to 0"},
+		{[]RouteResult{noNodes, noNodes}, "have no running backends (no matching nodes)"},
+		{[]RouteResult{scaled, noNodes}, "have no running backends (scaled to 0 or no matching nodes)"},
+	} {
+		tr := &Trace{Subject: ResourceRef{Kind: "Service", Name: "api"}, Routes: tc.routes}
+		recountCoverage(tr)
+		if got := CoverageHeadline(tr); !strings.Contains(got, tc.want) {
+			t.Errorf("headline = %q, want %q", got, tc.want)
+		}
+	}
+}

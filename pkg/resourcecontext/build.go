@@ -163,6 +163,13 @@ type ServiceBackendGrouper interface {
 	GroupServiceBackends(svc *corev1.Service, pods []*corev1.Pod) ServiceBackendGrouping
 }
 
+// ServiceIdleDaemonSetLookup is optional on a ServiceBackendLookup: it returns
+// the DaemonSets that explain why a Service selects no Pods, when no node
+// matches them and nothing else could back the Service.
+type ServiceIdleDaemonSetLookup interface {
+	IdleDaemonSetsForService(svc *corev1.Service) []ContextRef
+}
+
 type ServiceBackendGrouping struct {
 	Workloads []ServiceBackendWorkload
 	// MixedBackends is set when the workloads don't all serve the Service,
@@ -741,7 +748,12 @@ func buildServiceSummary(ctx context.Context, svc *corev1.Service, lookup Servic
 	}
 
 	if sel.Total == 0 {
-		out.Warnings = append(out.Warnings, ServiceWarningNoSelectedPods)
+		if len(pods) == 0 {
+			addServiceIdleDaemonSets(ctx, out, svc, lookup, ac, omitted)
+		}
+		if len(out.DaemonSetsWithNoMatchingNodes) == 0 || health.ServiceExposedOutsideCluster(svc) {
+			out.Warnings = append(out.Warnings, ServiceWarningNoSelectedPods)
+		}
 	} else if sel.Ready == 0 {
 		out.Warnings = append(out.Warnings, ServiceWarningNoReadyPods)
 	}
@@ -750,6 +762,20 @@ func buildServiceSummary(ctx context.Context, svc *corev1.Service, lookup Servic
 		addServiceBackendWorkloads(ctx, out, grouper.GroupServiceBackends(svc, visible), ac, omitted)
 	}
 	return out
+}
+
+func addServiceIdleDaemonSets(ctx context.Context, out *ServiceSummary, svc *corev1.Service, lookup ServiceBackendLookup, ac RefAccessChecker, omitted *omittedTracker) {
+	idle, ok := lookup.(ServiceIdleDaemonSetLookup)
+	if !ok {
+		return
+	}
+	for _, ref := range idle.IdleDaemonSetsForService(svc) {
+		if !checkRef(ctx, ac, &ref) {
+			omitted.add("serviceSummary.daemonSetsWithNoMatchingNodes", OmittedRBACDenied)
+			continue
+		}
+		out.DaemonSetsWithNoMatchingNodes = append(out.DaemonSetsWithNoMatchingNodes, ref)
+	}
 }
 
 // addServiceBackendWorkloads attaches the workload breakdown only when the

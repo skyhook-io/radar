@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 
 	"github.com/go-chi/chi/v5"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -24,6 +25,9 @@ const (
 type serviceEndpointSlicesResponse struct {
 	Items     []*unstructured.Unstructured `json:"items"`
 	Truncated bool                         `json:"truncated"`
+	// DaemonSetsWithNoMatchingNodes names the DaemonSets that explain why a
+	// Service has no endpoints: no node currently matches them.
+	DaemonSetsWithNoMatchingNodes []string `json:"daemonSetsWithNoMatchingNodes,omitempty"`
 }
 
 // handleServiceEndpointSlices returns the EndpointSlices published for one
@@ -84,7 +88,25 @@ func (s *Server) handleServiceEndpointSlices(w http.ResponseWriter, r *http.Requ
 	if items == nil {
 		items = []*unstructured.Unstructured{}
 	}
-	s.writeJSON(w, serviceEndpointSlicesResponse{Items: items, Truncated: truncated})
+	s.writeJSON(w, serviceEndpointSlicesResponse{Items: items, Truncated: truncated, DaemonSetsWithNoMatchingNodes: s.idleDaemonSetNames(r, cache, namespace, name)})
+}
+
+// idleDaemonSetNames is empty when the caller may not read the Service or
+// DaemonSets in the namespace.
+func (s *Server) idleDaemonSetNames(r *http.Request, cache *k8s.ResourceCache, namespace, name string) []string {
+	if cache.Services() == nil || !s.canRead(r, "", "services", namespace, "get") || !s.canRead(r, "apps", "daemonsets", namespace, "get") {
+		return nil
+	}
+	svc, err := cache.Services().Services(namespace).Get(name)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, ds := range k8s.ServiceIdleDaemonSets(cache, svc) {
+		names = append(names, ds.Name)
+	}
+	slices.Sort(names)
+	return names
 }
 
 // withNamespaceFilter presents a path namespace to parseNamespacesForUser as an
