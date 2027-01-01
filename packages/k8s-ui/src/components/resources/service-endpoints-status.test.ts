@@ -37,6 +37,7 @@ describe('getServiceEndpointsStatus', () => {
   it('mentions terminating pods without counting them against the Service', () => {
     const draining = (ready: number, total: number, terminating: number) => ({ ...flagged, servicePodCounts: { counts: { 'shop/web': { ready, total, terminating } } } })
     expect(getServiceEndpointsStatus(service(), draining(3, 3, 1))).toEqual({ status: '3/3 ready', color: 'status-healthy', hint: 'Not counting 1 terminating pod' })
+    expect(getServiceEndpointsStatus(service({ publishNotReadyAddresses: true }), draining(1, 3, 1)).hint).toMatch(/publishNotReadyAddresses.*Not counting 1 terminating pod/)
     expect(getServiceEndpointsStatus(service(), draining(0, 0, 2))).toEqual({ status: '0 pods', color: 'status-unknown', hint: 'Not counting 2 terminating pods' })
   })
 

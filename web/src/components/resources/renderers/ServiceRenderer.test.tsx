@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { RadarFeatureUnsupportedError } from '../../../api/radarFeatures'
+import { ServicesListScopeContext } from '../../../context/servicesListScope'
 import { ServiceRenderer } from './ServiceRenderer'
 
 const mock = vi.hoisted(() => ({
@@ -12,14 +13,12 @@ const mock = vi.hoisted(() => ({
   namespaceReads: [] as any[],
   metalLBQuery: {} as any,
   metalLBReads: [] as any[],
-  actives: [] as string[],
   countQuery: {} as any,
   countReads: [] as any[],
 }))
 vi.mock('../../../api/client', () => ({
   useServiceEndpointSlices: (...args: any[]) => { mock.serviceReads.push(args); return mock.serviceQuery },
   useServiceMetalLBAnnouncements: (...args: any[]) => { mock.metalLBReads.push(args); return mock.metalLBQuery },
-  useNamespaceScope: () => ({ data: { actives: mock.actives } }),
   useServicePodCounts: (...args: any[]) => { mock.countReads.push(args); return mock.countQuery },
   useResources: (...args: any[]) => { mock.namespaceReads.push(args); return mock.namespaceQuery },
 }))
@@ -42,7 +41,6 @@ beforeEach(() => {
   mock.namespaceReads = []
   mock.metalLBQuery = {}
   mock.metalLBReads = []
-  mock.actives = []
   mock.countQuery = {}
   mock.countReads = []
 })
@@ -158,10 +156,9 @@ it('shows the Services list count as the only readiness number', () => {
   expect(render()).toContain('4/4 ready')
 })
 
-it('reads the same counts as the Services list when the list covers this Service', () => {
-  for (const [actives, scope] of [[[], []], [['team', 'ops'], ['team', 'ops']], [['ops'], ['team']]]) {
-    mock.actives = actives
-    render()
+it('reads the counts of the Services list beside it, and only its own namespace anywhere else', () => {
+  for (const [listed, scope] of [[[], []], [['team', 'ops'], ['team', 'ops']], [['ops'], ['team']], [undefined, ['team']]]) {
+    renderToStaticMarkup(<ServicesListScopeContext.Provider value={listed}><ServiceRenderer data={service} onCopy={() => {}} copied={null} /></ServicesListScopeContext.Provider>)
     expect(mock.countReads.at(-1)).toEqual([scope, true])
   }
   render(selectorless)

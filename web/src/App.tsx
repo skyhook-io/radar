@@ -29,6 +29,7 @@ import {
   matchesGitOpsInsightEventNamespace,
 } from './components/gitops/gitopsRowEvents'
 import { PortForwardProvider, PortForwardIndicator, PortForwardPanel } from './components/portforward/PortForwardManager'
+import { ServicesListScopeContext } from './context/servicesListScope'
 import { DockProvider, useDock, useDockInsetTransition, useDockReservedHeight, useOpenLocalTerminal } from './components/dock/DockContext'
 import { TerminalPreferences } from './components/dock/TerminalPreferences'
 import { DURATION_NORMAL, SIDE_PANEL_INSET_DURATION_VAR, overlayExitMs, sidePanelInsetTransition } from '@skyhook-io/k8s-ui/utils/animation'
@@ -3256,6 +3257,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           onDismiss={closeDrawer}
           fallback={drawerExpandedProp ? <PaneLoader label="Loading…" className="absolute inset-0 z-40 bg-theme-base" /> : null}
         >
+        <ServicesListScopeContext.Provider value={/^\/resources\/services\/?$/.test(location.pathname) ? namespaces : undefined}>
         <ResourceDetailDrawer
           resource={drawerResource}
           initialTab={drawerInitialTab}
@@ -3310,6 +3312,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             navigate({ pathname: `/resources/${pluralKind}`, search: p.toString() })
           }}
         />
+        </ServicesListScopeContext.Provider>
         </LazyOverlay>
       )}
 

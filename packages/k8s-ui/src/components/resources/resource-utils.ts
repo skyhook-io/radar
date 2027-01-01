@@ -1405,12 +1405,13 @@ export function getServiceEndpointsStatus(service: any, ctx: ServiceEndpointsCon
   const namespace = service.metadata?.namespace || ''
   const key = `${namespace}/${service.metadata?.name}`
   const pods = ctx.servicePodCounts?.counts[key]
-  const terminating = pods?.terminating ? { hint: `Not counting ${pods.terminating} terminating pod${pods.terminating === 1 ? '' : 's'}` } : {}
+  const terminating: { hint?: string } = pods?.terminating ? { hint: `Not counting ${pods.terminating} terminating pod${pods.terminating === 1 ? '' : 's'}` } : {}
   if (pods && pods.total > 0) {
     const status = `${pods.ready}/${pods.total} ready`
     if (pods.ready === pods.total) return { status, color: 'status-healthy', ...terminating }
     if (service.spec.publishNotReadyAddresses) {
-      return { status, color: 'status-unknown', hint: "This Service can send traffic to pods that aren't ready (publishNotReadyAddresses)" }
+      const published = "This Service can send traffic to pods that aren't ready (publishNotReadyAddresses)"
+      return { status, color: 'status-unknown', hint: terminating.hint ? `${published}. ${terminating.hint}` : published }
     }
     return { status, color: pods.ready > 0 ? 'status-degraded' : 'status-unhealthy', ...terminating }
   }

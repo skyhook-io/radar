@@ -1,10 +1,11 @@
-import { useMemo, useState, useCallback } from 'react'
+import { useContext, useMemo, useState, useCallback } from 'react'
 import { ServiceRenderer as BaseServiceRenderer } from '@skyhook-io/k8s-ui/components/resources/renderers/ServiceRenderer'
 import { getMetalLBServicePools } from '@skyhook-io/k8s-ui/components/resources/resource-utils-metallb'
 import { PortForwardInlineButton } from '../../portforward/PortForwardButton'
 import { CurlButton, CurlPanel, isHttpishPort, defaultScheme, defaultPathForPort } from '../../curl/ServiceCurlButton'
-import { useNamespaceScope, useResources, useServiceEndpointSlices, useServiceMetalLBAnnouncements, useServicePodCounts } from '../../../api/client'
+import { useResources, useServiceEndpointSlices, useServiceMetalLBAnnouncements, useServicePodCounts } from '../../../api/client'
 import { isRadarFeatureUnsupported } from '../../../api/radarFeatures'
+import { ServicesListScopeContext } from '../../../context/servicesListScope'
 import { useNamespacedCapabilities } from '../../../contexts/CapabilitiesContext'
 import type { ResourceRef } from '../../../types'
 import { DURATION_DISCLOSURE } from '@skyhook-io/k8s-ui/utils/animation'
@@ -47,12 +48,10 @@ export function ServiceRenderer({ data, onCopy, copied, onNavigate }: ServiceRen
     () => (namespaceSlices || []).filter((slice: any) => slice.metadata?.labels?.['kubernetes.io/service-name'] === serviceName),
     [namespaceSlices, serviceName]
   )
-  // The Services list's scope, so both read one answer and never show two numbers.
-  const { data: scope } = useNamespaceScope()
-  const listed = scope?.actives ?? []
+  const listed = useContext(ServicesListScopeContext)
   const podCounts = useServicePodCounts(
-    listed.length === 0 || listed.includes(namespace) ? listed : [namespace],
-    Boolean(scope && namespace && !hasNoSelector && spec.type !== 'ExternalName'),
+    listed && (listed.length === 0 || listed.includes(namespace)) ? listed : [namespace],
+    Boolean(namespace && !hasNoSelector && spec.type !== 'ExternalName'),
   )
   const fromMetalLB = Boolean(spec.type === 'LoadBalancer' && getMetalLBServicePools(data).assigned)
   const announcements = useServiceMetalLBAnnouncements(namespace, serviceName, fromMetalLB)

@@ -4099,9 +4099,13 @@ export function useServicePodCounts(namespaces: string[] = [], enabled = true) {
   return useQuery<ServicePodCounts>({
     queryKey: ["service-pod-counts", apiBase, scope, ...gatedKey],
     queryFn: ({ signal }) => guard(() => fetchJSON<ServicePodCounts>(`/services/pod-counts${params}`, signal, apiBase)),
-    retry: shouldRetryRadarQuery,
-    refetchInterval: (query) =>
-      query.state.error instanceof RadarFeatureUnsupportedError ? false : 15000,
+    retry: (failureCount, error) => isStillLoadingError(error) || shouldRetryRadarQuery(failureCount, error),
+    retryDelay: 2000,
+    refetchInterval: ({ state }) => {
+      if (state.error instanceof RadarFeatureUnsupportedError) return false;
+      const loading = Object.values(state.data?.uncounted ?? {}).includes("kind_sync_pending");
+      return loading ? 3000 : 15000;
+    },
     enabled: enabled && (support !== "unknown" || capabilitiesFailed),
   });
 }

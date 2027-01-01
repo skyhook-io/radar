@@ -264,7 +264,8 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   const viewingSecrets = selectedKind?.kind === 'Secret' && !selectedKind.group
   const selectedKindReadLive = secretsReadLive && viewingSecrets
 
-  const servicePodCounts = useServicePodCounts(namespaces, selectedKind?.name === 'services' && !selectedKind.group)
+  const viewingServices = selectedKind?.name === 'services' && !selectedKind.group
+  const servicePodCounts = useServicePodCounts(namespaces, viewingServices)
 
   // Certificate expiry for the Secrets list. Read live, it is only fetched
   // while that list is open, so elsewhere it waits to learn how it is read.
@@ -495,7 +496,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       operationalIssuesIncomplete={Boolean(issuesData && (issuesData.total_matched ?? issuesData.total ?? issuesData.issues.length) > issuesData.issues.length)}
       auditBadges={auditBadges}
       // After a failed refresh the old numbers would pass for current ones.
-      servicePodCounts={servicePodCounts.isError ? undefined : servicePodCounts.data}
+      servicePodCounts={!viewingServices || servicePodCounts.isError ? undefined : servicePodCounts.data}
       servicePodCountsError={servicePodCounts.error?.message}
       // Pinned kinds
       pinned={pinned}
