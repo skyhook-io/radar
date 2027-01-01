@@ -1603,7 +1603,7 @@ func writeErrorPayload(w http.ResponseWriter, status int, payload map[string]str
 	for k, v := range payload {
 		body[k] = v
 	}
-	incomplete := payload["error_code"] == uninstallIncompleteCode
+	incomplete := payload["error_code"] == UninstallIncompleteCode
 	// An incomplete uninstall can hold several failures, so what would fix one
 	// doesn't speak for all.
 	if refusal, ok := k8s.ImpersonationRefusal(w, message); ok && !incomplete {

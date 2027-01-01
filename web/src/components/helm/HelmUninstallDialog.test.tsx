@@ -15,7 +15,9 @@ vi.mock('@skyhook-io/k8s-ui/components/ui/Toast', async (importOriginal) => ({
 vi.mock('../../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/client')>()),
   useCanHelmAct: () => ({ allowed: true }),
+  useRadarFeature: () => ({ support: 'supported' }),
 }))
+vi.mock('./ObservedHelmReleaseDrawer', () => ({ ObservedHelmReleaseDrawer: () => 'observed view' }))
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -23,6 +25,7 @@ const REASON = "Helm couldn't delete 1 of the 3 resources it tried."
 let root: Root
 let client: QueryClient
 let detailReads = 0
+let denied = false
 let answer: (response: Response | Error) => void
 
 function show(name: string, isOpen = true) {
@@ -39,11 +42,15 @@ const dialog = () => document.querySelector('[role="dialog"]')
 const button = (scope: ParentNode, label: string) =>
   [...scope.querySelectorAll('button')].find((b) => b.textContent?.trim() === label || b.getAttribute('aria-label') === label)!
 
-async function startUninstall() {
-  show('demo')
+async function openDialog() {
   await settle()
   act(() => (document.querySelector('svg.lucide-trash-2, svg.lucide-trash2')!.closest('button') as HTMLButtonElement).click())
   await settle()
+}
+
+async function startUninstall() {
+  show('demo')
+  await openDialog()
   act(() => button(dialog()!, 'Uninstall').click())
   await settle()
 }
@@ -57,6 +64,7 @@ const refusal = () => new Response(JSON.stringify({ error: REASON, error_code: '
 
 beforeEach(() => {
   toasts.errors = []
+  denied = false
   client = makeDefaultQueryClient()
   vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
     if (init?.method === 'DELETE') {
@@ -64,6 +72,7 @@ beforeEach(() => {
     }
     const detail = /\/helm\/releases\/team-a\/(\w+)$/.exec(String(url).split('?')[0])
     if (detail) detailReads++
+    if (detail && denied) return Promise.resolve(new Response(JSON.stringify({ error: 'no', error_code: 'release_read_denied' }), { status: 403 }))
     return Promise.resolve(detail
       ? new Response(JSON.stringify({ name: detail[1], namespace: 'team-a', chart: 'demo', chartVersion: '1.0.0', status: 'deployed', revision: 1, resources: [], history: [], hooks: [] }))
       : new Response('{}', { status: 404 }))
@@ -90,13 +99,34 @@ it('shows a toast when the drawer closed before the answer', async () => {
   await startUninstall()
   show('demo', false)
   await fail(refusal())
-  expect(toasts.errors).toEqual([REASON])
+  expect(toasts.errors).toEqual([`team-a/demo: ${REASON}`])
 })
 
 it("never shows one release's failure on another", async () => {
   await startUninstall()
+  const first = answer
   show('other')
-  await fail(refusal())
+  await openDialog()
+  first(refusal())
+  await settle()
+  expect(dialog()?.textContent).toContain('other')
   expect(document.body.textContent).not.toContain(REASON)
-  expect(toasts.errors).toEqual([REASON])
+  expect(toasts.errors).toEqual([`team-a/demo: ${REASON}`])
+})
+
+it('reports a failure that arrives after leaving the release and coming back', async () => {
+  await startUninstall()
+  show('other')
+  show('demo')
+  await openDialog()
+  await fail(refusal())
+  expect(toasts.errors).toEqual([`team-a/demo: ${REASON}`])
+})
+
+it('keeps the failure when the uninstall took away access to the release', async () => {
+  await startUninstall()
+  denied = true
+  await fail(refusal())
+  expect(document.body.textContent).toContain('observed view')
+  expect(dialog()?.textContent).toContain(REASON)
 })

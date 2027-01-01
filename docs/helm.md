@@ -269,9 +269,10 @@ runs the release's pre-delete hooks again, and deletes anything recreated since
 under the same names.
 
 If Helm can't find a resource's kind in the cluster, usually because the CRD was removed,
-it stops before it deletes anything.
+it stops before it deletes any of the release's resources, though pre-delete hooks may
+already have run.
 
-Over REST, both cases carry `error_code: "uninstall_incomplete"`, with status 403
+Over REST and MCP, both cases carry `error_code: uninstall_incomplete`. The REST status is 403
 when every failure was a refusal and a 5xx otherwise. A 403 without that code means
 the uninstall was refused before Helm deleted any of the release's resources, or
 that a later step such as a post-delete hook was refused; the message says which.

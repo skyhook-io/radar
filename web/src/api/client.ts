@@ -7825,8 +7825,11 @@ export function useHelmUninstall() {
         }
         return await response.json();
       } catch (error) {
-        if (error instanceof Error && isErrorShownInline?.()) markShownInline(error);
-        throw error;
+        const reason = error instanceof Error ? error : new Error(String(error));
+        // The toast can appear over another release.
+        if (!isErrorShownInline?.()) throw new Error(`${namespace}/${name}: ${reason.message}`);
+        markShownInline(reason);
+        throw reason;
       }
     },
     meta: {

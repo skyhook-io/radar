@@ -27,7 +27,9 @@ type UninstallIncompleteError struct {
 	Failures  []error
 }
 
-const uninstallIncompleteCode = "uninstall_incomplete"
+// UninstallIncompleteCode marks these failures over REST and MCP. One refusal's
+// own code would stand for all of them.
+const UninstallIncompleteCode = "uninstall_incomplete"
 
 // maxReportedUninstallFailures keeps a message about a large release readable.
 const maxReportedUninstallFailures = 10
@@ -109,6 +111,7 @@ func (e *UninstallIncompleteError) browserMessage() string {
 	if !e.Refused() {
 		next = "Fix this and check what's left, then uninstall again."
 	}
+	next += " That also deletes anything recreated since under the same names."
 	return fmt.Sprintf("%s. %s\n\nReason:\n%s\n\n%s", e.headline(), state, reasons, next)
 }
 
@@ -169,7 +172,7 @@ func runUninstall(cfg *action.Configuration, name string) error {
 				hidden = errs
 			}
 		}
-		cfg.Log(format, args...)
+		cfg.Log("%s", redaction.RedactKnownSecrets(fmt.Sprintf(format, args...)))
 	}
 	deleter := &resourceDeleter{}
 	if client, ok := cfg.KubeClient.(*kube.Client); ok {
@@ -191,7 +194,7 @@ func writeUninstallError(w http.ResponseWriter, err error) {
 	var incomplete *UninstallIncompleteError
 	switch {
 	case errors.As(err, &incomplete):
-		writeErrorCode(w, incomplete.status(), uninstallIncompleteCode, incomplete.browserMessage())
+		writeErrorCode(w, incomplete.status(), UninstallIncompleteCode, incomplete.browserMessage())
 	case IsForbiddenError(err):
 		writeHelmForbidden(w, "uninstall Helm release", err)
 	default:

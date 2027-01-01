@@ -421,7 +421,7 @@ The preview follows Helm's own rules:
 
 Helm purges the history once Kubernetes has accepted every deletion, even if a
 post-delete hook then fails, so rollback is impossible afterwards while deletion (finalizers)
-may still be running; the preview's `message` says so, and an error after that
+may still be running. If Kubernetes refuses the purge, some history stays; the preview's `message` says so, and an error after that
 point says the release and its history are gone.
 
 The preview isn't a data-loss analysis: controller-created objects, StatefulSet

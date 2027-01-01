@@ -8,7 +8,7 @@ import { X, Copy, Check, RefreshCw, Package, Code, History, Settings, Link2, Anc
 import yaml from 'yaml'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { clsx } from 'clsx'
-import { useHelmRelease, useHelmManifest, useHelmValues, useHelmUpgradeInfo, useHelmReleaseVersions, useHelmUninstall, upgradeWithProgress, rollbackWithProgress, useHelmPreviewValues, useHelmSourceVersions, useRadarFeature, HelmSourceSelectionError, isHelmReleaseReadDenied, isHelmReleaseNotCollected } from '../../api/client'
+import { useHelmRelease, useHelmManifest, useHelmValues, useHelmUpgradeInfo, useHelmReleaseVersions, upgradeWithProgress, rollbackWithProgress, useHelmPreviewValues, useHelmSourceVersions, useRadarFeature, HelmSourceSelectionError, isHelmReleaseReadDenied, isHelmReleaseNotCollected } from '../../api/client'
 import { ValuesDiffPreview } from './ValuesDiffPreview'
 import { useQueryClient } from '@tanstack/react-query'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
@@ -26,6 +26,7 @@ import { ValuesViewer } from './ValuesViewer'
 import { OwnedResources } from './OwnedResources'
 import { TrackChartSourceDialog } from './TrackChartSourceDialog'
 import { HelmDrawerFrame } from './HelmDrawerFrame'
+import { HelmUninstallDialog } from './HelmUninstallDialog'
 import { ObservedHelmReleaseDrawer } from './ObservedHelmReleaseDrawer'
 import { canHaveRemoteManager, RemoteManagerLinks, remoteUpgradeHint, reconciles, releaseManagers, useRemoteManagers } from '../gitops/RemoteManagers'
 import { HIDDEN_K3S_TEXT, ReleaseControllerNote, controllerManagedText, otherController as otherControllerOf } from './releaseController'
@@ -152,29 +153,46 @@ export function HelmReleaseDrawer({ release, onClose, onNavigateToResource, isOp
   // A row built without Helm's storage says so, which spares a read that would
   // only be refused. A shared link doesn't, so it learns from the refusal:
   // the caller's own denial, or Radar not collecting Secrets at all.
-  const { error } = useHelmRelease(effectiveHelmStorageNamespace(release), release.name, { enabled: !release.observed })
+  const storageNamespace = effectiveHelmStorageNamespace(release)
+  const releaseKey = `${storageNamespace}/${release.name}`
+  const [uninstalling, setUninstalling] = useState<string | null>(null)
+  useEffect(() => () => setUninstalling(null), [releaseKey])
+  const { error } = useHelmRelease(storageNamespace, release.name, { enabled: !release.observed })
   const { support } = useRadarFeature('helmInventory')
   const notCollected = Boolean(release.storageNotCollected) || (support === 'supported' && isHelmReleaseNotCollected(error))
   const observed = release.observed || notCollected || (support === 'supported' && isHelmReleaseReadDenied(error))
   return (
+    <>
     <HelmDrawerFrame onClose={onClose} isOpen={isOpen} rightInset={rightInset}>
       {observed ? (
         <ObservedHelmReleaseDrawer release={release} notCollected={notCollected} onClose={onClose} onNavigateToResource={onNavigateToResource} />
       ) : (
-        <FullHelmRelease release={release} isOpen={isOpen} onClose={onClose} onNavigateToResource={onNavigateToResource} />
+        <FullHelmRelease release={release} onClose={onClose} onNavigateToResource={onNavigateToResource} onUninstall={() => setUninstalling(releaseKey)} />
       )}
     </HelmDrawerFrame>
+    {/* Outside the switch above: a failed uninstall can take away the access that picks the full view. */}
+    <HelmUninstallDialog
+      key={releaseKey}
+      release={release}
+      storageNamespace={storageNamespace}
+      open={isOpen && uninstalling === releaseKey}
+      onClose={() => setUninstalling(null)}
+      onUninstalled={() => {
+        setUninstalling(null)
+        onClose()
+      }}
+    />
+    </>
   )
 }
 
-function FullHelmRelease({ release, isOpen, onClose, onNavigateToResource }: Pick<HelmReleaseDrawerProps, 'release' | 'isOpen' | 'onClose' | 'onNavigateToResource'>) {
+function FullHelmRelease({ release, onClose, onNavigateToResource, onUninstall }: Pick<HelmReleaseDrawerProps, 'release' | 'onClose' | 'onNavigateToResource'> & { onUninstall: () => void }) {
   const navigate = useWorkspaceNavigate()
   const [activeTab, setActiveTab] = useState<TabId>('overview')
   const [copied, setCopied] = useState<string | null>(null)
   const [selectedRevision, setSelectedRevision] = useState<number | undefined>(undefined)
   const [showEffectiveValues, setShowEffectiveValues] = useState(DEFAULT_SHOW_EFFECTIVE_VALUES)
   const [rollbackRevision, setRollbackRevision] = useState<number | null>(null)
-  const [showUninstallConfirm, setShowUninstallConfirm] = useState(false)
   const [showUpgradeConfirm, setShowUpgradeConfirm] = useState(false)
   const sourceFeature = useRadarFeature('helmSourceIdentity')
   const [showTrackSource, setShowTrackSource] = useState(false)
@@ -268,15 +286,6 @@ function FullHelmRelease({ release, isOpen, onClose, onNavigateToResource }: Pic
   )
 
   // Mutations for actions
-  const uninstallMutation = useHelmUninstall()
-  const resetUninstall = uninstallMutation.reset
-  // The closing drawer stays mounted while it animates out.
-  const uninstallDialogOpen = showUninstallConfirm && !!isOpen
-  const uninstallDialogShown = useRef(false)
-  useEffect(() => {
-    uninstallDialogShown.current = uninstallDialogOpen
-    return () => { uninstallDialogShown.current = false }
-  }, [uninstallDialogOpen])
   const upgradePreviewMutation = useHelmPreviewValues()
   const isPreviewingUpgrade = upgradePreviewMutation.isPending
   const queryClient = useQueryClient()
@@ -308,9 +317,7 @@ function FullHelmRelease({ release, isOpen, onClose, onNavigateToResource }: Pic
     setShowUpgradePreview(false)
     setUpgradeProgress([])
     setIsUpgrading(false)
-    setShowUninstallConfirm(false)
-    resetUninstall()
-  }, [releaseKey, resetUninstall])
+  }, [releaseKey])
 
   const copyToClipboard = useCallback((text: string, key: string) => {
     navigator.clipboard.writeText(text)
@@ -386,18 +393,6 @@ function FullHelmRelease({ release, isOpen, onClose, onNavigateToResource }: Pic
     } finally {
       setIsRollingBack(false)
     }
-  }
-
-  const handleUninstallConfirm = () => {
-    uninstallMutation.mutate(
-      { namespace: helmNamespace, name: release.name, isErrorShownInline: () => uninstallDialogShown.current && activeReleaseRef.current === releaseKey },
-      {
-        onSuccess: () => {
-          setShowUninstallConfirm(false)
-          onClose()
-        },
-      }
-    )
   }
 
   const resetUpgradeDialog = () => {
@@ -698,7 +693,7 @@ function FullHelmRelease({ release, isOpen, onClose, onNavigateToResource }: Pic
             </Tooltip>
             <Tooltip content={canHelmWrite ? 'Uninstall release' : helmActReason}>
             <button
-              onClick={() => setShowUninstallConfirm(true)}
+              onClick={onUninstall}
               disabled={!canHelmWrite}
               className={clsx(
                 'p-1.5 rounded disabled:pointer-events-none',
@@ -882,27 +877,6 @@ function FullHelmRelease({ release, isOpen, onClose, onNavigateToResource }: Pic
         isClosable
       >
         {rollbackProgress.length > 0 && <ProgressLog entries={rollbackProgress} />}
-      </ConfirmDialog>
-
-      {/* Uninstall confirmation dialog */}
-      <ConfirmDialog
-        open={uninstallDialogOpen}
-        onClose={() => {
-          setShowUninstallConfirm(false)
-          uninstallMutation.reset()
-        }}
-        onConfirm={handleUninstallConfirm}
-        title="Uninstall Release"
-        message={`Are you sure you want to uninstall "${release.name}"?`}
-        details={`This will remove the Helm release and all associated Kubernetes resources from the "${release.namespace}" namespace. This action cannot be undone.`}
-        confirmLabel="Uninstall"
-        variant="danger"
-        isLoading={uninstallMutation.isPending}
-        className="flex max-h-[85vh] max-w-md flex-col"
-      >
-        {uninstallMutation.error && (
-          <AlertBanner variant="error" title="Uninstall failed" message={<span className="whitespace-pre-line break-words">{uninstallMutation.error.message}</span>} />
-        )}
       </ConfirmDialog>
 
       {/* Upgrade confirmation dialog */}

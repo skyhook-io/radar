@@ -109,7 +109,6 @@ const drawer = vi.hoisted(() => ({
   stuck: false,
   error: null as Error | null,
   rollback: vi.fn(),
-  resetUninstall: vi.fn(),
 }))
 
 vi.mock('./TrackChartSourceDialog', () => ({ TrackChartSourceDialog: () => null }))
@@ -135,7 +134,7 @@ vi.mock('../../api/client', async (importOriginal) => ({
   useHelmUpgradeInfo: () => ({ data: { updateAvailable: true, latestVersion: '3.4.5' } }),
   useHelmReleaseVersions: () => ({}),
   useHelmSourceVersions: () => ({}),
-  useHelmUninstall: () => ({ reset: drawer.resetUninstall }),
+  useHelmUninstall: () => ({}),
   useHelmPreviewValues: () => ({}),
   rollbackWithProgress: drawer.rollback,
 }))

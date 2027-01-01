@@ -51,7 +51,7 @@ func TestManageHelmUninstallWithADeniedResource(t *testing.T) {
 	if strings.Contains(err.Error(), "source errors") {
 		t.Errorf("chart source advice can't apply to an uninstall: %v", err)
 	}
-	if got := slices.Sorted(slices.Values(api.Deleted())); !slices.Equal(got, []string{"configmaps/flags", "configmaps/settings"}) {
+	if got := api.Deleted(); !slices.Equal(got, []string{"configmaps/flags", "configmaps/settings"}) {
 		t.Errorf("deleted %v", got)
 	}
 	if rel := api.Stored(); rel == nil || rel.Info.Status != release.StatusUninstalling {

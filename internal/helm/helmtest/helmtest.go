@@ -45,6 +45,9 @@ type API struct {
 	DenySecrets bool
 	// OnRequest sees every read or write of a Secret and every delete.
 	OnRequest func(*http.Request)
+	// OnDelete runs at the start of each delete, outside the lock, so deletes
+	// can overlap in it.
+	OnDelete func(resource string)
 	// WithoutRoutes drops the HTTPRoute kind, as if its CRD was removed.
 	WithoutRoutes bool
 	deleted       []string
@@ -86,11 +89,11 @@ func (a *API) Stored() *release.Release {
 	return rel
 }
 
-// Deleted lists the objects deleted so far, as "<resource>/<name>", in order.
+// Deleted lists the objects deleted so far, as "<resource>/<name>", sorted.
 func (a *API) Deleted() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return slices.Clone(a.deleted)
+	return slices.Sorted(slices.Values(a.deleted))
 }
 
 func (a *API) refuses(resource, name string) bool {
@@ -98,6 +101,9 @@ func (a *API) refuses(resource, name string) bool {
 }
 
 func (a *API) serve(w http.ResponseWriter, r *http.Request) {
+	if parts := strings.Split(r.URL.Path, "/"); a.OnDelete != nil && r.Method == http.MethodDelete {
+		a.OnDelete(parts[len(parts)-2])
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")

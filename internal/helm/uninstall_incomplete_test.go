@@ -8,14 +8,15 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/errorlog"
 	"github.com/skyhook-io/radar/internal/helm/helmtest"
 	"github.com/skyhook-io/radar/internal/k8s"
-	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/release"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -99,7 +100,7 @@ func TestUninstallOverRESTReportsWhatHelmHides(t *testing.T) {
 			if strings.Contains(message, "hunter2") {
 				t.Errorf("credential in the response: %s", message)
 			}
-			if got := slices.Sorted(slices.Values(api.Deleted())); !slices.Equal(got, tt.deleted) {
+			if got := api.Deleted(); !slices.Equal(got, tt.deleted) {
 				t.Errorf("deleted %v, want %v", got, tt.deleted)
 			}
 			if rel := api.Stored(); rel == nil || rel.Info.Status != release.StatusUninstalling {
@@ -205,44 +206,36 @@ func TestUninstallTellsNothingAboutAnUnreadableRelease(t *testing.T) {
 	}
 }
 
-// Radar hands Helm one resource at a time, so it has to keep Helm's rule that
-// one kind is finished before the next starts.
-func TestUninstallDeletesKindsInHelmsOrder(t *testing.T) {
-	kinds := func(uninstall func(*Client) error) []string {
-		manifest := ""
-		for i := range 8 {
-			manifest += helmtest.Route(fmt.Sprintf("r%d", i)) + helmtest.ConfigMap(fmt.Sprintf("c%d", i))
-		}
-		api := helmtest.New(t, manifest)
-		Initialize(nil)
-		t.Cleanup(ResetTestClient)
-		if err := uninstall(GetClient(t.Context())); err != nil {
-			t.Fatal(err)
-		}
-		var out []string
-		for _, deleted := range api.Deleted() {
-			kind, _, _ := strings.Cut(deleted, "/")
-			out = append(out, kind)
-		}
-		return out
+// Radar hands Helm one resource at a time, so it has to keep Helm's rule:
+// one kind's deletes overlap, and finish before the next kind starts.
+func TestUninstallFinishesOneKindBeforeTheNext(t *testing.T) {
+	manifest := ""
+	for i := range 4 {
+		manifest += helmtest.Route(fmt.Sprintf("r%d", i)) + helmtest.ConfigMap(fmt.Sprintf("c%d", i))
 	}
-	caller := &auth.User{Username: helmtest.User}
-	helms := kinds(func(c *Client) error {
-		cfg, err := c.actionConfigForRequest(t.Context(), helmtest.Namespace, caller)
-		if err != nil {
-			return err
+	api := helmtest.New(t, manifest)
+	var mu sync.Mutex
+	running, most := map[string]int{}, map[string]int{}
+	api.OnDelete = func(resource string) {
+		if resource == "secrets" {
+			return
 		}
-		_, err = action.NewUninstall(cfg).Run(helmtest.Release)
-		return err
-	})
-	radars := kinds(func(c *Client) error {
-		cfg, err := c.actionConfigForRequest(t.Context(), helmtest.Namespace, caller)
-		if err != nil {
-			return err
+		mu.Lock()
+		running[resource]++
+		most[resource] = max(most[resource], running[resource])
+		if running["configmaps"] > 0 && running["httproutes"] > 0 {
+			t.Error("two kinds were being deleted at once")
 		}
-		return c.uninstallWith(cfg, helmtest.Release)
-	})
-	if len(helms) != 16 || !slices.Equal(radars, helms) {
-		t.Errorf("Radar deleted %v, Helm deletes %v", radars, helms)
+		mu.Unlock()
+		time.Sleep(50 * time.Millisecond)
+		mu.Lock()
+		running[resource]--
+		mu.Unlock()
+	}
+	if code, body := uninstallOverREST(t); code != http.StatusOK {
+		t.Fatalf("%d %v", code, body)
+	}
+	if most["configmaps"] < 2 || most["httproutes"] < 2 || len(api.Deleted()) != 8 {
+		t.Errorf("overlapping deletes per kind: %v, deleted %v", most, api.Deleted())
 	}
 }
