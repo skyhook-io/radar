@@ -572,7 +572,7 @@ export function Timeline({
               key={i}
               text={it.text}
               animate={it.animate !== false}
-              live={running && i === items.length - 1}
+              live={running && it === recorded.at(-1)}
             />
           );
         }

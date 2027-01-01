@@ -589,6 +589,16 @@ describe("Timeline and the agent's own tool loading", () => {
     ).toBe("Reading logs for pod…");
   });
 
+  it("folds finished reasoning while a hidden step runs", () => {
+    const html = (items: TimelineItem[]) =>
+      renderToStaticMarkup(<Timeline items={items} running />);
+    const thinking: TimelineItem = { kind: "thinking", text: "Plan." };
+    expect(html([thinking])).not.toContain("height:47px");
+    expect(html([thinking, { ...toolSearch, status: "running" }])).toContain(
+      "height:47px",
+    );
+  });
+
   it("still shows the startup status when nothing else has happened", () => {
     const html = renderToStaticMarkup(
       <Timeline items={[toolSearch]} running agentLabel="Claude Code" />,
