@@ -747,18 +747,13 @@ func buildServiceSummary(ctx context.Context, svc *corev1.Service, lookup Servic
 	}
 
 	if sel.Total == 0 {
-		var ref ContextRef
-		idle := false
-		if l, ok := lookup.(IdleDaemonSetLookup); ok && len(pods) == 0 {
-			ref, idle = l.IdleDaemonSetForService(svc)
+		if idle, ok := lookup.(IdleDaemonSetLookup); ok && len(pods) == 0 {
+			if ref, found := idle.IdleDaemonSetForService(svc); found && checkRef(ctx, ac, &ref) {
+				out.DaemonSetHasNoMatchingNodes = true
+			}
 		}
-		switch {
-		case !idle:
+		if !out.DaemonSetHasNoMatchingNodes {
 			out.Warnings = append(out.Warnings, ServiceWarningNoSelectedPods)
-		case checkRef(ctx, ac, &ref):
-			out.DaemonSetHasNoMatchingNodes = true
-		default:
-			omitted.add("serviceSummary.daemonSetHasNoMatchingNodes", OmittedRBACDenied)
 		}
 	} else if sel.Ready == 0 {
 		out.Warnings = append(out.Warnings, ServiceWarningNoReadyPods)

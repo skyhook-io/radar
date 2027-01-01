@@ -1898,12 +1898,12 @@ context only. Workloads the caller can't read are withheld, and `omitted` says s
 
 A Service that selects no Pods because no node matches the DaemonSet behind it (a
 Windows or GPU agent on a cluster without such nodes) is not an issue or an audit
-finding. It stays one when an admission webhook Radar can read calls the Service, or
-when Radar can't fully read the workloads that could back it. Resource context still
-reports zero `selectedPods`, with `serviceSummary.daemonSetHasNoMatchingNodes` instead
-of the `no_selected_pods` warning; `omitted` names that field when the caller can't read
-the DaemonSet. `diagnose` still flags a path through the Service, because nothing
-answers there.
+finding. The warning stays when an admission webhook configuration Radar can read points
+at the Service, when Radar can't fully read the workloads that could back it, and for a
+caller who can't read the DaemonSet. Resource context still reports `selectedPods.total: 0`,
+with `serviceSummary.daemonSetHasNoMatchingNodes` instead of the `no_selected_pods`
+warning. `diagnose` still flags a path through the Service, with cause code
+`svc:daemonset-no-nodes`, because the path has no pod to reach.
 
 Radar raises a `service_mixed_backends` warning, never critical, and resource
 context adds the `mixed_backends` warning with the same sentence in

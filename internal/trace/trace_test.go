@@ -1995,8 +1995,10 @@ func TestBuildTrace_DaemonSetWithNoMatchingNodes(t *testing.T) {
 		}
 		tr, err := BuildTraceWithOptions(context.Background(), Deps{
 			Cache: k8s.GetResourceCache(), Dynamic: k8s.GetDynamicResourceCache(), Discovery: k8s.GetResourceDiscovery(),
-			Issues:          issues.NewCacheProviderFor(k8s.Current()),
-			CanReadWorkload: func(string, string, string) bool { return canRead },
+			Issues: issues.NewCacheProviderFor(k8s.Current()),
+			IssueAccess: IssueAccess{
+				CanReadEvidence: func(read issues.EvidenceRead) bool { return canRead || read.Resource != "daemonsets" },
+			},
 		}, kind, "prod", name, Options{})
 		if err != nil {
 			t.Fatal(err)

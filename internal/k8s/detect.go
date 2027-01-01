@@ -20,6 +20,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
@@ -1382,8 +1383,6 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 		} else if selectorMatchesSucceededPod(svc, pods) {
 			reason = SelectorMatchesOnlyCompletedPodsReason
 			message = "selector matches finished Job pods, which are not routable endpoints"
-		} else if noneMatch && matchingIdleDaemonSet(cache, svc) != nil {
-			return nil
 		} else {
 			switch rolloutLookup {
 			case rolloutLookupForbidden:
@@ -1396,7 +1395,13 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 				message += "; a backing Argo Rollout delegates its pod template to a workload Radar couldn't resolve, so a scale-to-zero couldn't be confirmed - check the Rollout directly"
 			}
 		}
-		return []Detection{serviceBackendDetection(svc, ageDur, "warning", reason, message, fingerprint)}
+		det := serviceBackendDetection(svc, ageDur, "warning", reason, message, fingerprint)
+		if noneMatch && reason == SelectorMatchesNoPodsReason && IdleDaemonSetForService(cache, svc) != nil {
+			det.ExpectedWhenVerified = true
+			det.RequiredReads = []issuesapi.EvidenceRead{IdleDaemonSetEvidence(svc.Namespace)}
+			det.Degraded = &issuesapi.DegradedFinding{Message: message, KeepSubjectOnset: true}
+		}
+		return []Detection{det}
 	}
 
 	ready := 0
@@ -2532,6 +2537,7 @@ func scanBackingWorkloads(cache *ResourceCache, svc *corev1.Service) (scaledZero
 	// dormancy), dormant, or unresolvable (a spec.workloadRef we can't follow -
 	// unknown). The dynamic List is a cache read, so a background context suffices.
 	conn := cache.connection()
+	rolloutsComplete := rolloutReadComplete(conn, svc.Namespace)
 	rolloutListOutcome := rolloutLookupConclusive
 	rolloutList, err := cache.ListDynamicWithGroup(WithConnection(context.Background(), conn), "Rollout", svc.Namespace, "argoproj.io")
 	switch {
@@ -2595,7 +2601,7 @@ func scanBackingWorkloads(cache *ResourceCache, svc *corev1.Service) (scaledZero
 		if !rolloutNamespaceSynced(conn, svc.Namespace) {
 			return false, false, rolloutLookupTransient
 		}
-		return false, true, rolloutLookupConclusive
+		return false, rolloutsComplete, rolloutLookupConclusive
 	}
 }
 
@@ -2715,6 +2721,22 @@ func rolloutNamespaceSynced(conn *Connection, namespace string) bool {
 		return true
 	}
 	return dc.IsNamespaceSynced(gvr, namespace)
+}
+
+// rolloutReadComplete is the strict form of rolloutNamespaceSynced: it also
+// fails when Radar can't tell whether the cluster has Rollouts. Ask before
+// listing, so a sync that finishes in between can't vouch for an empty list.
+func rolloutReadComplete(conn *Connection, namespace string) bool {
+	disc := conn.Discovery()
+	if disc == nil {
+		return false
+	}
+	gvr, served := disc.GetGVRWithGroup("Rollout", "argoproj.io")
+	if !served {
+		return disc.AllKindsConfirmedAbsent(schema.GroupKind{Group: "argoproj.io", Kind: "Rollout"})
+	}
+	dc := conn.DynamicResourceCache()
+	return dc != nil && dc.IsNamespaceSynced(gvr, namespace)
 }
 
 const (

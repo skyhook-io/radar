@@ -16,6 +16,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
@@ -31,25 +32,46 @@ func idleDaemonSet(edits ...func(*appsv1.DaemonSet)) *appsv1.DaemonSet {
 	return ds
 }
 
+// initIdleEnv serves no custom kinds beyond the given Rollouts, so their
+// absence is known rather than undiscovered.
+func initIdleEnv(t *testing.T, typed []runtime.Object, rollouts ...*unstructured.Unstructured) {
+	t.Helper()
+	initDormancyEnv(t, typed, rollouts...)
+	if len(rollouts) == 0 {
+		serveNoCustomKinds(t)
+	}
+}
+
+func serveNoCustomKinds(t *testing.T) {
+	t.Helper()
+	if err := InitTestDynamicResourceCache(dynamicfake.NewSimpleDynamicClient(runtime.NewScheme()), nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // wantServiceWarning also holds the shared predicate to the detector's answer:
-// no reason means the Service is left alone.
+// no reason means a caller who can read the DaemonSet is not warned, and one
+// who can't gets the plain warning.
 func wantServiceWarning(t *testing.T, reason string) {
 	t.Helper()
-	var got []string
+	var got []Detection
 	for _, d := range DetectProblems(GetResourceCache(), "prod") {
 		if d.Kind == "Service" {
-			got = append(got, d.Severity+" "+d.Reason)
+			got = append(got, d)
 		}
 	}
-	var want []string
-	if reason != "" {
-		want = []string{"warning " + reason}
+	idle := reason == ""
+	if idle {
+		reason = SelectorMatchesNoPodsReason
 	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("detections = %q, want %q", got, want)
+	if len(got) != 1 || got[0].Severity != "warning" || got[0].Reason != reason || got[0].ExpectedWhenVerified != idle {
+		t.Fatalf("detections = %+v, want one %q, expected %v", got, reason, idle)
 	}
-	if idle := IdleDaemonSetForService(GetResourceCache(), scaleZeroSvc("prod")) != nil; idle != (reason == "") {
-		t.Fatalf("idle = %v, but the detector said %q", idle, reason)
+	if idle && (!slices.Equal(got[0].RequiredReads, []issuesapi.EvidenceRead{IdleDaemonSetEvidence("prod")}) || got[0].Degraded == nil || got[0].Degraded.Message != got[0].Message) {
+		t.Fatalf("detection = %+v, want the plain warning for a caller who can't read the DaemonSet", got[0])
+	}
+	if found := IdleDaemonSetForService(GetResourceCache(), scaleZeroSvc("prod")) != nil; found != idle {
+		t.Fatalf("idle = %v, but the detector said %v", found, idle)
 	}
 }
 
@@ -78,7 +100,7 @@ func TestServiceBehindDaemonSetWithNoMatchingNodes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			defer ResetTestState()
-			initDormancyEnv(t, append(tc.objects, scaleZeroSvc("prod")), tc.rollouts...)
+			initIdleEnv(t, append(tc.objects, scaleZeroSvc("prod")), tc.rollouts...)
 			wantServiceWarning(t, tc.reason)
 		})
 	}
@@ -97,7 +119,7 @@ func TestIdleDaemonSetWithAnUnreadCustomKind(t *testing.T) {
 	} {
 		t.Run(tc.unread.Kind, func(t *testing.T) {
 			defer ResetTestState()
-			initDormancyEnv(t, []runtime.Object{idleDaemonSet(), scaleZeroSvc("prod")})
+			initIdleEnv(t, []runtime.Object{idleDaemonSet(), scaleZeroSvc("prod")})
 			client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 				{Group: tc.unread.Group, Version: tc.unread.Version, Resource: tc.unread.Name}: tc.unread.Kind + "List",
 			})
@@ -121,7 +143,7 @@ func TestIdleDaemonSetWhenRolloutsCannotBeDiscovered(t *testing.T) {
 	} {
 		t.Run(tc.group, func(t *testing.T) {
 			defer ResetTestState()
-			initDormancyEnv(t, []runtime.Object{idleDaemonSet(), scaleZeroSvc("prod")})
+			initIdleEnv(t, []runtime.Object{idleDaemonSet(), scaleZeroSvc("prod")})
 			restore, err := SetTestResourceDiscovery(fakeDiscoveryWithPartialGroup(t, tc.group, "v1"))
 			if err != nil {
 				t.Fatal(err)
@@ -132,9 +154,15 @@ func TestIdleDaemonSetWhenRolloutsCannotBeDiscovered(t *testing.T) {
 	}
 }
 
-func TestIdleDaemonSetBehindAWebhookKeepsItsWarning(t *testing.T) {
+func TestIdleDaemonSetWithoutDiscovery(t *testing.T) {
 	defer ResetTestState()
 	initDormancyEnv(t, []runtime.Object{idleDaemonSet(), scaleZeroSvc("prod")})
+	wantServiceWarning(t, SelectorMatchesNoPodsReason)
+}
+
+func TestIdleDaemonSetBehindAWebhookKeepsItsWarning(t *testing.T) {
+	defer ResetTestState()
+	initIdleEnv(t, []runtime.Object{idleDaemonSet(), scaleZeroSvc("prod")})
 	gvr := schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingwebhookconfigurations"}
 	webhook := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingWebhookConfiguration",
@@ -164,6 +192,7 @@ func TestIdleDaemonSetNeedsCompleteWorkloadReads(t *testing.T) {
 			if err := InitTestPromotedSyncingCache(client, 5*time.Second, time.Hour, map[string]time.Duration{kind: time.Hour}); err != nil {
 				t.Fatal(err)
 			}
+			serveNoCustomKinds(t)
 			if ds := IdleDaemonSetForService(GetResourceCache(), scaleZeroSvc("prod")); ds != nil {
 				t.Fatalf("%s is still loading, yet the Service was called idle", kind)
 			}
@@ -177,6 +206,7 @@ func TestIdleDaemonSetNeedsCompleteWorkloadReads(t *testing.T) {
 			if err := InitScopedTestResourceCache(fake.NewClientset(scaleZeroSvc("prod"), idleDaemonSet()), scopes); err != nil {
 				t.Fatal(err)
 			}
+			serveNoCustomKinds(t)
 			if ds := IdleDaemonSetForService(GetResourceCache(), scaleZeroSvc("prod")); ds != nil {
 				t.Fatalf("%s can't be read, yet the Service was called idle", kind)
 			}

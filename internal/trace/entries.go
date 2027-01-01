@@ -16,7 +16,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
-	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/conditions"
 	"github.com/skyhook-io/radar/pkg/configrefs"
@@ -333,28 +332,23 @@ func appendTargetPortAdvisory(hop *Hop, svc *corev1.Service, pods []*corev1.Pod)
 const codeDaemonSetNoNodes = "svc:daemonset-no-nodes"
 
 // appendIdleDaemonSet keeps a path through a Service with no pods from reading
-// healthy when Issues leaves it out because no node matches its DaemonSet.
+// healthy for a caller Issues leaves it out for, because no node matches its
+// DaemonSet. Everyone else already has the plain warning on the hop.
 func appendIdleDaemonSet(deps Deps, hop *Hop, svc *corev1.Service, noPods bool) {
-	if !noPods {
+	if !noPods || deps.IssueAccess.CanReadEvidence == nil || !deps.IssueAccess.CanReadEvidence(k8s.IdleDaemonSetEvidence(svc.Namespace)) {
 		return
 	}
 	ds := k8s.IdleDaemonSetForService(deps.Cache, svc)
 	if ds == nil {
 		return
 	}
-	finding := Finding{
-		Code:     string(issues.SourceProblem) + ":" + k8s.SelectorMatchesNoPodsReason,
+	hop.Findings = append(hop.Findings, Finding{
+		Code:     codeDaemonSetNoNodes,
 		Severity: SeverityWarning,
-		Message:  k8s.SelectorMatchesNoPodsReason,
-		Command:  reproducerForRef(hop.Resource),
-	}
-	if deps.CanReadWorkload != nil && deps.CanReadWorkload("apps", "DaemonSet", svc.Namespace) {
-		finding.Code = codeDaemonSetNoNodes
-		finding.Message = fmt.Sprintf("No node matches DaemonSet %s, so this Service has no pods", ds.Name)
-		finding.Action = "If its pods should run here, check the DaemonSet's node selector, affinity and tolerations"
-		finding.Command = fmt.Sprintf("kubectl get daemonset %s -n %s", ds.Name, ds.Namespace)
-	}
-	hop.Findings = append(hop.Findings, finding)
+		Message:  fmt.Sprintf("This Service has no pods. No node matches DaemonSet %s", ds.Name),
+		Action:   "If its pods should run here, check the DaemonSet's node selector, affinity and tolerations",
+		Command:  fmt.Sprintf("kubectl describe daemonset %s -n %s", ds.Name, ds.Namespace),
+	})
 	sortFindingsBySeverity(hop.Findings)
 }
 

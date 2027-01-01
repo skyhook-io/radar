@@ -2613,29 +2613,23 @@ func TestBuild_Service_DaemonSetWithNoMatchingNodes(t *testing.T) {
 		name    string
 		checker RefAccessChecker
 		pods    mockServiceBackends
-		named   bool
-		warns   bool
+		idle    bool
 	}{
-		{"explains the empty Service", allowAllChecker{}, nil, true, false},
-		{"DaemonSet the caller can't read", denyChecker{group: "apps", kind: "DaemonSet", namespace: "prod"}, nil, false, false},
-		{"pods the caller can't read", denyChecker{kind: "Pod", namespace: "prod"}, mockServiceBackends{readyPod("api-1", "prod", map[string]string{"app": "api"}, true)}, false, true},
+		{"explains the empty Service", allowAllChecker{}, nil, true},
+		{"DaemonSet the caller can't read", denyChecker{group: "apps", kind: "DaemonSet", namespace: "prod"}, nil, false},
+		{"pods the caller can't read", denyChecker{kind: "Pod", namespace: "prod"}, mockServiceBackends{readyPod("api-1", "prod", map[string]string{"app": "api"}, true)}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := &corev1.Service{
 				ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "prod"},
 				Spec:       corev1.ServiceSpec{Selector: map[string]string{"app": "api"}},
 			}
-			rc := fixtureContext(context.Background(), svc, nil, Options{Tier: TierBasic, AccessChecker: tc.checker, ServiceBackends: idleServiceBackends{tc.pods}})
-			s := rc.ServiceSummary
+			s := fixtureContext(context.Background(), svc, nil, Options{Tier: TierBasic, AccessChecker: tc.checker, ServiceBackends: idleServiceBackends{tc.pods}}).ServiceSummary
 			if s.SelectedPods == nil || s.SelectedPods.Total != 0 {
 				t.Fatalf("SelectedPods = %+v, want the zero count kept", s.SelectedPods)
 			}
-			if s.DaemonSetHasNoMatchingNodes != tc.named || slices.Contains(s.Warnings, ServiceWarningNoSelectedPods) != tc.warns {
-				t.Fatalf("ServiceSummary = %+v, want named %v, warning %v", s, tc.named, tc.warns)
-			}
-			withheld := slices.ContainsFunc(rc.Omitted, func(o OmittedField) bool { return o.Field == "serviceSummary.daemonSetHasNoMatchingNodes" })
-			if withheld != (!tc.named && !tc.warns) {
-				t.Fatalf("Omitted = %+v, want the withheld explanation named only when the DaemonSet can't be read", rc.Omitted)
+			if s.DaemonSetHasNoMatchingNodes != tc.idle || slices.Contains(s.Warnings, ServiceWarningNoSelectedPods) == tc.idle {
+				t.Fatalf("ServiceSummary = %+v, want idle %v", s, tc.idle)
 			}
 		})
 	}
