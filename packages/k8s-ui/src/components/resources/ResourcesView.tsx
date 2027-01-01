@@ -6530,7 +6530,7 @@ export function ResourcesView({
       const labelPairs = labelSelector.split(',').map(pair => {
         const [key, value] = pair.split('=')
         return { key: key?.trim(), value: value?.trim() }
-      }).filter(p => p.key && p.value)
+      }).filter(p => p.key && p.value !== undefined)
 
       result = result.filter((r: any) => {
         const labels = r.metadata?.labels || {}
@@ -7369,26 +7369,23 @@ export function ResourcesView({
     )
   }, [])
 
+  // Written to the URL at once: a selector left there comes back with the next URL sync.
+  const applyLabelSelector = useCallback((selector: string) => {
+    setLabelSelector(selector)
+    const params = new URLSearchParams(locationSearch ?? window.location.search)
+    if (selector) {
+      params.set('labels', selector)
+    } else {
+      params.delete('labels')
+    }
+    navigate({ pathname: locationPathname ?? window.location.pathname, search: params.toString() }, { replace: true })
+  }, [navigate, locationPathname, locationSearch])
+
   // Toggle a label pair in the label selector (e.g., "app=nginx")
   const toggleLabelFilter = useCallback((pair: string) => {
-    setLabelSelector(prev => {
-      const existing = prev ? prev.split(',').filter(Boolean) : []
-      const newLabels = existing.includes(pair)
-        ? existing.filter(p => p !== pair)
-        : [...existing, pair]
-      const newSelector = newLabels.join(',')
-      // Sync to URL — route through `navigate` so the onNavigate prop
-      // can suppress the write.
-      const params = new URLSearchParams(window.location.search)
-      if (newSelector) {
-        params.set('labels', newSelector)
-      } else {
-        params.delete('labels')
-      }
-      navigate({ pathname: window.location.pathname, search: params.toString() }, { replace: true })
-      return newSelector
-    })
-  }, [navigate])
+    const existing = labelSelector.split(',').filter(Boolean)
+    applyLabelSelector((existing.includes(pair) ? existing.filter(p => p !== pair) : [...existing, pair]).join(','))
+  }, [labelSelector, applyLabelSelector])
 
   // Parse active label pairs for display
   const activeLabelPairs = useMemo(() => {
@@ -7659,7 +7656,7 @@ export function ResourcesView({
                         />
                       </div>
                       {activeLabelPairs.length > 0 && (
-                        <button onClick={() => { setLabelSelector(''); setShowLabelsDropdown(false) }} className="text-xs text-theme-text-tertiary hover:text-theme-text-primary px-1 py-0.5 rounded transition-colors shrink-0">Clear</button>
+                        <button onClick={() => { applyLabelSelector(''); setShowLabelsDropdown(false) }} className="text-xs text-theme-text-tertiary hover:text-theme-text-primary px-1 py-0.5 rounded transition-colors shrink-0">Clear</button>
                       )}
                     </div>
                     <div className="py-1 max-h-64 overflow-y-auto">
@@ -8041,7 +8038,7 @@ export function ResourcesView({
             labelSelector={labelSelector}
             onClearColumn={clearColumnFilter}
             onClearProblems={() => setProblemFilters([])}
-            onClearLabels={() => setLabelSelector('')}
+            onClearLabels={() => applyLabelSelector('')}
             restored={filtersRestored}
             onClearAll={clearKindFilters}
             className="shrink-0 px-4 py-1.5 border-b border-theme-border"
@@ -8151,7 +8148,7 @@ export function ResourcesView({
                 labelSelector={labelSelector}
                 onClearColumn={clearColumnFilter}
                 onClearProblems={() => setProblemFilters([])}
-                onClearLabels={() => setLabelSelector('')}
+                onClearLabels={() => applyLabelSelector('')}
                 restored={filtersRestored}
                 className="mt-3"
               />

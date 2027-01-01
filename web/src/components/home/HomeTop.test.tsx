@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
 import type { DashboardNodePool, DashboardResponse } from '../../api/client'
 import { HomeTop, acceleratorSummaryNote } from './HomeTop'
@@ -9,7 +11,8 @@ vi.mock('../../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/client')>()),
   useCapacityOverview: () => ({ data: capacity.data, isError: capacity.isError, isPending: capacity.isPending }),
 }))
-vi.mock('../workspace/useWorkspaceNavigate', () => ({ useWorkspaceNavigate: () => () => {} }))
+const navigate = vi.hoisted(() => vi.fn())
+vi.mock('../workspace/useWorkspaceNavigate', () => ({ useWorkspaceNavigate: () => navigate }))
 vi.mock('./HomeAgentBlock', () => ({ HomeAgentBlock: () => null }))
 
 function dashboard(overrides: Partial<DashboardResponse> = {}): DashboardResponse {
@@ -638,6 +641,30 @@ describe('HomeTop pools past the table’s rows', () => {
     expect(row(host, 'c')).toBeTruthy()
     expect(text(host)).not.toContain('more pools')
     expect(text(host)).toContain('All nodes →')
+  })
+})
+
+describe('HomeTop pool names', () => {
+  it('open the node list on the pool’s label, and stay text without one', () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    const pools = [
+      pool({ id: 'a', name: 'general', labelSelector: 'karpenter.sh/nodepool=general' }),
+      pool({ id: 'b', name: 'etcd+worker' }),
+    ]
+    act(() => root.render(
+      <HomeTop data={dashboard({ nodePools: { pools, poolCount: 2, podsAllocatable: 20, unhealthy: 0 } })} namespaces={[]} freshness={null} onNavigateToKind={() => {}} onNavigateToView={() => {}} />,
+    ))
+    try {
+      const button = (name: string) => [...host.querySelectorAll('button')].find((el) => el.textContent === name)
+      act(() => button('general')!.click())
+      expect(navigate).toHaveBeenCalledExactlyOnceWith('/resources/nodes?labels=karpenter.sh%2Fnodepool%3Dgeneral')
+      expect(text(host)).toContain('etcd+worker')
+      expect(button('etcd+worker')).toBeUndefined()
+    } finally {
+      act(() => root.unmount())
+    }
   })
 })
 

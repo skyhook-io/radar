@@ -607,6 +607,8 @@ export interface DashboardNodePool {
   name: string;
   // What named the pool; role and machineType group nodes that carry no pool label. Absent from older Radar.
   source?: 'label' | 'role' | 'machineType' | 'none';
+  // The "key=value" label carried by exactly this pool's nodes. Absent when the label that grouped them isn't exact, and from older Radar.
+  labelSelector?: string;
   instanceTypes: string[];
   instanceTypeCount: number;
   versions: string[];

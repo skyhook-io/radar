@@ -34,6 +34,10 @@ type DashboardNodePool struct {
 	ID     string              `json:"id"`
 	Name   string              `json:"name"`
 	Source DashboardPoolSource `json:"source"`
+	// LabelSelector is the "key=value" label carried by exactly this pool's
+	// nodes, which opens the node list on them. Empty when the label that
+	// grouped them isn't exact, or there is none.
+	LabelSelector string `json:"labelSelector,omitempty"`
 	// InstanceTypes lists up to dashboardMaxInstanceTypes; InstanceTypeCount counts all.
 	InstanceTypes     []string `json:"instanceTypes"`
 	InstanceTypeCount int      `json:"instanceTypeCount"`
@@ -92,6 +96,10 @@ var dashboardExtraPoolLabels = []string{
 	"node.kubernetes.io/pool",
 }
 
+const nodeRolePrefix = "node-role.kubernetes.io/"
+
+var controlPlaneRoles = []string{"control-plane", "controlplane", "master"}
+
 // What named a pool: a pool label, or, for nodes with none, their role or
 // machine type; "none" holds the nodes with neither.
 type DashboardPoolSource string
@@ -108,44 +116,53 @@ const dashboardOtherNodes = "Other nodes"
 // dashboardPool names a node's pool the way the Capacity views do, so Home can
 // join their requests on the ID. Nodes with no pool label (kubeadm, k3s, most
 // on-prem clusters) group by role, then by machine type, rather than all
-// landing in one row.
-func dashboardPool(node *corev1.Node) (id, name string, source DashboardPoolSource) {
-	if id, name, ok := capacitymodel.NodeGroup(node); ok {
-		return id, name, poolSourceLabel
+// landing in one row. label is the "key=value" that placed the node, empty when
+// it took more than one.
+func dashboardPool(node *corev1.Node) (id, name string, source DashboardPoolSource, label string) {
+	if id, name, key, ok := capacitymodel.NodeGroup(node); ok {
+		return id, name, poolSourceLabel, key + "=" + node.Labels[key]
 	}
-	for _, label := range dashboardExtraPoolLabels {
-		if v := node.Labels[label]; v != "" {
-			return label + "=" + v, v, poolSourceLabel
+	for _, key := range dashboardExtraPoolLabels {
+		if v := node.Labels[key]; v != "" {
+			return key + "=" + v, v, poolSourceLabel, key + "=" + v
+		}
+	}
+	for _, role := range controlPlaneRoles {
+		if v, ok := node.Labels[nodeRolePrefix+role]; ok {
+			return "role=control-plane", "control-plane", poolSourceRole, nodeRolePrefix + role + "=" + v
 		}
 	}
 	var roles []string
 	for key := range node.Labels {
-		role, ok := strings.CutPrefix(key, "node-role.kubernetes.io/")
+		role, ok := strings.CutPrefix(key, nodeRolePrefix)
 		if !ok || role == "" {
 			continue
-		}
-		switch role {
-		case "control-plane", "controlplane", "master":
-			return "role=control-plane", "control-plane", poolSourceRole
 		}
 		roles = append(roles, role)
 	}
 	if len(roles) > 0 {
 		sort.Strings(roles)
 		name := strings.Join(roles, "+")
-		return "role=" + name, name, poolSourceRole
+		if len(roles) == 1 {
+			label = nodeRolePrefix + name + "=" + node.Labels[nodeRolePrefix+name]
+		}
+		return "role=" + name, name, poolSourceRole, label
 	}
 	if t := nodeInstanceType(node); t != "" {
-		return "machineType=" + t, t, poolSourceMachineType
+		return "machineType=" + t, t, poolSourceMachineType, instanceTypeLabel(node) + "=" + t
 	}
-	return "other", dashboardOtherNodes, poolSourceNone
+	return "other", dashboardOtherNodes, poolSourceNone, ""
 }
 
 func nodeInstanceType(node *corev1.Node) string {
-	if t := node.Labels["node.kubernetes.io/instance-type"]; t != "" {
-		return t
+	return node.Labels[instanceTypeLabel(node)]
+}
+
+func instanceTypeLabel(node *corev1.Node) string {
+	if node.Labels["node.kubernetes.io/instance-type"] != "" {
+		return "node.kubernetes.io/instance-type"
 	}
-	return node.Labels["beta.kubernetes.io/instance-type"]
+	return "beta.kubernetes.io/instance-type"
 }
 
 // kubeletMinor turns "v1.35.9-eks-91f89a9" into "1.35".
@@ -198,11 +215,13 @@ func summarizeNodePools(nodes []*corev1.Node, samples map[string]nodeUsage, now 
 		if pods := node.Status.Allocatable[corev1.ResourcePods]; !pods.IsZero() {
 			out.PodsAllocatable += pods.Value()
 		}
-		id, name, source := dashboardPool(node)
+		id, name, source, label := dashboardPool(node)
 		b := byID[id]
 		if b == nil {
-			b = &building{pool: DashboardNodePool{ID: id, Name: name, Source: source, InstanceTypes: []string{}, Versions: []string{}}, types: map[string]bool{}, minors: map[string]bool{}}
+			b = &building{pool: DashboardNodePool{ID: id, Name: name, Source: source, LabelSelector: label, InstanceTypes: []string{}, Versions: []string{}}, types: map[string]bool{}, minors: map[string]bool{}}
 			byID[id] = b
+		} else if label != b.pool.LabelSelector {
+			b.pool.LabelSelector = ""
 		}
 		if t := nodeInstanceType(node); t != "" {
 			b.types[t] = true
@@ -311,6 +330,25 @@ func summarizeNodePools(nodes []*corev1.Node, samples map[string]nodeUsage, now 
 	if len(pools) > dashboardMaxPools {
 		pools = pools[:dashboardMaxPools]
 	}
+	for i := range pools {
+		// Nodes placed by a label that outranks this one can carry it too.
+		if key, value, _ := strings.Cut(pools[i].LabelSelector, "="); countNodesLabeled(nodes, key, value) != pools[i].Counts.Total {
+			pools[i].LabelSelector = ""
+		}
+	}
 	out.Pools = pools
 	return out
+}
+
+func countNodesLabeled(nodes []*corev1.Node, key, value string) int {
+	count := 0
+	for _, node := range nodes {
+		if node == nil {
+			continue
+		}
+		if v, ok := node.Labels[key]; ok && v == value {
+			count++
+		}
+	}
+	return count
 }

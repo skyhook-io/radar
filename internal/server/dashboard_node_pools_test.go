@@ -472,10 +472,60 @@ func TestDashboardPoolFallbacks(t *testing.T) {
 		{map[string]string{"beta.kubernetes.io/instance-type": "n2-standard-4"}, "n2-standard-4", poolSourceMachineType},
 		{nil, dashboardOtherNodes, poolSourceNone},
 	} {
-		_, name, source := dashboardPool(poolNode("n", tc.labels))
+		_, name, source, _ := dashboardPool(poolNode("n", tc.labels))
 		if name != tc.wantName || source != tc.wantSource {
 			t.Errorf("labels %v: got %q (%s), want %q (%s)", tc.labels, name, source, tc.wantName, tc.wantSource)
 		}
+	}
+}
+
+func TestSummarizeNodePoolsLabelSelector(t *testing.T) {
+	const (
+		nodepool     = "karpenter.sh/nodepool"
+		nodegroup    = "eks.amazonaws.com/nodegroup"
+		controlPlane = "node-role.kubernetes.io/control-plane"
+		master       = "node-role.kubernetes.io/master"
+		worker       = "node-role.kubernetes.io/worker"
+		etcd         = "node-role.kubernetes.io/etcd"
+		machine      = "node.kubernetes.io/instance-type"
+		betaMachine  = "beta.kubernetes.io/instance-type"
+	)
+	for _, tc := range []struct {
+		name  string
+		nodes []map[string]string
+		id    string
+		want  string
+	}{
+		{"karpenter", []map[string]string{{nodepool: "general"}, {nodepool: "general"}, {nodepool: "gpu"}}, "karpenter-nodepool/general", nodepool + "=general"},
+		{"cloud node group", []map[string]string{{nodegroup: "system"}, nil}, "eks-nodegroup/system", nodegroup + "=system"},
+		{"extra pool label", []map[string]string{{"agentpool": "agents"}}, "agentpool=agents", "agentpool=agents"},
+		{"a Karpenter node also carries the node group's label", []map[string]string{{nodepool: "general", nodegroup: "system"}, {nodegroup: "system"}}, "eks-nodegroup/system", ""},
+		{"role with an empty value", []map[string]string{{controlPlane: ""}, {worker: ""}}, "role=control-plane", controlPlane + "="},
+		{"both control plane labels", []map[string]string{{controlPlane: "", master: ""}, {controlPlane: "", master: ""}}, "role=control-plane", controlPlane + "="},
+		{"old and new control plane labels", []map[string]string{{controlPlane: ""}, {master: ""}}, "role=control-plane", ""},
+		{"single role", []map[string]string{{worker: "true"}, {worker: "true"}, {worker: "", etcd: ""}}, "role=worker", worker + "=true"},
+		{"role label also on a node with several roles", []map[string]string{{worker: ""}, {worker: "", etcd: ""}}, "role=worker", ""},
+		{"several roles", []map[string]string{{etcd: "", worker: ""}}, "role=etcd+worker", ""},
+		{"machine type", []map[string]string{{machine: "m5.large"}, {machine: "m5.large"}}, "machineType=m5.large", machine + "=m5.large"},
+		{"machine type shared with a labeled pool", []map[string]string{{machine: "m5.large"}, {machine: "m5.large", nodegroup: "system"}}, "machineType=m5.large", ""},
+		{"as many nodes carry the label as the pool has, but not the same ones", []map[string]string{{machine: "m5.large"}, {betaMachine: "m5.large"}, {machine: "m5.large", nodegroup: "system"}}, "machineType=m5.large", ""},
+		{"no pool", []map[string]string{nil}, "other", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var nodes []*corev1.Node
+			for i, labels := range tc.nodes {
+				nodes = append(nodes, poolNode(fmt.Sprintf("n%d", i), labels))
+			}
+			for _, p := range summarizeNodePools(nodes, nil, time.Now()).Pools {
+				if p.ID == tc.id {
+					if p.LabelSelector != tc.want {
+						t.Fatalf("labelSelector = %q, want %q", p.LabelSelector, tc.want)
+					}
+					return
+				}
+			}
+			t.Fatalf("pool %q missing", tc.id)
+		})
 	}
 }
 
