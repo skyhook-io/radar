@@ -45,8 +45,8 @@ verification rounds.
   its modules across files. Files that call `vi.mock`, `vi.doMock` or
   `vi.resetModules` run isolated, picked automatically from their source
   (`scripts/vitest-isolated-tests.ts`); in `web/` each of those gets a VM context,
-  so match errors raised by Vitest or Node by content, not with `instanceof` or
-  `expect.any(Error)`. A test that passes alone but fails in the
+  so match errors from Vitest or Node, and `structuredClone` results, by content,
+  not with `instanceof` or `expect.any(Error)`. A test that passes alone but fails in the
   suite is probably leaking or reading module state from another file: reset that
   state in the tests (see `touch-intent.test.ts`). Shuffling the file order finds
   such pairs:

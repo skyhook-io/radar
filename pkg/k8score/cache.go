@@ -557,7 +557,7 @@ func NewResourceCache(cfg CacheConfig) (*ResourceCache, error) {
 		if s.isEvent {
 			reg, err = rc.addEventHandlers(inf, changes)
 		} else {
-			reg, err = rc.addChangeHandlers(inf, s.kind, changes, !deferredTypes[s.key])
+			reg, err = rc.addChangeHandlers(inf, s.kind, changes, idx)
 		}
 		if err != nil {
 			return fmt.Errorf("failed to register %s event handler: %w", s.kind, err)
@@ -1322,12 +1322,11 @@ func buildInformerSetups() []informerSetup {
 }
 
 // addChangeHandlers registers event handlers for non-Event resource changes.
-// Only a critical kind's first list counts as the initial sync: deferred kinds
-// load after it, and their adds reach OnChange.
-func (rc *ResourceCache) addChangeHandlers(inf cache.SharedIndexInformer, kind string, ch chan<- ResourceChange, critical bool) (cache.ResourceEventHandlerRegistration, error) {
+// statusIdx is the kind's position in informerStatuses.
+func (rc *ResourceCache) addChangeHandlers(inf cache.SharedIndexInformer, kind string, ch chan<- ResourceChange, statusIdx int) (cache.ResourceEventHandlerRegistration, error) {
 	return inf.AddEventHandler(cache.ResourceEventHandlerDetailedFuncs{
 		AddFunc: func(obj any, isInInitialList bool) {
-			rc.enqueueChange(ch, kind, obj, nil, OpAdd, isInInitialList && critical)
+			rc.enqueueChange(ch, kind, obj, nil, OpAdd, isInInitialList && rc.config.SuppressInitialAdds && !rc.kindDeferred(statusIdx))
 		},
 		UpdateFunc: func(oldObj, newObj any) {
 			rc.enqueueChange(ch, kind, newObj, oldObj, OpUpdate, false)
@@ -1336,6 +1335,15 @@ func (rc *ResourceCache) addChangeHandlers(inf cache.SharedIndexInformer, kind s
 			rc.enqueueChange(ch, kind, obj, nil, OpDelete, false)
 		},
 	})
+}
+
+// kindDeferred reports whether a kind loads after the initial sync, so that its
+// first list still reaches OnChange: deferred from the start, or promoted
+// because its list was slow.
+func (rc *ResourceCache) kindDeferred(statusIdx int) bool {
+	rc.informerMu.RLock()
+	defer rc.informerMu.RUnlock()
+	return rc.informerStatuses[statusIdx].Deferred
 }
 
 // addEventHandlers registers special handlers for K8s Events.

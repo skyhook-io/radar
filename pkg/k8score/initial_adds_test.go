@@ -11,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 // An informer reports synced when its store is full, while its handlers may
@@ -79,5 +80,39 @@ func TestSuppressInitialAddsCoversHandlersStillRunningAfterSync(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("a pod created after the first list was not delivered")
+	}
+}
+
+// A consumer that reads the store once the sync is complete has not seen a kind
+// whose list was still pending, so that kind's objects must arrive as adds.
+func TestSuppressInitialAddsDeliversKindsThatSyncLate(t *testing.T) {
+	client := fake.NewSimpleClientset(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "late", Namespace: "default"}})
+	release := make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	defer releaseOnce()
+	client.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		<-release
+		return false, nil, nil
+	})
+	delivered := make(chan ResourceChange, 10)
+	rc, err := NewResourceCache(CacheConfig{
+		Client:              client,
+		ResourceTypes:       map[string]bool{Pods: true},
+		SuppressInitialAdds: true,
+		SyncTimeout:         50 * time.Millisecond,
+		OnChange:            func(c ResourceChange, _, _ any) { delivered <- c },
+	})
+	if err != nil {
+		t.Fatalf("NewResourceCache: %v", err)
+	}
+	defer rc.Stop()
+	releaseOnce()
+	select {
+	case c := <-delivered:
+		if c.Name != "late" {
+			t.Fatalf("delivered %s, want late", c.Name)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a kind that synced after the initial sync never reached OnChange")
 	}
 }
