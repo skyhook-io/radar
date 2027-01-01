@@ -76,6 +76,8 @@ func TestDynamicInitialListIsNotSentLiveAfterSync(t *testing.T) {
 func TestDynamicSlowFirstListIsSentLive(t *testing.T) {
 	d, api, changes := newEmptyKindCache(t, false)
 	d.slowFirstList = 20 * time.Millisecond
+	loaded := make(chan schema.GroupVersionResource, 2)
+	d.config.OnFirstList = func(gvr schema.GroupVersionResource) { loaded <- gvr }
 	api.add("existing")
 	hold := make(chan struct{})
 	releaseHold := sync.OnceFunc(func() { close(hold) })
@@ -91,6 +93,11 @@ func TestDynamicSlowFirstListIsSentLive(t *testing.T) {
 	releaseHold()
 	if c := nextChange(t, changes); c.Name != "existing" || c.Operation != OpAdd || !c.Existing {
 		t.Fatalf("change = %+v, want the add of existing, marked as existing", c)
+	}
+	select {
+	case <-loaded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a slow first list was never reported")
 	}
 }
 

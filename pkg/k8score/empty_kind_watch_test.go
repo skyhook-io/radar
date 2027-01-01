@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -157,6 +158,8 @@ func TestEmptyKindIsWatchedWithoutInformerAndReadsEmpty(t *testing.T) {
 
 func TestEmptyKindPromotesOnFirstObjectAndSendsItLive(t *testing.T) {
 	d, api, changes := newEmptyKindCache(t, true)
+	var firstLists atomic.Int32
+	d.config.OnFirstList = func(schema.GroupVersionResource) { firstLists.Add(1) }
 	if err := d.EnsureWatching(emptyKindGVR); err != nil {
 		t.Fatalf("EnsureWatching: %v", err)
 	}
@@ -190,6 +193,9 @@ func TestEmptyKindPromotesOnFirstObjectAndSendsItLive(t *testing.T) {
 		t.Fatal("the first object was not sent as a live change")
 	}
 	handled.Wait()
+	if n := firstLists.Load(); n != 0 {
+		t.Fatalf("OnFirstList called %d times for objects sent live", n)
+	}
 }
 
 func TestEmptyKindRelistsAfterWatchError(t *testing.T) {
