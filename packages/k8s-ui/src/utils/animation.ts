@@ -102,11 +102,12 @@ export const TRANSITION_DRAWER =
 
 /** A docked side panel that pushes the page aside (AI investigations). Slides
  *  only: a fade would show the page through the panel. The starting style runs
- *  the entrance from the frame it mounts in; add `translate-x-full` to leave.
+ *  the entrance from the frame it mounts in; add `translate-x-full shadow-none!`
+ *  to leave. The shadow eases too: it falls past the edge, onto the page.
  *  Whatever makes room for it moves on sidePanelInsetTransition, the same clock
  *  and curve, so the two edges stay together even when a toggle is reversed. */
 export const TRANSITION_SIDE_PANEL =
-  `transition-[translate] duration-300 ${TW_EASE} motion-reduce:transition-none starting:translate-x-full`
+  `transition-[translate,box-shadow] duration-300 ${TW_EASE} motion-reduce:transition-none starting:translate-x-full starting:shadow-none!`
 
 /** How long the page takes to make room for a docked side panel. The host sets
  *  it on an ancestor of everything that moves: DURATION_NORMAL, or 0 while the

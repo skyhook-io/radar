@@ -811,7 +811,7 @@ export function DiagnoseSurface({
         event.stopPropagation();
         d.close();
       }}
-      className={`${DIAGNOSE_SURFACE_FRAME_CLASS} ${TRANSITION_SIDE_PANEL} ${isOpen ? "" : "pointer-events-none translate-x-full"} focus:outline-none`}
+      className={`${DIAGNOSE_SURFACE_FRAME_CLASS} ${TRANSITION_SIDE_PANEL} ${isOpen ? "" : "pointer-events-none translate-x-full shadow-none!"} focus:outline-none`}
       style={positionStyle}
     >
       {!maximized && !narrow && (
