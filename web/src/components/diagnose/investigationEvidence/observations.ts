@@ -575,7 +575,7 @@ const OMITTED_FIELD_SUBJECTS: Readonly<Record<string, string>> = {
   "policySummary.kyverno": "its Kyverno policy results",
   scaledBy: "its autoscaler",
   "scaledBy.managedBy": "what manages its autoscaler",
-  protects: "what it protects",
+  protects: "the workloads it selects",
   healthChecks: "its machine health checks",
   monitors: "the monitors that scrape it",
   monitorTargets: "what it scrapes",
@@ -590,9 +590,9 @@ const OMITTED_FIELD_SUBJECTS: Readonly<Record<string, string>> = {
   "appReferences.staleSecretEnv":
     "the Secrets that changed after its containers started",
   runsOn: "the node it runs on",
-  reflection: "its original and copies in other namespaces",
-  "reflection.source": "its original in another namespace",
-  "reflection.mirrors": "its copies in other namespaces",
+  reflection: "its original and copies",
+  "reflection.source": "its original",
+  "reflection.mirrors": "its copies",
   "scheduling.observations.subject":
     "the resource that reports its scheduling state",
   "scheduling.observations.queues.ref": "its scheduling queue",
@@ -664,9 +664,7 @@ export function addOmittedFieldLimitations(
           OMITTED_FIELD_SUBJECTS[field] ?? "other details about this resource",
       );
     if (uses.length > 0)
-      subjects.push(
-        `the ${new Intl.ListFormat("en").format(uses)} it uses`,
-      );
+      subjects.push(`the ${new Intl.ListFormat("en").format(uses)} it uses`);
     for (const subject of subjects)
       builder.limit(
         source,

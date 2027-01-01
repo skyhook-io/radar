@@ -2504,6 +2504,8 @@ describe("honest zero and partial-result states", () => {
     expect(nameOf("selectedBy")).toBe(
       "its network policies or PodDisruptionBudgets",
     );
+    expect(nameOf("protects")).toBe("the workloads it selects");
+    expect(nameOf("reflection.mirrors")).toBe("its copies");
     expect(nameOf("appReferences.removedServiceEnv")).toBe(
       "the Services its removed environment variables named",
     );
