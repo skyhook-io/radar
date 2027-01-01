@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,7 +24,13 @@ func TestDynamicInitialListIsNotSentLiveAfterSync(t *testing.T) {
 		api.add(fmt.Sprintf("existing-%d", i))
 	}
 	release := make(chan struct{})
-	d.config.OnChange = func(ResourceChange, any, any) { <-release }
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	defer releaseOnce()
+	var recorded atomic.Int32
+	d.config.OnChange = func(ResourceChange, any, any) {
+		<-release
+		recorded.Add(1)
+	}
 	if err := d.EnsureWatching(emptyKindGVR); err != nil {
 		t.Fatalf("EnsureWatching: %v", err)
 	}
@@ -31,7 +38,7 @@ func TestDynamicInitialListIsNotSentLiveAfterSync(t *testing.T) {
 		t.Fatal("informer never synced")
 	}
 	time.Sleep(50 * time.Millisecond) // anything else that follows the sync
-	close(release)
+	releaseOnce()
 
 	waitUntilTrue(t, "the watch", func() bool { return api.watchCount() == 1 })
 	w, _ := api.lastWatch()
@@ -41,6 +48,9 @@ func TestDynamicInitialListIsNotSentLiveAfterSync(t *testing.T) {
 		if c.Name != "live" || c.Operation != OpAdd {
 			t.Fatalf("first change = %s %s, want the add of live", c.Operation, c.Name)
 		}
+		if got := recorded.Load(); got != 6 {
+			t.Fatalf("OnChange saw %d adds, want the 5 existing objects and live", got)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("an object created after the first list was not sent live")
 	}
@@ -49,12 +59,12 @@ func TestDynamicInitialListIsNotSentLiveAfterSync(t *testing.T) {
 // Screens drawn while a slow list was pending have no other signal that its
 // objects arrived.
 func TestDynamicSlowFirstListIsSentLive(t *testing.T) {
-	prev := slowFirstList
-	slowFirstList = 20 * time.Millisecond
-	t.Cleanup(func() { slowFirstList = prev })
 	d, api, changes := newEmptyKindCache(t, false)
+	d.slowFirstList = 20 * time.Millisecond
 	api.add("existing")
 	hold := make(chan struct{})
+	releaseHold := sync.OnceFunc(func() { close(hold) })
+	defer releaseHold()
 	api.hold = hold
 	if err := d.startWatching(emptyKindGVR, ""); err != nil {
 		t.Fatalf("startWatching: %v", err)
@@ -63,7 +73,7 @@ func TestDynamicSlowFirstListIsSentLive(t *testing.T) {
 	entry := d.informers[informerKey{gvr: emptyKindGVR}]
 	d.mu.RUnlock()
 	waitUntilTrue(t, "the slow list to be noticed", entry.firstListLive.Load)
-	close(hold)
+	releaseHold()
 	select {
 	case c := <-changes:
 		if c.Name != "existing" {

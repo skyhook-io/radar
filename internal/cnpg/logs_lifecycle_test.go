@@ -40,6 +40,7 @@ func cnpgFollowTarget(t *testing.T, client kubernetes.Interface, pod *corev1.Pod
 		t.Fatal(err)
 	}
 	t.Cleanup(core.Stop)
+	k8s.WaitForTestWatch(inventory, "pods")
 	reader := &Reader{Clients: ReadClients{Typed: client}, Observations: Observations{
 		DynamicList: func(context.Context, *k8s.ResourceCache, string, string, string) ([]*unstructured.Unstructured, error) {
 			return []*unstructured.Unstructured{cluster}, nil
@@ -257,7 +258,7 @@ func TestCNPGLogsFollowReplacesActivePodUID(t *testing.T) {
 	if _, err := inventory.CoreV1().Pods(pod.Namespace).Update(context.Background(), replacement, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(logDiscoveryInterval + 250*time.Millisecond)
+	time.Sleep(2*logDiscoveryInterval + 250*time.Millisecond)
 	if count := opens.Load(); count != 2 {
 		t.Fatalf("old worker cleanup removed the replacement's active stream: %d opens", count)
 	}

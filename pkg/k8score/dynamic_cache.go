@@ -54,8 +54,8 @@ type informerKey struct {
 }
 
 // slowFirstList is how long a kind's first list may take before its objects
-// are sent as live changes. A variable so tests can shorten it.
-var slowFirstList = 30 * time.Second
+// are sent as live changes.
+const slowFirstList = 30 * time.Second
 
 // informerEntry is one running informer plus its lifecycle handle.
 type informerEntry struct {
@@ -100,6 +100,7 @@ type DynamicResourceCache struct {
 	nsFactories        map[string]dynamicinformer.DynamicSharedInformerFactory // one per watched namespace, lazily created
 	informers          map[informerKey]*informerEntry
 	informerGeneration uint64
+	slowFirstList      time.Duration
 	// fallbackResolved marks GVRs whose "all namespaces" scope was already
 	// probed and fanned out across the fallback namespaces. Without it every
 	// all-namespaces read of a fallback-scoped GVR would re-probe cluster-wide
@@ -203,6 +204,7 @@ func NewDynamicResourceCache(cfg DynamicCacheConfig) (*DynamicResourceCache, err
 		workflowListSlot: make(chan struct{}, 1),
 		cancelStop:       cancelStop,
 		informers:        make(map[informerKey]*informerEntry),
+		slowFirstList:    slowFirstList,
 		config:           cfg,
 		discoveryStatus:  CRDDiscoveryIdle,
 		discoveryDone:    make(chan struct{}),
@@ -802,7 +804,7 @@ func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResour
 	log.Printf("Started watching dynamic resource: %s.%s/%s (%s) (total dynamic informers: %d)", gvr.Resource, gvr.Group, gvr.Version, scopeDesc, informerCount)
 
 	go func() {
-		syncCtx, syncCancel := context.WithTimeout(ctx, slowFirstList)
+		syncCtx, syncCancel := context.WithTimeout(ctx, d.slowFirstList)
 		defer syncCancel()
 
 		if !cache.WaitFor(syncCtx, "", informer.HasSyncedChecker()) {

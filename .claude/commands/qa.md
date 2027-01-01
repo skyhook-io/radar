@@ -48,9 +48,10 @@ verification rounds.
   so errors from Vitest or Node, and `structuredClone` results, fail `instanceof`
   there, in the test and in the code it covers: match them by content, and mock a
   failed fetch with an error made in the test. Those files still share a process:
-  process listeners and changes to Node's own prototypes carry over. A test that passes alone but fails in the suite is probably leaking or
-  reading module state from another file: reset that state in the tests (see
-  `touch-intent.test.ts`). Shuffling the file order finds such pairs:
+  process listeners and changes to Node's own prototypes carry over. A test that
+  passes alone but fails in the suite is probably leaking or reading module state
+  from another file: reset that state in the tests (see `touch-intent.test.ts`).
+  Shuffling the file order finds such pairs:
   `npx vitest run --project shared --sequence.shuffle.files --sequence.seed=<n>`.
 - Node 25: run vitest with `NODE_OPTIONS=--no-experimental-webstorage`
   (the script sets it).

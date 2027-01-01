@@ -12,12 +12,16 @@ import (
 const syncPollInterval = 10 * time.Millisecond
 
 // waitForSync is cache.WaitForCacheSync at syncPollInterval: it reports whether
-// every informer synced before stopCh closed.
+// every informer synced before stopCh closed. Each look starts at the first one
+// not yet synced, so a slow kind among a thousand costs one check, not a thousand.
 func waitForSync(stopCh <-chan struct{}, synced ...cache.InformerSynced) bool {
 	ticker := time.NewTicker(syncPollInterval)
 	defer ticker.Stop()
 	for {
-		if informersSynced(synced) {
+		for len(synced) > 0 && synced[0]() {
+			synced = synced[1:]
+		}
+		if len(synced) == 0 {
 			return true
 		}
 		select {
@@ -26,13 +30,4 @@ func waitForSync(stopCh <-chan struct{}, synced ...cache.InformerSynced) bool {
 		case <-ticker.C:
 		}
 	}
-}
-
-func informersSynced(synced []cache.InformerSynced) bool {
-	for _, fn := range synced {
-		if !fn() {
-			return false
-		}
-	}
-	return true
 }

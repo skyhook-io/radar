@@ -20,8 +20,8 @@ func TestIndexByResource_EquivalentToLinearScan(t *testing.T) {
 				incLin = append(incLin, e)
 			}
 		}
-		// Order matters: graphRelationships takes the first matching edge, such
-		// as the owner, so a reordered index would change its answer.
+		// Order matters: when several edges match, graphRelationships lets their
+		// order pick one, such as the owner.
 		if !slices.Equal(incIdx, incLin) {
 			t.Errorf("node %s: incoming edges differ; index=%v linear=%v", n.ID, incIdx, incLin)
 		}
