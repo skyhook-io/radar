@@ -2501,6 +2501,9 @@ describe("honest zero and partial-result states", () => {
     expect(names).not.toContain("other details about this resource");
     expect(new Set(names).size).toBe(names.length);
     expect(nameOf("exposes", "backends")).toBe("what it routes to");
+    expect(nameOf("selectedBy")).toBe(
+      "its network policies or PodDisruptionBudgets",
+    );
     expect(nameOf("appReferences.removedServiceEnv")).toBe(
       "the Services its removed environment variables named",
     );

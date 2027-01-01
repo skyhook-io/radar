@@ -570,7 +570,7 @@ const OMITTED_FIELD_SUBJECTS: Readonly<Record<string, string>> = {
   exposes: "what routes to it, or what it routes to",
   exposedBy: "what routes to it",
   backends: "what it routes to",
-  selectedBy: "its network policies and PodDisruptionBudgets",
+  selectedBy: "its network policies or PodDisruptionBudgets",
   stagedPolicies: "policies for it that are not enforced yet",
   "policySummary.kyverno": "its Kyverno policy results",
   scaledBy: "its autoscaler",
@@ -596,7 +596,7 @@ const OMITTED_FIELD_SUBJECTS: Readonly<Record<string, string>> = {
   "scheduling.observations.subject":
     "the resource that reports its scheduling state",
   "scheduling.observations.queues.ref": "its scheduling queue",
-  "scheduling.observations.gates.ref": "the checks its scheduling waits on",
+  "scheduling.observations.gates.ref": "its Kueue admission checks",
   "scheduling.observations.kueue.concurrentAdmission.parentRef":
     "its parent Kueue workload",
   "scheduling.observations.kueue.podSetAssignments.resources.flavorRef":
