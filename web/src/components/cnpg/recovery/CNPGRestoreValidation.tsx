@@ -8,6 +8,7 @@ import { useCNPGWriteGuard } from '../actions/useCNPGWriteGuard'
 import { useRestoreObservation, describeRecoverySource } from './CNPGRestoreProgress'
 import { CNPGRestoreChecks } from './CNPGRestoreChecks'
 import { RESTORE_VALIDATION_ANNOTATION, cnpgRestoredPrimaryUp, formatLocal, formatUTC, targetIsoFrom } from './restoreModel'
+import { DialogPresence } from '@skyhook-io/k8s-ui/components/ui/DialogPresence'
 
 const CHECKLIST = [
   'Confirm the databases and roles Radar lists are the ones you expect',
@@ -106,16 +107,18 @@ export function CNPGRestoreValidation({ namespace, name }: { namespace: string; 
           Stored on this Cluster as the {RESTORE_VALIDATION_ANNOTATION} annotation. It is a note, not a test Radar ran, so it never shows as passed.
         </p>
       </div>
-      {open && (
-        <RecordDialog
-          namespace={namespace}
-          name={name}
-          source={source}
-          defaultTarget={typeof snapshot.recovery.target?.targetTime === 'string' ? snapshot.recovery.target.targetTime : undefined}
-          restoreDone={restoreDone}
-          onClose={() => setOpen(false)}
-        />
-      )}
+      <DialogPresence>
+        {open && (
+          <RecordDialog
+            namespace={namespace}
+            name={name}
+            source={source}
+            defaultTarget={typeof snapshot.recovery.target?.targetTime === 'string' ? snapshot.recovery.target.targetTime : undefined}
+            restoreDone={restoreDone}
+            onClose={() => setOpen(false)}
+          />
+        )}
+      </DialogPresence>
     </section>
   )
 }

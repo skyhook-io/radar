@@ -22,13 +22,15 @@ interface SealedSecretRendererProps {
   onNavigate?: (ref: { kind: string; namespace: string; name: string }) => void
   /** Host-fetched controller status; undefined hides the section, null means the fetch failed. */
   controller?: SealedSecretsController | null
+  /** The issue shown above already gives the causes and the repair. */
+  explained?: boolean
 }
 
 const day = (value?: string) => (value ? value.slice(0, 10) : '-')
 
 // The Secrets namespace the keys live in: the controller's. A denied
 // controller hides its name, so the key messages fall back to generic text.
-function ControllerSection({ controller, offerReseal, onNavigate }: { controller: SealedSecretsController | null; offerReseal: boolean; onNavigate?: SealedSecretRendererProps['onNavigate'] }) {
+function ControllerSection({ controller, offerReseal, explained, scope, onNavigate }: { controller: SealedSecretsController | null; offerReseal: boolean; explained: boolean; scope: string; onNavigate?: SealedSecretRendererProps['onNavigate'] }) {
   const ref = controller?.controller
   // A command only where Radar knows it reaches the controller serving this
   // namespace: built from the visible controller, or kubeseal's bare defaults
@@ -40,12 +42,13 @@ function ControllerSection({ controller, offerReseal, onNavigate }: { controller
       : controller?.controllerState === 'denied' && controller.atKubesealDefault
         ? 'kubeseal --fetch-cert'
         : undefined
-  const hint = offerReseal && (
+  // A wider scope ties the sealed value to less.
+  const mismatch = scope === 'cluster-wide' ? 'scope' : scope === 'namespace-wide' ? 'scope or namespace' : 'scope, name or namespace'
+  const certificate = command && <><code className="rounded bg-theme-elevated px-1 py-0.5 font-mono">{command}</code> prints the controller's current certificate.</>
+  const hint = offerReseal && (certificate || !explained) && (
     <div className="mt-3 text-xs text-theme-text-secondary">
-      {command ? (
-        <>If it was sealed for another cluster or with a key this controller no longer holds, re-seal it: <code className="rounded bg-theme-elevated px-1 py-0.5 font-mono">{command}</code> prints the controller's current certificate.</>
-      ) : (
-        <>If it was sealed for another cluster or with a key the controller no longer holds, re-seal it with the current certificate of the sealed-secrets controller that serves this namespace.</>
+      {explained ? certificate : (
+        <>If it was sealed with a different {mismatch}, for another cluster or controller, or with a key the controller no longer holds, re-seal it with its intended scope{certificate ? <>: {certificate}</> : ' and the current certificate of the sealed-secrets controller that serves this namespace.'}</>
       )}
     </div>
   )
@@ -133,7 +136,7 @@ function getScope(annotations: Record<string, string> | undefined): string {
   return 'strict'
 }
 
-export function SealedSecretRenderer({ data, onNavigate, controller }: SealedSecretRendererProps) {
+export function SealedSecretRenderer({ data, onNavigate, controller, explained = false }: SealedSecretRendererProps) {
   const spec = data.spec || {}
   const status = data.status || {}
   const conditions = status.conditions || []
@@ -202,7 +205,7 @@ export function SealedSecretRenderer({ data, onNavigate, controller }: SealedSec
         </PropertyList>
       </Section>
 
-      {controller !== undefined && <ControllerSection controller={controller} offerReseal={offerReseal} onNavigate={onNavigate} />}
+      {controller !== undefined && <ControllerSection controller={controller} offerReseal={offerReseal} explained={explained} scope={scope} onNavigate={onNavigate} />}
 
       {/* Encrypted Keys */}
       <Section title={`Encrypted Keys (${encryptedKeys.length})`} icon={Key}>

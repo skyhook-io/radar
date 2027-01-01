@@ -1,5 +1,6 @@
-import { createElement, useState, useRef, useEffect, useMemo, useCallback } from 'react'
+import { createElement, useState, useRef, useEffect, useMemo, useCallback, useContext } from 'react'
 import { createPortal } from 'react-dom'
+import { DialogHostOpenContext } from '@skyhook-io/k8s-ui/components/ui/DialogPortal'
 import { X, File, Link2, ChevronRight, ArrowLeft, AlertTriangle, Loader2, Search, Download, FolderOpen } from 'lucide-react'
 import { AlertBanner, PaneLoader, Input } from '@skyhook-io/k8s-ui'
 import { clsx } from 'clsx'
@@ -148,7 +149,7 @@ interface PodFilesystemModalProps {
 }
 
 export function PodFilesystemModal({
-  open,
+  open: openProp,
   onClose,
   namespace,
   podName,
@@ -157,6 +158,8 @@ export function PodFilesystemModal({
   onSwitchToImageFiles,
   pod,
 }: PodFilesystemModalProps) {
+  // Closes with the drawer it was opened from, which doesn't contain it.
+  const open = useContext(DialogHostOpenContext) && openProp
   const dialogRef = useRef<HTMLDivElement>(null)
   const overlayRef = useRef<HTMLDivElement>(null)
   const [searchQuery, setSearchQuery] = useState('')

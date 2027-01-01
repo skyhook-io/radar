@@ -14,7 +14,7 @@ import { TrafficNoHttpNote } from './TrafficNoHttpNote'
 import { TrafficGraphTooLarge } from './TrafficGraphTooLarge'
 import { TrafficGraphUnavailable } from './TrafficGraphUnavailable'
 import { isCancelledError, useQueryClient } from '@tanstack/react-query'
-import { useDock, useDockReservedHeight } from '../dock'
+import { useDock, useDockInsetTransition, useDockReservedHeight } from '../dock'
 import { AlertBanner, EmptyState, PaneLoader, FreshnessControl } from '@skyhook-io/k8s-ui'
 import { useConnection } from '../../context/ConnectionContext'
 import { useIsFeatureDisabled } from '../../context/NavCustomization'
@@ -22,7 +22,6 @@ import { FeatureUnavailableState } from '../ui/FeatureUnavailableState'
 import { useDesktopBlobDownload } from '../../hooks/useDesktopDownload'
 import { Tooltip } from '../ui/Tooltip'
 import { SEVERITY_TEXT } from '@skyhook-io/k8s-ui/utils/badge-colors'
-import { DURATION_DOCK } from '@skyhook-io/k8s-ui/utils/animation'
 import { matchesStatusRanges, bucketsFromCounts, bucketsFromStatus, isRateBasedSource, reportsVolumeCounts, sourceNeverRecordsL7, flowsHaveL7, keepAvailable, effectiveThreshold, volumeUnit, type VolumeUnit, isExternalKind, groupAddonFlows, mergeFlowVolume, collapseInternetFlows, coverageLabel, type GraphFlow, endpointPair, graphEndpoint, graphEndpointId, mergeRawPairs, mergeEdgePortInto, selectedEdgeMatcher, selectionRawPairs, selectionMatch, graphSize, GRAPH_DRAW_BUDGET, GRAPH_DRAW_CEILING, parseFocus, focusParam, focusId, focusNeighborhood, touchesFocus, endpointSummaries, namespaceSummaries, verdictChoices, type TrafficFocus, warningRetries, warningBannerTitle, emptyWarningHeadline, rateWindowSeconds } from './trafficFilters'
 
 // Where a warning about which cluster the traffic belongs to points: how the map
@@ -452,6 +451,7 @@ function TrafficViewContent({ namespaces, onSetNamespaces }: TrafficViewProps) {
   const dock = useDock()
   const graphPaneRef = useRef<HTMLDivElement>(null)
   const dockInset = useDockReservedHeight()
+  const dockInsetTransition = useDockInsetTransition('margin-bottom')
 
   const focusValue = searchParams.get('focus')
   const focus = useMemo(() => parseFocus(focusValue), [focusValue])
@@ -1375,7 +1375,7 @@ function TrafficViewContent({ namespaces, onSetNamespaces }: TrafficViewProps) {
         className="flex-1 relative min-w-0"
         style={{
           marginBottom: dockInset,
-          transition: dock.isResizing ? 'none' : `margin-bottom ${DURATION_DOCK}ms cubic-bezier(0.4, 0, 0.2, 1)`,
+          transition: dockInsetTransition,
         }}
       >
           {/* Floating controls — overlaid on graph like topology view */}

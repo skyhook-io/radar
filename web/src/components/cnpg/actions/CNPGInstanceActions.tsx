@@ -5,6 +5,7 @@ import { ClusterActionDialog } from './CNPGClusterActions'
 import { CNPGDestroyInstanceDialog } from './CNPGDestroyInstanceDialog'
 import { useOpenCNPGPsql } from './useOpenCNPGPsql'
 import { Tooltip } from '@skyhook-io/k8s-ui'
+import { DialogPresence } from '@skyhook-io/k8s-ui/components/ui/DialogPresence'
 
 const LINK = 'text-accent-text hover:underline aria-disabled:cursor-not-allowed aria-disabled:text-theme-text-disabled aria-disabled:no-underline'
 
@@ -52,23 +53,27 @@ export function CNPGInstanceActions({ namespace, cluster, pod }: { namespace: st
       {/* Unfenced, the dialog opens anyway: it explains the fence and offers it. */}
       {!isPrimary && button('destroy', 'Destroy…', isFenced ? reasonOf(per?.destroy) : undefined, () => setDestroying(true))}
       {blockedReason && <div role="status" className="basis-full text-xs text-theme-text-secondary">{blockedReason}</div>}
-      {open && <ClusterActionDialog kind={open} caps={data} namespace={namespace} name={cluster} initialPod={pod} onClose={() => setOpen(null)} />}
-      {destroying && (
-        <CNPGDestroyInstanceDialog
-          namespace={namespace}
-          cluster={cluster}
-          pod={pod}
-          onClose={() => setDestroying(false)}
-          onFenceFirst={
-            per?.fence?.allowed
-              ? () => {
-                  setDestroying(false)
-                  setOpen('fence')
-                }
-              : undefined
-          }
-        />
-      )}
+      <DialogPresence>
+        {open && <ClusterActionDialog kind={open} caps={data} namespace={namespace} name={cluster} initialPod={pod} onClose={() => setOpen(null)} />}
+      </DialogPresence>
+      <DialogPresence>
+        {destroying && (
+          <CNPGDestroyInstanceDialog
+            namespace={namespace}
+            cluster={cluster}
+            pod={pod}
+            onClose={() => setDestroying(false)}
+            onFenceFirst={
+              per?.fence?.allowed
+                ? () => {
+                    setDestroying(false)
+                    setOpen('fence')
+                  }
+                : undefined
+            }
+          />
+        )}
+      </DialogPresence>
     </>
   )
 }

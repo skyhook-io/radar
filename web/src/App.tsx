@@ -29,9 +29,9 @@ import {
   matchesGitOpsInsightEventNamespace,
 } from './components/gitops/gitopsRowEvents'
 import { PortForwardProvider, PortForwardIndicator, PortForwardPanel } from './components/portforward/PortForwardManager'
-import { DockProvider, useDock, useDockReservedHeight, useOpenLocalTerminal } from './components/dock/DockContext'
+import { DockProvider, useDock, useDockInsetTransition, useDockReservedHeight, useOpenLocalTerminal } from './components/dock/DockContext'
 import { TerminalPreferences } from './components/dock/TerminalPreferences'
-import { DURATION_DOCK, DURATION_NORMAL, SIDE_PANEL_INSET_DURATION_VAR, overlayExitMs, sidePanelInsetTransition } from '@skyhook-io/k8s-ui/utils/animation'
+import { DURATION_NORMAL, SIDE_PANEL_INSET_DURATION_VAR, overlayExitMs, sidePanelInsetTransition } from '@skyhook-io/k8s-ui/utils/animation'
 import { ContextSwitcher } from './components/ContextSwitcher'
 import { useContextSwitchFlow, useContextSwitchOutcome } from './components/useContextSwitchFlow'
 import { NamespaceSwitcher, type NamespaceSwitcherHandle } from './components/NamespaceSwitcher'
@@ -3257,6 +3257,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           headerHeight={embedded ? 0 : undefined}
           rightInset={contentGutter}
           isOpen={resourceDrawer.isOpen}
+          isLeaving={resourceDrawer.isLeaving}
           expanded={drawerExpandedProp}
           onClose={closeDrawer}
           onNavigate={(res) => navigateToResource(res)}
@@ -3319,6 +3320,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         <HelmReleaseDrawer
           release={drawerHelmRelease}
           isOpen={helmDrawer.isOpen}
+          isLeaving={helmDrawer.isLeaving}
+          headerHeight={embedded ? 0 : undefined}
           rightInset={contentGutter}
           onClose={closeHelmDrawer}
           onNavigateToResource={(resource) => {
@@ -3526,18 +3529,16 @@ function DockHost({ viewNamespaces }: { viewNamespaces: string[] }) {
 
 // Spacer component that adds padding when dock is open
 function DockSpacer() {
-  const { tabs, isResizing } = useDock()
+  const { isShown } = useDock()
   const dockInset = useDockReservedHeight()
+  const dockInsetTransition = useDockInsetTransition('height')
   const location = useLocation()
   // Traffic view manages its own layout — spacer would break its flex sizing
-  if (tabs.length === 0 || location.pathname === '/traffic') return null
+  if (!isShown || location.pathname === '/traffic') return null
   return (
     <div
       className="shrink-0"
-      style={{
-        height: dockInset,
-        transition: isResizing ? 'none' : `height ${DURATION_DOCK}ms cubic-bezier(0.4, 0, 0.2, 1)`,
-      }}
+      style={{ height: dockInset, transition: dockInsetTransition }}
     />
   )
 }
