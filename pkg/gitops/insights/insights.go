@@ -1113,6 +1113,9 @@ func buildIssuesAt(
 				out = append(out, Issue{Severity: SeverityInfo, Scope: ScopeCondition, Reason: fallback(c.reason, "Reconciling"), Message: fallback(c.message, "Reconciliation is in progress")})
 			}
 		}
+		if issue := fluxHelmDriftIssue(root); issue != nil {
+			out = append(out, *issue)
+		}
 		out = append(out, fluxSourceWarnings(resourceTree, out)...)
 	}
 	// The events lead is a pointer, so the count stays next to it; a
@@ -1141,6 +1144,25 @@ func buildIssuesAt(
 	out = dedupeIssues(out)
 	sort.SliceStable(out, func(i, j int) bool { return severityRank(out[i].Severity) < severityRank(out[j].Severity) })
 	return out
+}
+
+// fluxHelmDriftIssue says a HelmRelease's objects were changed or deleted
+// outside Flux, which leaves Ready=True when it only reports drift.
+func fluxHelmDriftIssue(root *unstructured.Unstructured) *Issue {
+	message, mode, ok := gitops.FluxHelmDrift(root)
+	if !ok {
+		return nil
+	}
+	severity := SeverityWarning
+	action := "Flux only reports this drift. Revert the change, exclude the field in spec.driftDetection.ignore, or set spec.driftDetection.mode to enabled to let Flux correct it."
+	if mode == "enabled" {
+		action = "Flux is set to correct this drift. If it stays or comes back, check the HelmRelease's events and what else changes these resources."
+	}
+	if suspended, _, _ := unstructured.NestedBool(root.Object, "spec", "suspend"); suspended {
+		severity = SeverityInfo
+		action = "Found before the HelmRelease was suspended. Flux won't check it again until you resume it."
+	}
+	return &Issue{Severity: severity, Scope: ScopeCondition, Reason: "DriftDetected", Message: fallback(message, "Cluster state has drifted from the Helm release"), Action: action}
 }
 
 // degradedResourceFromEvents picks, from the Application's declared managed

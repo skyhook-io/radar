@@ -367,6 +367,33 @@ func FluxOperatorReconcileDisabled(obj *unstructured.Unstructured) bool {
 	return strings.ToLower(obj.GetAnnotations()["fluxcd.controlplane.io/reconcile"]) == "disabled"
 }
 
+// FluxHelmDrift returns helm-controller's current report that a HelmRelease's
+// objects differ from its release manifest, and the drift detection mode it
+// runs in. ok is false when it reports none. The controller never clears the
+// condition once detection is disabled, and leaves it behind when it stops before
+// the check: Ready is then False, or describes a newer generation.
+// getFluxHelmReleaseDrift in k8s-ui follows the same rule.
+func FluxHelmDrift(obj *unstructured.Unstructured) (message, mode string, ok bool) {
+	mode, _, _ = unstructured.NestedString(obj.Object, "spec", "driftDetection", "mode")
+	if mode != "warn" && mode != "enabled" {
+		return "", mode, false
+	}
+	var ready, drifted fluxCondition
+	for _, c := range fluxConditions(obj) {
+		switch c.typ {
+		case "Ready":
+			ready = c
+		case "Drifted":
+			drifted = c
+		}
+	}
+	if drifted.status != "True" || ready.status == "False" ||
+		drifted.observedGenerationKnown && drifted.observedGeneration < ready.observedGeneration {
+		return "", mode, false
+	}
+	return drifted.message, mode, true
+}
+
 // FluxHelmTarget names the Helm release a Flux HelmRelease's spec implies: the
 // release name helm-controller defaults to, the namespace it deploys into, and
 // the namespace Helm stores it in. status.history and status.storageNamespace

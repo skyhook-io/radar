@@ -20,6 +20,9 @@ spec:
         name: podinfo
         namespace: flux-system
       interval: 10m
+  # Report only, so the drift `gitops-demo.sh drift` induces stays visible.
+  driftDetection:
+    mode: warn
   install:
     createNamespace: false  # demo-flux-helm pre-exists
   values:

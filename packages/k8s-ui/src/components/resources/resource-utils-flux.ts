@@ -93,14 +93,43 @@ export function getFluxHelmReleaseStatus(hr: any): StatusBadge {
 }
 
 /**
+ * helm-controller's current report that the release's objects differ from its manifest.
+ * The controller never clears the condition once detection is disabled, and leaves it behind
+ * when it stops before the check: Ready is then False, or describes a newer generation.
+ * FluxHelmDrift in pkg/gitops follows the same rule.
+ */
+export function getFluxHelmReleaseDrift(hr: any): FluxCondition | undefined {
+  const mode = hr.spec?.driftDetection?.mode
+  if (mode !== 'warn' && mode !== 'enabled') return undefined
+  const conditions: FluxCondition[] = hr.status?.conditions || []
+  const drifted = conditions.find((c) => c.type === 'Drifted')
+  if (drifted?.status !== 'True') return undefined
+  const ready = conditions.find((c) => c.type === 'Ready')
+  if (ready?.status === 'False') return undefined
+  const olderThanReady = drifted.observedGeneration !== undefined && ready?.observedGeneration !== undefined
+    && drifted.observedGeneration < ready.observedGeneration
+  return olderThanReady ? undefined : drifted
+}
+
+/** The controller's message is a sentence, then one line per object. */
+export function getFluxDriftedObjects(drift: FluxCondition): string[] {
+  return (drift.message ?? '').split('\n').slice(1).filter(Boolean)
+}
+
+/**
  * Last diagnostic message for a HelmRelease — surfaces dependency-wait vs install/upgrade failure
- * vs test failure, which is otherwise hidden inside conditions. Returns '' for healthy releases
- * (Ready=True) so the table column stays quiet on a green cluster.
+ * vs test failure, which is otherwise hidden inside conditions. A Ready release has one only
+ * when it drifted, so the table column stays quiet on a green cluster.
  */
 export function getFluxHelmReleaseMessage(hr: any): string {
   const conditions: FluxCondition[] = hr.status?.conditions || []
   const readyCondition = conditions.find((c) => c.type === 'Ready')
-  if (readyCondition?.status === 'True') return ''
+  if (readyCondition?.status === 'True') {
+    const drift = getFluxHelmReleaseDrift(hr)
+    if (!drift) return ''
+    const objects = getFluxDriftedObjects(drift)
+    return objects.length > 0 ? `Drifted: ${objects.join(', ')}` : drift.message || ''
+  }
   if (readyCondition?.message) return readyCondition.message
   const releasedCondition = conditions.find((c) => c.type === 'Released')
   return releasedCondition?.message || ''
