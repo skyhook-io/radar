@@ -278,6 +278,7 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   const searching = gaps.some((gap) => loading(gap.code))
   // Lasting reasons are named even while other kinds still load.
   const searchGaps = [...new Set(gaps.filter((gap) => !loading(gap.code)).map((gap) => gapReasonText(gap.code)))].join('; ')
+  const unfinished = searchGaps ? 'some objects weren’t read' : searching ? 'the label search isn’t finished' : undefined
   // Radar's own Secret collection is off: no one's access is at fault.
   const recordsWhy = onlyProtectedUnread ? 'Radar protects its own namespace, so it doesn’t read Helm’s release records there' : inventory?.storageNotCollected ? 'Radar doesn’t collect Secrets here, so Helm’s release records aren’t read' : 'Helm keeps its release records in Secrets, which can’t be read here'
   // Any failed read, including an older Radar's 403, which can't tell the
@@ -300,7 +301,7 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   }
   // Some records were read and held none: a partial answer, kept as a card.
   if (noneFound) return storageUnread ? <UncheckedCard keepCard={!denied} title="Helm" art="helm" what="Helm releases" detail={inventory.storageNotCollected ? recordsWhy : gapSetNamespacesText(storageUnread)} onNavigate={onNavigate} /> : null
-  if (all.length === 0) return <ObservedHelmCard releases={observed} partial={inventoryFailed ? { text: 'the release list didn’t refresh', detail: reason } : !onlyProtectedUnread ? { text: 'release status not read', detail: OBSERVED_DETAIL } : searchGaps ? { text: 'some objects weren’t read', detail: searchGaps } : undefined} onNavigate={onNavigate} />
+  if (all.length === 0) return <ObservedHelmCard releases={observed} partial={inventoryFailed ? { text: 'the release list didn’t refresh', detail: reason } : !onlyProtectedUnread ? { text: 'release status not read', detail: OBSERVED_DETAIL } : unfinished ? { text: unfinished, detail: searchGaps || undefined } : undefined} onNavigate={onNavigate} />
   const isFailed = (r: { status: string }) => r.status === 'failed'
   // Uninstalling is a release mid-operation too.
   const isPending = (r: { status: string }) => r.status.startsWith('pending') || r.status === 'uninstalling'
@@ -325,8 +326,8 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
       ? "Radar doesn’t collect Helm’s release records here"
       : storageUnread
         ? "some namespaces weren’t read"
-        : searchGaps
-          ? "some objects weren’t read"
+        : unfinished
+          ? unfinished
           : all.some((r) => r.statusUnreadCount)
             ? "some workloads’ live status wasn’t read"
             : statusUnknown
@@ -341,7 +342,7 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
       tone={failed.length ? 'crit' : pending.length || degraded.length || observedBad.length ? 'warn' : 'ok'}
       status={failed.length ? `${failed.length} failed` : pending.length ? `${pending.length} pending` : degraded.length + observedBad.length ? `${degraded.length + observedBad.length} unhealthy` : notDeployed.length ? `${notDeployed.length} ${[...new Set(notDeployed.map((r) => r.status))].join(', ')}` : `${formatCount(all.length + observed.length)} ${all.length + observed.length === 1 ? 'release' : 'releases'}`}
       // Cached releases whose latest refresh failed can't certify the present.
-      calm={bad === 0 && !inventoryFailed && !storageUnread && !searchGaps && observed.length === 0 && notDeployed.length === 0 && statusUnknown === 0 && healthUnknown === 0}
+      calm={bad === 0 && !inventoryFailed && !storageUnread && !unfinished && observed.length === 0 && notDeployed.length === 0 && statusUnknown === 0 && healthUnknown === 0}
       partial={unread}
       partialDetail={storageUnread ? gapSetNamespacesText(storageUnread) : searchGaps || undefined}
       calmText={onlyProtectedUnread ? 'All releases read from Helm are deployed, and their workloads are healthy.' : 'All deployed, and their workloads are healthy.'}

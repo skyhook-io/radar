@@ -170,6 +170,11 @@ describe('Helm releases found from labels', () => {
     }
   })
 
+  it('says the label search isn’t finished while kinds are still loading', async () => {
+    inventory.value = { releases: [], observed: [observed('radar', { namespace: 'radar' })], ...ownNamespace, objectCoverage: { status: 'partial', gaps: [{ code: 'kind_sync_pending', action: 'retry' }] } }
+    expect(await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)).toContain('the label search isn’t finished')
+  })
+
   it('doesn’t vouch for a release in Radar’s own namespace that it found no objects of', async () => {
     inventory.value = { releases: [web], observed: [], ...ownNamespace }
     const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)
