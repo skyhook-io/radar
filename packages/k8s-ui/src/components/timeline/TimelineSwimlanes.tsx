@@ -44,7 +44,7 @@ import { isChangeEvent, isHistoricalEvent, isOperation, displayKind } from '../.
 import { DiffViewer } from './DiffViewer'
 import { getHealthBadgeColor, getEventTypeColor } from '../../utils/badge-colors'
 import { MiddleEllipsis } from '../ui/MiddleEllipsis'
-import { CollapseChevron } from '../ui/Collapse'
+import { Collapse, CollapseChevron } from '../ui/Collapse'
 import { Tooltip } from '../ui/Tooltip'
 import { ResourceRefBadge } from '../ui/drawer-components'
 import { buildResourceHierarchy, extractPinnedLanes, removePinnedLanes, resolvePinnedLaneIds, isProblematicEvent, laneTrackEvents, isChildVisibleInWindow, collidingLaneKeys, laneCollisionKey, type ResourceLane as BaseResourceLane, type TimelineGrouping, type PinnedLaneRef } from '../../utils/resource-hierarchy'
@@ -1577,15 +1577,13 @@ export function TimelineSwimlanes({ events, isLoading, onResourceClick, viewMode
         gridXs={gridXs}
       />
     )
-    const childRows = isExpanded && hasVisibleChildren && (
-      <div
-        className="bg-theme-surface/30"
-        style={{ animation: 'swimlane-expand 250ms ease-out both' }}
-      >
-        {visibleChildren.map((child, idx) =>
+    const showChildren = isExpanded && hasVisibleChildren
+    const childRows = hasChildren && (
+      <LaneChildren open={showChildren}>
+        {showChildren && visibleChildren.map((child, idx) =>
           renderLane(child, keyPrefix, depth + 1, idx === visibleChildren.length - 1),
         )}
-      </div>
+      </LaneChildren>
     )
 
     if (depth === 0) {
@@ -1610,6 +1608,7 @@ export function TimelineSwimlanes({ events, isLoading, onResourceClick, viewMode
                   <button
                     onClick={() => toggleLane(lane.id)}
                     aria-label={isExpanded ? 'Collapse' : 'Expand'}
+                    aria-expanded={isExpanded}
                     className="p-1 -m-0.5 text-theme-text-tertiary hover:text-theme-text-primary hover:bg-theme-elevated rounded"
                   >
                     <CollapseChevron open={isExpanded} inheritColor className="w-4 h-4" />
@@ -2235,6 +2234,22 @@ function GroupChip({ group }: { group: string }) {
   )
 }
 
+function LaneChildren({ open, children }: { open: boolean; children: React.ReactNode }) {
+  return (
+    <Collapse open={open} unmountOnExit className="bg-theme-surface/30">
+      <LastRows open={open}>{children}</LastRows>
+    </Collapse>
+  )
+}
+
+// A closed lane renders no child rows, so the last ones are kept for the close.
+// Inside the Collapse, so they (and the events they hold) are released with it.
+function LastRows({ open, children }: { open: boolean; children: React.ReactNode }) {
+  const last = useRef(children)
+  if (open) last.current = children
+  return last.current
+}
+
 function ChildLaneLabel({ kind, group, showGroupChip, kindTitle, name, labelWidthClass = 'w-[360px]', isLast, onClick, pinButton, title, depth = 1, hasChildren, expanded, onToggle }: { kind: string; group?: string; showGroupChip?: boolean; kindTitle?: string; name: string; labelWidthClass?: string; isLast: boolean; onClick?: () => void; pinButton?: React.ReactNode; title?: string; depth?: number; hasChildren?: boolean; expanded?: boolean; onToggle?: () => void }) {
   // Tree rails: the INCOMING trunk sits under the parent's chevron (rail d-1), the
   // row's own chevron sits on its CHILDREN's rail (rail d). Deriving both from one
@@ -2266,6 +2281,7 @@ function ChildLaneLabel({ kind, group, showGroupChip, kindTitle, name, labelWidt
           className="absolute top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 rounded bg-theme-surface p-1 text-theme-text-tertiary hover:bg-theme-elevated hover:text-theme-text-primary"
           style={{ left: selfRailPx }}
           aria-label={expanded ? 'Collapse' : 'Expand'}
+          aria-expanded={!!expanded}
         >
           <CollapseChevron open={!!expanded} inheritColor className="w-4 h-4" />
         </button>

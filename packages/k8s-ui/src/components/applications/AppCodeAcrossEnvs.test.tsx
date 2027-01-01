@@ -965,11 +965,11 @@ describe('ApplicationDeploys code rows', () => {
     )
     const run = el.querySelector('[data-delivery-run]')!
     expect(run.getAttribute('data-delivery-run')).toBe('4')
-    const summary = run.querySelector('summary')!
+    const summary = run.querySelector('button')!
     expect(summary.textContent).toContain('c6d5600 ×4')
     expect(summary.textContent).not.toContain('running code unchanged')
     expect(summary.querySelectorAll('time')).toHaveLength(2)
-    expect(run.querySelectorAll(':scope > div details')).toHaveLength(4)
+    expect(run.querySelectorAll('[inert] button[aria-expanded]')).toHaveLength(4)
     // The other revision stays its own row.
     expect(el.textContent).toContain('fffffff')
     expect(el.querySelectorAll('[data-delivery-run]')).toHaveLength(1)

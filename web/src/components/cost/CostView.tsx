@@ -15,8 +15,6 @@ import type {
   OpenCostNodeCost,
 } from '../../api/client'
 import {
-  ChevronDown,
-  ChevronRight,
   Coins,
   ExternalLink,
   HelpCircle,
@@ -44,6 +42,7 @@ import { CostViewTabs } from './CostViewTabs'
 import { useIsFeatureDisabled, useNavCustomization } from '../../context/NavCustomization'
 import { FeatureUnavailableState } from '../ui/FeatureUnavailableState'
 import { CostConnectionAction } from './CostConnectionAction'
+import { Collapse, CollapseChevron, useDisclosure } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import { ClusterScopeNote } from '@skyhook-io/k8s-ui/components/ui/ClusterScopeNote'
 import {
   costFreshnessLabel,
@@ -352,37 +351,42 @@ function CostOverview({ onBack, onOpenResource }: CostViewProps) {
           </div>
           {hasSystemNamespaces && <SystemNamespacesCostNote />}
 
-          {/* Table header */}
-          <div className="grid grid-cols-[minmax(180px,1fr)_110px_90px_minmax(160px,1fr)_150px] gap-2 px-4 py-2 border-b border-theme-border text-[11px] font-medium text-theme-text-tertiary uppercase tracking-wider">
-            <span>Namespace</span>
-            <Tooltip
-              content={`Projected from ${rateLabels.rate} — not historical spend`}
-              wrapperClassName="!block text-right"
-            >
-              <span className="cursor-help">Projected/mo*</span>
-            </Tooltip>
-            <span className="text-right">Hourly</span>
-            <span>CPU / Memory</span>
-            <Tooltip
-              content={`Projected monthly CPU and memory allocation from the ${rateLabels.rate}`}
-              wrapperClassName="!block text-right"
-            >
-              <span className="cursor-help">CPU / Memory/mo*</span>
-            </Tooltip>
-          </div>
+          {/* The columns need 754px. They scroll here, because an expanding row clips what sticks out of it. */}
+          <div className="overflow-x-auto">
+            <div className="min-w-[754px]">
+              {/* Table header */}
+              <div className="grid grid-cols-[minmax(180px,1fr)_110px_90px_minmax(160px,1fr)_150px] gap-2 px-4 py-2 border-b border-theme-border text-[11px] font-medium text-theme-text-tertiary uppercase tracking-wider">
+                <span>Namespace</span>
+                <Tooltip
+                  content={`Projected from ${rateLabels.rate} — not historical spend`}
+                  wrapperClassName="!block text-right"
+                >
+                  <span className="cursor-help">Projected/mo*</span>
+                </Tooltip>
+                <span className="text-right">Hourly</span>
+                <span>CPU / Memory</span>
+                <Tooltip
+                  content={`Projected monthly CPU and memory allocation from the ${rateLabels.rate}`}
+                  wrapperClassName="!block text-right"
+                >
+                  <span className="cursor-help">CPU / Memory/mo*</span>
+                </Tooltip>
+              </div>
 
-          {/* Namespace rows */}
-          <div className="divide-y divide-theme-border/50">
-            {namespaces.map((ns) => (
-              <NamespaceCostRow
-                key={ns.name}
-                ns={ns}
-                maxCost={namespaces[0]?.hourlyCost ?? 0}
-                hasStorage={hasStorage}
-                currency={currency}
-                onOpenResource={onOpenResource}
-              />
-            ))}
+              {/* Namespace rows */}
+              <div className="divide-y divide-theme-border/50">
+                {namespaces.map((ns) => (
+                  <NamespaceCostRow
+                    key={ns.name}
+                    ns={ns}
+                    maxCost={namespaces[0]?.hourlyCost ?? 0}
+                    hasStorage={hasStorage}
+                    currency={currency}
+                    onOpenResource={onOpenResource}
+                  />
+                ))}
+              </div>
+            </div>
           </div>
         </div>
 
@@ -467,6 +471,7 @@ function NamespaceCostRow({
   onOpenResource?: (resource: SelectedResource) => void
 }) {
   const [expanded, setExpanded] = useState(false)
+  const workloads = useDisclosure(expanded)
   const allocTotal = ns.cpuCost + ns.memoryCost + (ns.storageCost ?? 0)
   const cpuPct = allocTotal > 0 ? (ns.cpuCost / allocTotal) * 100 : 50
   const memPct = allocTotal > 0 ? (ns.memoryCost / allocTotal) * 100 : 50
@@ -474,15 +479,12 @@ function NamespaceCostRow({
   return (
     <div>
       <button
+        {...workloads.buttonProps}
         onClick={() => setExpanded(!expanded)}
         className="w-full grid grid-cols-[minmax(180px,1fr)_110px_90px_minmax(160px,1fr)_150px] gap-2 px-4 py-2.5 text-left hover:bg-theme-hover/50 transition-colors group"
       >
         <span className="flex items-center gap-1.5 min-w-0">
-          {expanded ? (
-            <ChevronDown className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" />
-          ) : (
-            <ChevronRight className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" />
-          )}
+          <CollapseChevron open={expanded} className="w-3.5 h-3.5" />
           <Tooltip content={`Namespace ${ns.name}`} wrapperClassName="min-w-0">
             <span className="block truncate text-sm text-theme-text-primary font-medium">
               {ns.name}
@@ -533,16 +535,14 @@ function NamespaceCostRow({
       </button>
 
       {/* Expanded workload rows */}
-      {expanded && isSystemCostNamespace(ns.name) && (
-        <SystemNamespaceCostNote namespace={ns.name} />
-      )}
-      {expanded && (
+      <Collapse open={expanded} id={workloads.panelId} unmountOnExit>
+        {isSystemCostNamespace(ns.name) && <SystemNamespaceCostNote namespace={ns.name} />}
         <WorkloadRows
           namespace={ns.name}
           fallbackCurrency={currency}
           onOpenResource={onOpenResource}
         />
-      )}
+      </Collapse>
     </div>
   )
 }

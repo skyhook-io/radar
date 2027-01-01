@@ -21,7 +21,7 @@ describe("identified deliveries", () => {
 
   it("opens the source-reported details of the exact release", () => {
     const html = renderToStaticMarkup(<ApplicationDeploys source={history.sourceRef!} records={[record]} onOpenSource={() => {}} />);
-    for (const value of ["<details", "Revision 14", "chart-2.0", "failed", "Upgrade timed out", "View Flux HelmRelease"]) expect(html).toContain(value);
+    for (const value of ['aria-expanded="false"', "Revision 14", "chart-2.0", "failed", "Upgrade timed out", "View Flux HelmRelease"]) expect(html).toContain(value);
   });
 
   it("links the exact two synced revisions and the overlay pinned to the newer one", () => {

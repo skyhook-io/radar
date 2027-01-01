@@ -107,13 +107,16 @@ export function WorkloadMetricsSection(props: Props) {
         </Disclosure>}
       </section>
       {props.gpuCharts}
-      {nameMatchedFallbacks.length > 0 && <details aria-label="Name-matched resource metrics">
-        <summary className="mb-2 cursor-pointer text-xs text-theme-text-secondary">Basic {nameMatchedFallbacks.map((key) => key === 'cpu' ? 'CPU' : 'memory').join(' / ')} · {NAME_MATCHED_SUMMARY[nameMatchedScope]}</summary>
-        {nameMatchedNote
-          ? <p className={`mb-2 max-w-2xl text-sm ${nameMatchedScope === 'withheld' ? SEVERITY_TEXT.warning : 'text-theme-text-secondary'}`}>These charts match current Pod names, not Pod UIDs or historical workload ownership. {nameMatchedNote}</p>
-          : <p className={`mb-2 max-w-2xl text-sm ${SEVERITY_TEXT.warning}`}>These charts match current Pod names, not Pod UIDs or historical workload ownership; matching names in a shared backend may include another cluster.</p>}
-        <div className="metrics-chart-grid">{nameMatchedFallbacks.map((key) => <div key={key}>{props.nameMatchedCharts?.[key]}</div>)}</div>
-      </details>}
+      {nameMatchedFallbacks.length > 0 && <div role="group" aria-label="Name-matched resource metrics">
+        <Disclosure summaryClassName="text-xs text-theme-text-secondary" summary={<span>Basic {nameMatchedFallbacks.map((key) => key === 'cpu' ? 'CPU' : 'memory').join(' / ')} · {NAME_MATCHED_SUMMARY[nameMatchedScope]}</span>}>
+          <div className="pt-2">
+            {nameMatchedNote
+              ? <p className={`mb-2 max-w-2xl text-sm ${nameMatchedScope === 'withheld' ? SEVERITY_TEXT.warning : 'text-theme-text-secondary'}`}>These charts match current Pod names, not Pod UIDs or historical workload ownership. {nameMatchedNote}</p>
+              : <p className={`mb-2 max-w-2xl text-sm ${SEVERITY_TEXT.warning}`}>These charts match current Pod names, not Pod UIDs or historical workload ownership; matching names in a shared backend may include another cluster.</p>}
+            <div className="metrics-chart-grid">{nameMatchedFallbacks.map((key) => <div key={key}>{props.nameMatchedCharts?.[key]}</div>)}</div>
+          </div>
+        </Disclosure>
+      </div>}
       {data && (data.comparison.cpu || data.comparison.memory || data.comparison.throttling) && <PodComparison
         namespace={props.namespace}
         cpu={data.comparison.cpu}
