@@ -203,6 +203,8 @@ interface DiagnoseLayoutCtx {
   panelNarrow: boolean; // viewport too tight to push → overlay
   panelBounds: { min: number; max: number };
   panelWidthKey: string;
+  panelResizing: boolean; // the panel's edge is being dragged
+  setPanelResizing: Dispatch<SetStateAction<boolean>>;
   runningKeys: ReadonlySet<string>; // resources with a live investigation (see runTargetKey)
   // The live run behind each running key, so "view it" opens that run rather
   // than starting another: a question someone asked about the resource
@@ -640,6 +642,7 @@ function RoutedDiagnoseProvider({
       return 560;
     }
   });
+  const [panelResizing, setPanelResizing] = useState(false);
   const [maximized, setMaximized] = useState(false);
   const [viewportW, setViewportW] = useState(() =>
     typeof window !== "undefined" ? pageWidth() : 1920,
@@ -1503,6 +1506,8 @@ function RoutedDiagnoseProvider({
       panelNarrow: narrow,
       panelBounds: PANEL_BOUNDS,
       panelWidthKey: WIDTH_KEY,
+      panelResizing,
+      setPanelResizing,
       runningKeys,
       runningRunIds,
       runningCount,
@@ -1517,6 +1522,7 @@ function RoutedDiagnoseProvider({
       fullWidthForced,
       width,
       narrow,
+      panelResizing,
       runningKeys,
       runningRunIds,
       runningCount,

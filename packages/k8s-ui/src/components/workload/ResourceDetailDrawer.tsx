@@ -2,6 +2,7 @@ import { useState, useCallback, useEffect, useLayoutEffect, useReducer, useRef, 
 import {
   DURATION_DRAWER_MORPH,
   EASE_DRAWER_MORPH,
+  sidePanelInsetTransition,
 } from '../../utils/animation'
 import { clsx } from 'clsx'
 import type { SelectedResource } from '../../types'
@@ -283,8 +284,9 @@ export function ResourceDetailDrawer({ resource, onClose, onNavigate, initialTab
         height: `calc(100% - ${headerHeight}px - ${dockInset}px)`,
         // Inline so the morph duration/easing is controlled precisely (and stays
         // in lockstep with the crossfade + JS window). Width only animates when
-        // not resizing / reduced-motion.
-        transition: `translate ${DURATION_DRAWER_MORPH}ms ${EASE_DRAWER_MORPH}, opacity ${DURATION_DRAWER_MORPH}ms ${EASE_DRAWER_MORPH}${animateWidth ? `, width ${DURATION_DRAWER_MORPH}ms ${EASE_DRAWER_MORPH}` : ''}`,
+        // not resizing / reduced-motion. Outside the morph, width and right change
+        // only to make room for a docked side panel, so they take its clock.
+        transition: `translate ${DURATION_DRAWER_MORPH}ms ${EASE_DRAWER_MORPH}, opacity ${DURATION_DRAWER_MORPH}ms ${EASE_DRAWER_MORPH}${animateWidth ? `, ${transitioning ? `width ${DURATION_DRAWER_MORPH}ms ${EASE_DRAWER_MORPH}` : sidePanelInsetTransition('width')}` : ''}, ${sidePanelInsetTransition('right')}`,
         willChange: 'transform, width',
       }}
     >

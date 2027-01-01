@@ -59,6 +59,8 @@ Object.assign(globalThis, {
   },
 });
 let root: Root;
+// What a host does while the closed panel slides out.
+let keepMounted = false;
 const probe = {} as {
   d: ReturnType<typeof useDiagnose>;
   layout: ReturnType<typeof useDiagnoseLayout>;
@@ -71,7 +73,9 @@ function Probe() {
     probe.d = d;
     probe.layout = layout;
   });
-  return layout.open ? <DiagnoseSurface /> : null;
+  return layout.open || keepMounted ? (
+    <DiagnoseSurface isOpen={layout.open} />
+  ) : null;
 }
 
 const flush = () =>
@@ -118,6 +122,7 @@ async function openPanel(open: () => void) {
 
 beforeEach(() => {
   api.runs = [];
+  keepMounted = false;
   localStorage.clear();
   const element = document.createElement("div");
   document.body.appendChild(element);
@@ -214,6 +219,63 @@ describe("Escape in the docked investigation panel", () => {
   });
 });
 
+describe("the docked panel on its way out", () => {
+  const launcherWithFocus = (label: string) => {
+    const launcher = document.createElement("button");
+    launcher.textContent = label;
+    document.body.appendChild(launcher);
+    launcher.focus();
+    return launcher;
+  };
+
+  beforeEach(() => {
+    keepMounted = true;
+    api.runs = [
+      {
+        id: "run-cart",
+        kind: "Deployment",
+        group: "apps",
+        namespace: "shop",
+        name: "cart",
+        context: "cluster-a",
+        status: "running",
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T00:00:00Z",
+      },
+    ];
+  });
+
+  it("gives focus back at close and can no longer be used", async () => {
+    const launcher = launcherWithFocus("Investigate");
+    await openPanel(() => probe.d.openRun("run-cart"));
+    pressEscape(document.activeElement!);
+    expect(probe.layout.open).toBe(false);
+    expect(surface()!.hasAttribute("inert")).toBe(true);
+    expect(document.activeElement).toBe(launcher);
+  });
+
+  it("keeps showing the investigation it was closed on", async () => {
+    await openPanel(() => probe.d.openRun("run-cart"));
+    expect(surface()!.textContent).toContain("shop/cart");
+    // Navigation dismissal also resets the view to Home.
+    await act(async () => probe.d.dismissForNavigation());
+    expect(probe.d.view).toBe("home");
+    expect(surface()!.textContent).toContain("shop/cart");
+  });
+
+  it("returns focus to the latest opener when reopened before it has left", async () => {
+    launcherWithFocus("First");
+    await openPanel(() => probe.d.openRun("run-cart"));
+    pressEscape(document.activeElement!);
+    const second = launcherWithFocus("Second");
+    await act(async () => probe.d.openRun("run-cart"));
+    expect(surface()!.hasAttribute("inert")).toBe(false);
+    expect(surface()!.contains(document.activeElement)).toBe(true);
+    pressEscape(document.activeElement!);
+    expect(document.activeElement).toBe(second);
+  });
+});
+
 describe("the docked panel's edge", () => {
   afterEach(() => {
     delete (document.body as { currentCSSZoom?: number }).currentCSSZoom;
@@ -231,8 +293,10 @@ describe("the docked panel's edge", () => {
       });
     const onScreen = 600 * zoom;
     mouse("mousedown", 2560 - 560 * zoom);
+    expect(probe.layout.panelResizing).toBe(true);
     mouse("mousemove", 2560 - onScreen);
     mouse("mouseup", 2560 - onScreen);
+    expect(probe.layout.panelResizing).toBe(false);
     expect(probe.layout.panelWidth).toBeCloseTo(600);
   });
 });

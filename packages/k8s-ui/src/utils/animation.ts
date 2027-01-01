@@ -100,6 +100,25 @@ export const TRANSITION_CHEVRON =
 export const TRANSITION_DRAWER =
   `transition-[translate,opacity,width] duration-300 ${TW_EASE} will-change-[transform,width] motion-reduce:transition-none`
 
+/** A docked side panel that pushes the page aside (AI investigations). Slides
+ *  only: a fade would show the page through the panel. The starting style runs
+ *  the entrance from the frame it mounts in; add `translate-x-full` to leave.
+ *  Whatever makes room for it moves on sidePanelInsetTransition, the same clock
+ *  and curve, so the two edges stay together even when a toggle is reversed. */
+export const TRANSITION_SIDE_PANEL =
+  `transition-[translate] duration-300 ${TW_EASE} motion-reduce:transition-none starting:translate-x-full`
+
+/** How long the page takes to make room for a docked side panel. The host sets
+ *  it on an ancestor of everything that moves: DURATION_NORMAL, or 0 while the
+ *  panel's edge is being dragged, when the page has to follow the pointer. */
+export const SIDE_PANEL_INSET_DURATION_VAR = '--side-panel-inset-duration'
+
+/** Inline transition for a property (padding-right, right, width) that makes
+ *  room for a docked side panel. No motion unless the host sets the duration. */
+export function sidePanelInsetTransition(property: string): string {
+  return `${property} var(${SIDE_PANEL_INSET_DURATION_VAR}, 0ms) ${CSS_EASE}`
+}
+
 /** Overlay backdrop fade. Duration comes from the presence state (see
  *  overlayTransitionStyle) so the exit can be shorter than the entrance. */
 export const TRANSITION_BACKDROP =

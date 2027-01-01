@@ -28,6 +28,7 @@ import { useAnimatedUnmount } from "../../hooks/useAnimatedUnmount";
 import {
   TRANSITION_BACKDROP,
   TRANSITION_DRAWER,
+  TRANSITION_SIDE_PANEL,
   overlayTransitionStyle,
 } from "../../utils/animation";
 import {
@@ -299,13 +300,26 @@ function revealInvestigationDestination(
   }
 }
 
+// The last value seen while live. Closing the panel also clears the focused run
+// and view, which would swap its content on the way out.
+function useHeldValue<T>(value: T, live: boolean): T {
+  const held = useRef(value);
+  useLayoutEffect(() => {
+    if (live) held.current = value;
+  });
+  return live ? value : held.current;
+}
+
 export function DiagnoseSurface({
+  isOpen = true,
   topInset = 0,
   onOpenResource,
   onOpenTimeline,
   onOpenWorkspace,
   onBrowseIssues,
 }: {
+  /** False while the host keeps the closed panel mounted to slide it out. */
+  isOpen?: boolean;
   topInset?: number;
   /** Resolves an evidence subject into the embedding Radar surface. */
   onOpenResource?: (ref: DiagnosisResourceRef, runID?: string | null) => void;
@@ -316,7 +330,7 @@ export function DiagnoseSurface({
   /** Opens the canonical Issues surface for a first focused investigation. */
   onBrowseIssues?: () => void;
 }) {
-  const d = useDiagnose();
+  const d = useHeldValue(useDiagnose(), isOpen);
   // A hosted agent runs on the host's backend, where a local CLI's sign-in
   // says nothing.
   const signin = useAgentSignin(
@@ -376,7 +390,8 @@ export function DiagnoseSurface({
     panelNarrow: narrow,
     panelBounds: { min: minW, max: maxW },
     panelWidthKey: widthKey,
-  } = useDiagnoseLayout();
+    setPanelResizing,
+  } = useHeldValue(useDiagnoseLayout(), isOpen);
   // Home has no detail pane competing for width, so its history is always part
   // of the page. Only a focused run collapses history into a drawer when
   // the two-pane layout would become cramped.
@@ -443,12 +458,14 @@ export function DiagnoseSurface({
 
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
+    setPanelResizing(true);
     const zoom = document.body.currentCSSZoom ?? 1;
     const onMove = (m: MouseEvent) =>
       setWidth(() =>
         Math.min(maxW, Math.max(minW, (window.innerWidth - m.clientX) / zoom)),
       );
     const onUp = () => {
+      setPanelResizing(false);
       document.removeEventListener("mousemove", onMove);
       document.removeEventListener("mouseup", onUp);
       setWidth((w) => {
@@ -696,28 +713,46 @@ export function DiagnoseSurface({
   );
   const maximizedRef = useRef(maximized);
 
+  // Reopened on its way out: the panel is already mounted, so the opener is
+  // whatever has focus now. On mount, a child may have moved focus inside.
+  useLayoutEffect(() => {
+    const active = document.activeElement;
+    if (
+      isOpen &&
+      active instanceof HTMLElement &&
+      !surfaceRef.current?.contains(active)
+    ) {
+      openerRef.current = active;
+    }
+  }, [isOpen]);
+
   useLayoutEffect(() => {
     maximizedRef.current = maximized;
-    if (maximized) return;
+    if (!isOpen || maximized) return;
     const surface = surfaceRef.current;
     if (surface && !surface.contains(document.activeElement)) {
       surface.focus({ preventScroll: true });
     }
-  }, [maximized]);
+  }, [isOpen, maximized]);
 
+  // Focus goes back when the panel closes, not after it has slid out. That has
+  // to be an effect of its own: React restores focus after a commit's DOM
+  // changes, which would undo it in the cleanup of one. The cleanup covers a
+  // host that unmounts the panel at once.
+  const restoreFocus = useCallback((surface: HTMLElement | null) => {
+    const opener = openerRef.current;
+    if (maximizedRef.current) return;
+    if (opener?.isConnected && surface?.contains(document.activeElement)) {
+      opener.focus({ preventScroll: true });
+    }
+  }, []);
+  useLayoutEffect(() => {
+    if (!isOpen) restoreFocus(surfaceRef.current);
+  }, [isOpen, restoreFocus]);
   useLayoutEffect(() => {
     const surface = surfaceRef.current;
-    const opener = openerRef.current;
-    return () => {
-      if (maximizedRef.current) return;
-      if (
-        opener?.isConnected &&
-        surface?.contains(document.activeElement)
-      ) {
-        opener.focus({ preventScroll: true });
-      }
-    };
-  }, []);
+    return () => restoreFocus(surface);
+  }, [restoreFocus]);
 
   useLayoutEffect(() => {
     if (
@@ -732,6 +767,7 @@ export function DiagnoseSurface({
     <div
       ref={surfaceRef}
       tabIndex={-1}
+      inert={!isOpen}
       role="dialog"
       aria-label="AI investigations"
       onKeyDownCapture={(event) => {
@@ -758,11 +794,8 @@ export function DiagnoseSurface({
         event.stopPropagation();
         d.close();
       }}
-      className={`${DIAGNOSE_SURFACE_FRAME_CLASS} focus:outline-none`}
-      style={{
-        ...positionStyle,
-        animation: "slide-in-from-right 0.22s cubic-bezier(0.32,0.72,0,1)",
-      }}
+      className={`${DIAGNOSE_SURFACE_FRAME_CLASS} ${TRANSITION_SIDE_PANEL} ${isOpen ? "" : "pointer-events-none translate-x-full"} focus:outline-none`}
+      style={positionStyle}
     >
       {!maximized && !narrow && (
         <div
