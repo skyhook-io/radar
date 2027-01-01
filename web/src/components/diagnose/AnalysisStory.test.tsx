@@ -343,11 +343,42 @@ describe("AnalysisStory", () => {
     const report =
       "Intro.\n\n[[radar:evidence=0]]\n\nSecond.\n\n[[radar:evidence=1]]\n\nIt is safe [[radar:evidence=2]].";
     const folded = render(report);
-    expect(folded).toContain("· 1 result<");
+    expect(folded).toContain("· 1 more result<");
     expect(folded).toContain("Some citations unverified");
     const open = render(report, true);
-    expect(open).not.toContain("· 1 result<");
+    expect(open).not.toContain("· 1 more result<");
     expect(open).not.toContain("Some citations unverified");
+  });
+
+  it("counts hidden results that have no card, one per call", () => {
+    const nocard = {
+      kind: "nocard" as const,
+      sourceId: "search",
+      label: "Search results",
+    };
+    const fold = (report: string) =>
+      renderToStaticMarkup(
+        <AnalysisStory
+          placements={resolveStoryPlacements(
+            report,
+            resolver({ 0: target(0, "a"), 1: nocard, 2: nocard }),
+          )}
+          renderPlacement={() => null}
+          onReveal={vi.fn()}
+        />,
+      );
+    const late = "Intro.\n\n[[radar:evidence=0]]\n\nSecond.\n\n";
+    expect(
+      fold(`${late}None [[radar:evidence=1]]. Nor here [[radar:evidence=2]].`),
+    ).toContain("· 1 more result<");
+    expect(
+      fold(
+        `Intro [[radar:evidence=1]].\n\n[[radar:evidence=0]]\n\nSecond [[radar:evidence=1]].`,
+      ),
+    ).toContain("Expand</button>");
+    expect(
+      fold("One.\n\nTwo.\n\nThree.\n\nFour.\n\n[[radar:evidence=0]]"),
+    ).toContain("· 1 result<");
   });
 
   it("warns on the fold about a citation its clamped preview may cut off", () => {
