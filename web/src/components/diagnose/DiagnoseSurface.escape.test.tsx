@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { observeConnectionStatus } from "../../api/connectionBinding";
 import type { RunSummary } from "../../api/diagnose";
 import {
   DiagnoseProvider,
@@ -337,6 +338,13 @@ describe("the docked panel on its way out", () => {
     it("is dropped when another resource replaces the one approved", async () => {
       await act(async () => investigate("payments"));
       expect(surface()!.textContent).toContain("shop/payments");
+      expect(approve().textContent).not.toContain("Checking sign-in");
+      await act(async () => api.signinAnswered());
+      expect(api.recordConsent).not.toHaveBeenCalled();
+    });
+
+    it("is dropped when the cluster connection changes", async () => {
+      await act(async () => observeConnectionStatus({ connectionId: "new" }));
       expect(approve().textContent).not.toContain("Checking sign-in");
       await act(async () => api.signinAnswered());
       expect(api.recordConsent).not.toHaveBeenCalled();

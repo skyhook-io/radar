@@ -32,6 +32,7 @@ import {
   investigationCapacity,
 } from "../../api/diagnose";
 import { getApiBase } from "../../api/config";
+import { connectionHeaderValue } from "../../api/connectionBinding";
 import { useContexts } from "../../api/client";
 import {
   type InvestigationRefusal,
@@ -1366,6 +1367,7 @@ function RoutedDiagnoseProvider({
     setConsentError(null);
     const t = pendingTarget;
     const approval = ++consentApprovalRef.current;
+    const connection = connectionHeaderValue();
     // The server ENFORCES consent at start, so the acknowledgment must land
     // before the run request — awaiting also makes it durable for the CLI.
     recordConsent(consentSurface)
@@ -1374,6 +1376,8 @@ function RoutedDiagnoseProvider({
         // Cancelled while the acknowledgment was in flight, or the cluster
         // changed under it: consent is recorded, but the start never runs.
         if (approval !== consentApprovalRef.current) return;
+        // The connection changes before the contexts list is fetched again.
+        if (connection !== connectionHeaderValue()) return;
         if (
           t?.context &&
           currentContextRef.current &&

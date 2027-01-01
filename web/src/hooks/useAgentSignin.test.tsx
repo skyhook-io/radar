@@ -193,26 +193,27 @@ it('an answer landing while the request is being replaced approves neither', asy
   let answer: () => void = () => {}
   const signin = { pending: true, settle: () => new Promise<undefined>((resolve) => { answer = () => resolve(undefined) }) }
   const approved: string[] = []
+  const shown: string[] = []
   let press: () => void = () => {}
   function Card({ target }: { target: string }) {
     const { approve } = useApproveAfterSignin({ approve: () => approved.push(target), cancel: () => {}, signin, attemptKey: target })
     useLayoutEffect(() => {
       press = approve
       if (target === 'payments') answer()
+      shown.push(target)
     })
     return null
   }
   const host = createRoot(document.createElement('div'))
   // Outside act, which would run every effect before the answer could land.
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false })
-  const settled = () => new Promise((resolve) => setTimeout(resolve, 30))
   try {
     host.render(<Card target="cart" />)
-    await settled()
+    await vi.waitFor(() => expect(shown).toEqual(['cart']))
     press()
-    await settled()
     startTransition(() => host.render(<Card target="payments" />))
-    await settled()
+    await vi.waitFor(() => expect(shown).toContain('payments'))
+    await new Promise((resolve) => setTimeout(resolve))
     expect(approved).toEqual([])
   } finally {
     host.unmount()

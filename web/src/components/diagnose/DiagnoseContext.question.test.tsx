@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { observeConnectionStatus } from "../../api/connectionBinding";
 import { DiagnoseError } from "../../api/diagnose";
 import {
   DiagnoseProvider,
@@ -224,6 +225,21 @@ describe("starting from a question", () => {
       text: "checkout returns 502s",
       context: "cluster-a",
     });
+  });
+
+  it("doesn't start on a new connection before the contexts list catches up", async () => {
+    let recorded!: () => void;
+    api.recordConsent.mockReturnValue(
+      new Promise<void>((resolve) => (recorded = resolve)),
+    );
+    observeConnectionStatus({ connectionId: "a-1" });
+    await act(async () => diagnose.openInvestigation(question));
+    await act(async () => diagnose.approveConsent());
+    observeConnectionStatus({ connectionId: "b-1" });
+    await act(async () => recorded());
+    await flush();
+    expect(api.createRun).not.toHaveBeenCalled();
+    expect(diagnose.needsConsent).toBe(true);
   });
 
   it("protects a start opened before the cluster was known", async () => {
