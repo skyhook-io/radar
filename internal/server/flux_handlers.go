@@ -41,17 +41,17 @@ func (s *Server) handleFluxReconcile(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, toGitOpsResponse(result))
 }
 
-// handleFluxSuspend suspends a Flux resource by setting spec.suspend=true
+// handleFluxSuspend suspends a Flux or Flux Operator resource
 func (s *Server) handleFluxSuspend(w http.ResponseWriter, r *http.Request) {
 	s.fluxSetSuspend(w, r, true)
 }
 
-// handleFluxResume resumes a suspended Flux resource by setting spec.suspend=false
+// handleFluxResume resumes a suspended Flux or Flux Operator resource
 func (s *Server) handleFluxResume(w http.ResponseWriter, r *http.Request) {
 	s.fluxSetSuspend(w, r, false)
 }
 
-// fluxSetSuspend is a helper that sets the spec.suspend field
+// fluxSetSuspend suspends or resumes; gitops.SetFluxSuspend picks the field
 func (s *Server) fluxSetSuspend(w http.ResponseWriter, r *http.Request, suspend bool) {
 	kind := chi.URLParam(r, "kind")
 	namespace := chi.URLParam(r, "namespace")

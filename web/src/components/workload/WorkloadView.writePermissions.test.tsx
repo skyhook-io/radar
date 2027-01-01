@@ -80,6 +80,28 @@ async function renderDeployment(canPatch: boolean, reason?: 'radar_ceiling' | 'u
 const buttonLabels = () => [...host.querySelectorAll('button')].map(button => button.textContent?.trim())
 
 describe('WorkloadView workload write actions', () => {
+  it.each([undefined, true])('offers Flux Operator actions only on a Radar that serves them (flag=%s)', async fluxOperatorActions => {
+    const group = 'fluxcd.controlplane.io'
+    client.setQueryData(['capabilities'], { features: { gitopsActionCapabilities: true, fluxOperatorActions } })
+    client.setQueryData(['resource', 'resourcesets', 'flux-system', 'apps', group], { resource: {
+      kind: 'ResourceSet', apiVersion: group + '/v1', metadata: { name: 'apps', namespace: 'flux-system', uid: 'rs-1' }, spec: {},
+    } })
+    await act(async () => root.render(
+      <QueryClientProvider client={client}>
+        <CapabilitiesProvider><ToastProvider><DockProvider>
+          <MemoryRouter>
+            <WorkloadView kind="resourcesets" group={group} namespace="flux-system" name="apps" expanded onBack={() => {}} />
+          </MemoryRouter>
+        </DockProvider></ToastProvider></CapabilitiesProvider>
+      </QueryClientProvider>,
+    ))
+    const served = fluxOperatorActions === true
+    expect(buttonLabels().includes('Reconcile')).toBe(served)
+    expect(buttonLabels().includes('Suspend')).toBe(served)
+    expect(client.getQueryCache().findAll({ queryKey: ['gitops-action-capabilities'], type: 'active' })
+      .filter(query => !query.isDisabled())).toHaveLength(served ? 1 : 0)
+  })
+
   it.each([false, true])('shows the ClusterProfile action in both views (expanded=%s)', async expanded => {
     const group = 'config.projectsveltos.io'
     const action = RESOURCE_ACTION_IDS.sveltosClusterProfilePause

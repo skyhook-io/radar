@@ -1,6 +1,6 @@
 import { RESOURCE_ACTION_IDS, type ResourceCoverage } from '@skyhook-io/k8s-ui'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Link, useLocation } from 'react-router-dom'
+import { Link, Navigate, useLocation } from 'react-router-dom'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { useQuery } from '@tanstack/react-query'
 import yaml from 'yaml'
@@ -45,6 +45,7 @@ import {
   normalizeSveltosProfile,
   normalizeFluxHelmRelease,
   normalizeFluxKustomization,
+  normalizeFluxResourceSet,
   parseArgoRollbackID,
   radarUpgradeNoteText,
   toggleSet,
@@ -67,6 +68,7 @@ import {
 import { GitOpsActionError } from '../../api/httpErrors'
 import { buildWorkloadPath, withCrossViewParams } from '../../utils/navigation'
 import { SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP } from '@skyhook-io/k8s-ui/components/resources/resource-utils-sveltos'
+import { FLUX_OPERATOR_GROUP } from '@skyhook-io/k8s-ui/components/resources/resource-utils-flux-operator'
 import { SveltosPauseAction } from '../resources/SveltosPauseAction'
 import { useResourceActionAdapter } from '../../api/resourceActions'
 import { GitOpsPermissionRowActions } from './GitOpsPermissionRowActions'
@@ -153,7 +155,15 @@ interface GitOpsViewProps {
 
 export function GitOpsView({ namespaces, onOpenResource, onClearNamespaces, onOpenSettings }: GitOpsViewProps) {
   const location = useLocation()
+  const { support: resourceSetSupport, capabilitiesFailed } = useRadarFeature('resourceSetGitOps')
   if (location.pathname.startsWith('/gitops/detail/')) {
+    // An older Radar refuses a ResourceSet's tree; its own page still works.
+    const [, , kind, namespace, name] = location.pathname.split('/').filter(Boolean)
+    if (kind === 'resourcesets' && resourceSetSupport === 'unknown' && !capabilitiesFailed) return null
+    if (kind === 'resourcesets' && resourceSetSupport === 'unsupported' && name) {
+      const path = buildWorkloadPath({ kind, namespace: decodePathPart(namespace), name: decodePathPart(name), group: FLUX_OPERATOR_GROUP })
+      return <Navigate to={withCrossViewParams(path, location.search)} replace />
+    }
     return <GitOpsDetailView namespaces={namespaces} onOpenResource={onOpenResource} onOpenSettings={onOpenSettings} />
   }
   return <GitOpsTableView namespaces={namespaces} onClearNamespaces={onClearNamespaces} />
@@ -168,7 +178,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const adapter = useResourceActionAdapter()
   const served = hasAPIResource(apiResources, 'sveltosclusters', SVELTOS_CLUSTER_GROUP)
   const clusters = (served || apiResourcesLoading) && new URLSearchParams(location.search).get('view') === 'clusters'
-  const fluxReportsServed = !!apiResources?.some((r) => r.name === 'fluxreports' && r.group === 'fluxcd.controlplane.io')
+  const fluxReportsServed = !!apiResources?.some((r) => r.name === 'fluxreports' && r.group === FLUX_OPERATOR_GROUP)
 
   const argoSync = useArgoSync()
   const argoRefresh = useArgoRefresh()
@@ -210,7 +220,9 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const hasApplicationSets = hasAPIResource(apiResources, 'applicationsets', 'argoproj.io')
   const hasKustomizations = hasAPIResource(apiResources, 'kustomizations', 'kustomize.toolkit.fluxcd.io')
   const hasHelmReleases = hasAPIResource(apiResources, 'helmreleases', 'helm.toolkit.fluxcd.io')
-  const hasOtherRows = hasApplications || hasApplicationSets || hasKustomizations || hasHelmReleases
+  // An older Radar has no GitOps page for a ResourceSet, so it lists none.
+  const hasResourceSets = useRadarFeature('resourceSetGitOps').support === 'supported' && hasAPIResource(apiResources, 'resourcesets', FLUX_OPERATOR_GROUP)
+  const hasOtherRows = hasApplications || hasApplicationSets || hasKustomizations || hasHelmReleases || hasResourceSets
   const hasGitOpsRowResource = profileKinds.length > 0 || hasOtherRows
 
   // Counts come from radar's /api/resource-counts. The extracted
@@ -234,7 +246,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   // kind requests when the cluster doesn't have the CRD installed; the
   // capability map comes from useAPIResources.
   const rowsQuery = useQuery({
-    queryKey: ['gitops-rows-main', namespaces, apiResources?.length ?? 0],
+    queryKey: ['gitops-rows-main', namespaces, apiResources?.length ?? 0, hasResourceSets],
     queryFn: async () => {
       const coverage: ResourceCoverage[] = []
       const failures: unknown[] = []
@@ -259,11 +271,12 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
       const hasHelmRepos = hasFluxSources && hasAPIResource(apiResources, 'helmrepositories', 'source.toolkit.fluxcd.io')
       const hasOCIRepos = hasFluxSources && hasAPIResource(apiResources, 'ocirepositories', 'source.toolkit.fluxcd.io')
       const hasBuckets = hasFluxSources && hasAPIResource(apiResources, 'buckets', 'source.toolkit.fluxcd.io')
-      const [applications, applicationSets, kustomizations, helmReleases, gitRepos, helmRepos, ociRepos, buckets, ...profileLists] = await Promise.all([
+      const [applications, applicationSets, kustomizations, helmReleases, resourceSets, gitRepos, helmRepos, ociRepos, buckets, ...profileLists] = await Promise.all([
         hasApplications ? fetchResourceList('applications', 'argoproj.io', namespacesParam) : Promise.resolve([]),
         hasApplicationSets ? fetchResourceList('applicationsets', 'argoproj.io', namespacesParam) : Promise.resolve([]),
         hasKustomizations ? fetchResourceList('kustomizations', 'kustomize.toolkit.fluxcd.io', namespacesParam) : Promise.resolve([]),
         hasHelmReleases ? fetchResourceList('helmreleases', 'helm.toolkit.fluxcd.io', namespacesParam) : Promise.resolve([]),
+        hasResourceSets ? fetchResourceList('resourcesets', FLUX_OPERATOR_GROUP, namespacesParam) : Promise.resolve([]),
         hasGitRepos ? fetchResourceList('gitrepositories', 'source.toolkit.fluxcd.io', '') : Promise.resolve([]),
         hasHelmRepos ? fetchResourceList('helmrepositories', 'source.toolkit.fluxcd.io', '') : Promise.resolve([]),
         hasOCIRepos ? fetchResourceList('ocirepositories', 'source.toolkit.fluxcd.io', '') : Promise.resolve([]),
@@ -282,6 +295,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         ...applicationSets.map((r) => normalizeArgoApplicationSet(r)),
         ...kustomizations.map((r) => normalizeFluxKustomization(r, fluxSourceUrls)),
         ...helmReleases.map((r) => normalizeFluxHelmRelease(r, fluxSourceUrls)),
+        ...resourceSets.map((r) => normalizeFluxResourceSet(r)),
       ] }
     },
     enabled: !apiResourcesLoading && !clusters,
@@ -1321,6 +1335,7 @@ function normalizeDetailResource(kind: string, group: string, tool: 'argo' | 'fl
   if (tool === 'argo' && kind === 'applicationsets') return normalizeArgoApplicationSet(resource)
   if (tool === 'flux' && kind === 'kustomizations') return normalizeFluxKustomization(resource)
   if (tool === 'flux' && kind === 'helmreleases') return normalizeFluxHelmRelease(resource)
+  if (tool === 'flux' && kind === 'resourcesets') return normalizeFluxResourceSet(resource)
   const status = getGitOpsResourceStatus(kind, resource)
   return {
     id: `${group}/${kind}/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
@@ -1370,6 +1385,7 @@ function isGitOpsDetailRef(ref: GitOpsTreeRef | GitOpsInsightRef): boolean {
   }
   if (ref.group === 'kustomize.toolkit.fluxcd.io') return kind === 'kustomization'
   if (ref.group === 'helm.toolkit.fluxcd.io') return kind === 'helmrelease'
+  if (ref.group === FLUX_OPERATOR_GROUP) return kind === 'resourceset'
   // Flux source CRs (GitRepository/HelmRepository/OCIRepository/Bucket/HelmChart)
   // are NOT GitOps detail-page CRs — they're config objects with spec/status
   // but no managed-resource tree. The standard resource drawer renders them

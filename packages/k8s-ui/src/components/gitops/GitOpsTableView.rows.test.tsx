@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
 import {
   buildFluxSourceUrlMap,
+  buildRowActionItems,
   GitOpsTableView,
   normalizeArgoApplication,
   normalizeSveltosProfile,
   normalizeFluxHelmRelease,
   normalizeFluxKustomization,
+  normalizeFluxResourceSet,
 } from './GitOpsTableView'
 
 describe('GitOps board rows for Argo CD and Flux', () => {
@@ -194,5 +196,30 @@ describe('GitOpsTableView Destination column', () => {
     const html = renderToString(<GitOpsTableView rows={[argo('local', { server: 'https://kubernetes.default.svc' }), argo('remote', { server: 'https://10.0.0.1' })]} counts={{ 'argoproj.io/Application': 2 }} onRowClick={() => {}} />)
     expect(html).toContain('>in-cluster</div>')
     expect(html).toContain('>10.0.0.1</div>')
+  })
+})
+
+describe('ResourceSet rows', () => {
+  const set = {
+    apiVersion: 'fluxcd.controlplane.io/v1', kind: 'ResourceSet',
+    metadata: { namespace: 'flux-system', name: 'tenants', generation: 1, annotations: { 'fluxcd.controlplane.io/reconcile': 'disabled' } },
+    status: {
+      conditions: [{ type: 'Ready', status: 'True', observedGeneration: 1 }],
+      history: [{ lastReconciled: '2026-10-30T12:05:00Z', lastReconciledStatus: 'ReconciliationSucceeded' }],
+    },
+  }
+  const actions = (resource: object) => buildRowActionItems(normalizeFluxResourceSet(resource), () => {}).map((i) => i.key)
+
+  it('reads the pause and the last apply, and names no source it does not have', () => {
+    expect(normalizeFluxResourceSet(set)).toMatchObject({
+      id: 'flux/resourcesets/flux-system/tenants', kindName: 'resourcesets', group: 'fluxcd.controlplane.io',
+      sync: 'Synced', health: 'Suspended', suspended: true, autoSync: false,
+      repository: '', path: '', lastSync: '2026-10-30T12:05:00Z', lastSyncLabel: 'Applied',
+    })
+  })
+
+  it('offers no source reconcile', () => {
+    expect(actions(set)).toContain('resume')
+    expect(actions(set)).not.toContain('sync-with-source')
   })
 })

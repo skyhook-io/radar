@@ -111,6 +111,24 @@ func TestFluxKustomizationHistoryReadsEntries(t *testing.T) {
 	}
 }
 
+func TestResourceSetHistoryReadsCountsAndLastApply(t *testing.T) {
+	root := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "fluxcd.controlplane.io/v1", "kind": "ResourceSet",
+		"status": map[string]any{"history": []any{
+			map[string]any{"digest": "sha256:new", "lastReconciled": "2026-11-10T11:00:00Z", "lastReconciledStatus": "ReconciliationSucceeded",
+				"totalReconciliations": int64(4), "metadata": map[string]any{"inputs": "3", "resources": "12"}},
+		}},
+	}}
+	got := FluxKustomizationHistory(root)
+	want := FluxReconcileEntry{Digest: "sha256:new", LastReconciled: "2026-11-10T11:00:00Z", Status: "ReconciliationSucceeded", Inputs: "3", Resources: "12", Runs: 4}
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("history = %+v, want %+v", got, want)
+	}
+	if at, ok := FluxLastApply(root); at != "2026-11-10T11:00:00Z" || !ok {
+		t.Fatalf("last apply = %q, %t", at, ok)
+	}
+}
+
 func TestFluxHelmHistoryReadsEntries(t *testing.T) {
 	root := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",

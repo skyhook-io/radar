@@ -239,3 +239,32 @@ func TestFluxStatusHelmReleaseMidUpgradeIsProgressing(t *testing.T) {
 		t.Errorf("FluxStatus = %s/%s, want Progressing health", got.Sync, got.Health)
 	}
 }
+
+func resourceSetObj(annotations map[string]any, generation int64, conds ...map[string]any) *unstructured.Unstructured {
+	obj := fluxObj(false, generation, nil, conds...)
+	obj.SetAPIVersion("fluxcd.controlplane.io/v1")
+	obj.SetKind("ResourceSet")
+	obj.Object["metadata"].(map[string]any)["annotations"] = annotations
+	return obj
+}
+
+func TestFluxStatusReadsAResourceSet(t *testing.T) {
+	ready := func(generation int64) map[string]any {
+		return condGen(condReason("Ready", "True", "ReconciliationSucceeded"), generation)
+	}
+	paused := map[string]any{"fluxcd.controlplane.io/reconcile": "Disabled"}
+	for _, tc := range []struct {
+		name, sync, health string
+		obj                *unstructured.Unstructured
+	}{
+		{"applied", "Synced", "Healthy", resourceSetObj(nil, 2, ready(2))},
+		{"spec changed since", "Reconciling", "Progressing", resourceSetObj(nil, 3, ready(2))},
+		{"paused", "Synced", "Suspended", resourceSetObj(paused, 2, ready(2))},
+		{"spec changed while paused", "Unknown", "Suspended", resourceSetObj(paused, 3, ready(2))},
+		{"build failed", "OutOfSync", "Degraded", resourceSetObj(nil, 2, condGen(condReason("Ready", "False", "BuildFailed"), 2))},
+	} {
+		if got := FluxStatus(tc.obj); got.Sync != tc.sync || got.Health != tc.health {
+			t.Errorf("%s: status = %s/%s, want %s/%s", tc.name, got.Sync, got.Health, tc.sync, tc.health)
+		}
+	}
+}

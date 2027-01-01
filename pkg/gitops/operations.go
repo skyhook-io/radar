@@ -99,8 +99,9 @@ var (
 	// check — refresh just re-reads from Git, while terminate asks Argo to
 	// stop its in-flight operation; both are harmless on a Terminating resource.
 	ErrResourceTerminating = errors.New("resource is pending deletion")
-	// ErrResourceSuspended: a Flux object in a sync-with-source chain has
-	// spec.suspend set, so its controller ignores reconcile requests. HTTP 409.
+	// ErrResourceSuspended: a Flux object in a sync-with-source chain, or a Flux
+	// Operator object, is suspended, so its controller ignores reconcile
+	// requests. HTTP 409.
 	ErrResourceSuspended = errors.New("resource is suspended")
 	// ErrSyncWithSourceUnsupported means there is no reconcilable source. HTTP 400.
 	ErrSyncWithSourceUnsupported = errors.New("sync with source is not supported for this resource")
@@ -252,7 +253,21 @@ var fluxKinds = map[string]FluxKindEntry{
 	"alert":          {GVR: schema.GroupVersionResource{Group: "notification.toolkit.fluxcd.io", Version: "v1", Resource: "alerts"}, Kind: "Alert"},
 }
 
-// FluxKinds returns all supported FluxCD resource kinds in deterministic order.
+// FluxOperatorGroup is the API group of Flux Operator, which installs Flux and
+// templates objects for it.
+const FluxOperatorGroup = "fluxcd.controlplane.io"
+
+// fluxOperatorKinds are the Flux Operator kinds that take reconcile, suspend
+// and resume. FluxReport is absent: the operator writes it. They stay out of
+// FluxKinds because they pause by annotation, not by spec.suspend.
+var fluxOperatorKinds = map[string]FluxKindEntry{
+	"fluxinstance":             {GVR: schema.GroupVersionResource{Group: FluxOperatorGroup, Version: "v1", Resource: "fluxinstances"}, Kind: "FluxInstance"},
+	"resourceset":              {GVR: schema.GroupVersionResource{Group: FluxOperatorGroup, Version: "v1", Resource: "resourcesets"}, Kind: "ResourceSet"},
+	"resourcesetinputprovider": {GVR: schema.GroupVersionResource{Group: FluxOperatorGroup, Version: "v1", Resource: "resourcesetinputproviders"}, Kind: "ResourceSetInputProvider"},
+}
+
+// FluxKinds returns the kinds Flux's own controllers reconcile, in
+// deterministic order.
 func FluxKinds() []FluxKindEntry {
 	out := make([]FluxKindEntry, 0, len(fluxKinds))
 	for _, entry := range fluxKinds {
@@ -284,25 +299,24 @@ func (e FluxKindEntry) Served(resolve FluxGVRResolver) FluxKindEntry {
 	return e
 }
 
-// ResolveFluxKind resolves any form (singular, plural, any case) to FluxKindEntry.
+// ResolveFluxKind resolves any form (singular, plural, any case) of a Flux or
+// Flux Operator kind to FluxKindEntry.
 func ResolveFluxKind(kind string) (FluxKindEntry, error) {
 	k := strings.ToLower(kind)
-
-	// Direct match on singular key
-	if entry, ok := fluxKinds[k]; ok {
-		return entry, nil
-	}
-
-	// Match on plural resource name or canonical Kind (case-insensitive)
-	for _, entry := range fluxKinds {
-		if strings.ToLower(entry.GVR.Resource) == k || strings.ToLower(entry.Kind) == k {
+	supported := make([]string, 0, len(fluxKinds)+len(fluxOperatorKinds))
+	for _, kinds := range []map[string]FluxKindEntry{fluxKinds, fluxOperatorKinds} {
+		// Direct match on singular key
+		if entry, ok := kinds[k]; ok {
 			return entry, nil
 		}
-	}
 
-	supported := make([]string, 0, len(fluxKinds))
-	for k := range fluxKinds {
-		supported = append(supported, k)
+		// Match on plural resource name or canonical Kind (case-insensitive)
+		for key, entry := range kinds {
+			if strings.ToLower(entry.GVR.Resource) == k || strings.ToLower(entry.Kind) == k {
+				return entry, nil
+			}
+			supported = append(supported, key)
+		}
 	}
 	sort.Strings(supported)
 	return FluxKindEntry{}, fmt.Errorf("unknown FluxCD kind %q: supported kinds are %s", kind, strings.Join(supported, ", "))
@@ -1768,6 +1782,9 @@ func ReconcileFlux(ctx context.Context, dynClient dynamic.Interface, entry FluxK
 	if err := assertNotTerminating(obj, "FluxCD "+entry.Kind, namespace, name); err != nil {
 		return OperationResult{}, err
 	}
+	if entry.GVR.Group == FluxOperatorGroup && FluxOperatorReconcileDisabled(obj) {
+		return OperationResult{}, fmt.Errorf("FluxCD %s %s/%s is suspended; resume it to reconcile: %w", entry.Kind, namespace, name, ErrResourceSuspended)
+	}
 
 	timestamp := time.Now().Format(time.RFC3339Nano)
 	if err := mergePatch(ctx, dynClient, entry.GVR, namespace, name, FluxReconcilePatch(timestamp)); err != nil {
@@ -1788,7 +1805,21 @@ func ReconcileFlux(ctx context.Context, dynClient dynamic.Interface, entry FluxK
 	}, nil
 }
 
-// SetFluxSuspend sets the suspend field on a FluxCD resource.
+// fluxSuspendPatch pauses or resumes the way the kind's controller reads it:
+// spec.suspend for Flux, and for Flux Operator the annotation its own CLI
+// writes.
+func fluxSuspendPatch(entry FluxKindEntry, suspend bool) map[string]any {
+	if entry.GVR.Group != FluxOperatorGroup {
+		return map[string]any{"spec": map[string]any{"suspend": suspend}}
+	}
+	value := "enabled"
+	if suspend {
+		value = "disabled"
+	}
+	return map[string]any{"metadata": map[string]any{"annotations": map[string]string{fluxOperatorReconcileAnnotation: value}}}
+}
+
+// SetFluxSuspend suspends or resumes a Flux or Flux Operator resource.
 func SetFluxSuspend(ctx context.Context, dynClient dynamic.Interface, entry FluxKindEntry, namespace, name string, suspend bool) (OperationResult, error) {
 	obj, err := dynClient.Resource(entry.GVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 	err = ClassifyPermissionError(err, "get", entry.GVR, namespace, name)
@@ -1802,13 +1833,7 @@ func SetFluxSuspend(ctx context.Context, dynClient dynamic.Interface, entry Flux
 		return OperationResult{}, err
 	}
 
-	patch := map[string]any{
-		"spec": map[string]any{
-			"suspend": suspend,
-		},
-	}
-
-	if err := mergePatch(ctx, dynClient, entry.GVR, namespace, name, patch); err != nil {
+	if err := mergePatch(ctx, dynClient, entry.GVR, namespace, name, fluxSuspendPatch(entry, suspend)); err != nil {
 		if apierrors.IsNotFound(err) {
 			return OperationResult{}, fmt.Errorf("FluxCD %s %s/%s not found: %w", entry.Kind, namespace, name, err)
 		}

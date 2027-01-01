@@ -86,12 +86,14 @@ func FluxSourceReferences(root *unstructured.Unstructured) []FluxSourceRef {
 // entry names an object of the root's own kind and API group, the only
 // targets Flux accepts there, in the root's namespace unless the entry names
 // another. An entry without a name, or naming the root itself, names nothing.
+// A ResourceSet's entry can name an object of any kind, by its full identity.
 func FluxDependsOn(root *unstructured.Unstructured) []resourceid.Ref {
 	if root == nil {
 		return nil
 	}
 	kind := resourceid.GroupKind{Group: resourceid.GroupFromAPIVersion(root.GetAPIVersion()), Kind: root.GetKind()}
-	if kind != fluxKustomizationKind && kind != fluxHelmReleaseKind {
+	anyKind := kind == resourceid.GroupKind{Group: FluxOperatorGroup, Kind: "ResourceSet"}
+	if kind != fluxKustomizationKind && kind != fluxHelmReleaseKind && !anyKind {
 		return nil
 	}
 	entries, _, _ := unstructured.NestedSlice(root.Object, "spec", "dependsOn")
@@ -105,13 +107,19 @@ func FluxDependsOn(root *unstructured.Unstructured) []resourceid.Ref {
 		if name == "" {
 			continue
 		}
-		if namespace == "" {
+		target := kind
+		if anyKind {
+			target = resourceid.GroupKind{Group: resourceid.GroupFromAPIVersion(StringValue(dep["apiVersion"])), Kind: StringValue(dep["kind"])}
+			if target.Kind == "" {
+				continue
+			}
+		} else if namespace == "" {
 			namespace = root.GetNamespace()
 		}
-		if namespace == root.GetNamespace() && name == root.GetName() {
+		if target == kind && namespace == root.GetNamespace() && name == root.GetName() {
 			continue
 		}
-		refs = append(refs, resourceid.NewRef(kind.Group, kind.Kind, namespace, name))
+		refs = append(refs, resourceid.NewRef(target.Group, target.Kind, namespace, name))
 	}
 	return refs
 }

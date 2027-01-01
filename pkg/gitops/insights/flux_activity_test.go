@@ -133,3 +133,49 @@ func TestFluxActivityKeepsEventsWithoutHistory(t *testing.T) {
 		t.Fatalf("rows = %+v", rows)
 	}
 }
+
+func resourceSet(status map[string]any) *unstructured.Unstructured {
+	root := fluxKustomization(status)
+	root.SetAPIVersion("fluxcd.controlplane.io/v1")
+	root.SetKind("ResourceSet")
+	return root
+}
+
+func TestFluxActivityResourceSetRowsNameTheDigestAndCounts(t *testing.T) {
+	const digest = "sha256:3360f96f72cd3ecc184d41935b4f8e2be97c9cf43b92b4d1a66a8a220d4bac71"
+	rows := BuildFluxActivity(resourceSet(map[string]any{"history": []any{
+		map[string]any{"digest": digest, "lastReconciled": "2026-11-10T11:00:00Z", "lastReconciledStatus": "ReconciliationSucceeded",
+			"metadata": map[string]any{"inputs": "1", "resources": "5"}},
+		map[string]any{"digest": digest, "lastReconciled": "2026-11-10T10:00:00Z", "lastReconciledStatus": "ReconciliationFailed",
+			"metadata": map[string]any{"inputs": "2", "resources": "1"}},
+		map[string]any{"digest": "short", "lastReconciled": "2026-11-10T09:00:00Z", "lastReconciledStatus": "BuildFailed"},
+	}}), nil)
+	if len(rows) != 3 {
+		t.Fatalf("rows = %+v", rows)
+	}
+	for i, want := range []HistoryItem{
+		{ID: digest, Revision: "sha256:3360f96f72cd", Phase: "Applied", Message: "1 input · 5 resources"},
+		{ID: digest, Revision: "sha256:3360f96f72cd", Phase: "Failed", Message: "ReconciliationFailed · 2 inputs · 1 resource"},
+		{ID: "short", Revision: "short", Phase: "Failed", Message: "BuildFailed"},
+	} {
+		if got := rows[i]; got.ID != want.ID || got.Revision != want.Revision || got.Phase != want.Phase || got.Message != want.Message {
+			t.Errorf("row %d = %+v, want %+v", i, got, want)
+		}
+	}
+}
+
+func TestResourceSetSummaryAndBuildFailure(t *testing.T) {
+	root := resourceSet(map[string]any{
+		"lastAppliedRevision": "sha256:abc",
+		"conditions":          []any{map[string]any{"type": "Ready", "status": "False", "reason": "BuildFailed", "message": "no such key"}},
+	})
+	root.SetAnnotations(map[string]string{"fluxcd.controlplane.io/reconcile": "disabled"})
+	got := Build(root, nil, nil)
+	if got.Summary.AppliedRevision != "sha256:abc" || got.Summary.AutoSyncMode != "Suspended" {
+		t.Errorf("summary = %+v", got.Summary)
+	}
+	// A ResourceSet has no source path to check.
+	if len(got.Issues) != 1 || got.Issues[0].Action != "Check the ResourceSet's templates and the inputs they read." {
+		t.Errorf("issues = %+v", got.Issues)
+	}
+}

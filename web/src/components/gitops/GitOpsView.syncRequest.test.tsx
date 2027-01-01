@@ -136,7 +136,7 @@ afterEach(async () => {
 
 async function renderView(path: string) {
   if (path === '/gitops') {
-    client.setQueryData(['gitops-rows-main', [], 0], { coverageStatus: 'complete', rows: [normalizeArgoApplication(app)] })
+    client.setQueryData(['gitops-rows-main', [], 0, false], { coverageStatus: 'complete', rows: [normalizeArgoApplication(app)] })
   }
   await act(async () => root.render(
     <MemoryRouter key={path} initialEntries={[path]}>
@@ -327,7 +327,7 @@ async function replaceTableApplication(syncOptions: string[], automated = false)
     spec: { ...app.spec, syncPolicy: { syncOptions, ...(automated ? { automated: {} } : {}) } },
   }
   await act(async () => {
-    client.setQueryData(['gitops-rows-main', [], 0], { coverageStatus: 'complete', rows: [normalizeArgoApplication(replacement)] })
+    client.setQueryData(['gitops-rows-main', [], 0, false], { coverageStatus: 'complete', rows: [normalizeArgoApplication(replacement)] })
   })
   await settle()
 }
@@ -361,7 +361,7 @@ it('closes the table sync dialog when its selected row disappears and keeps it c
   await click(button('Open sync'))
   expect(document.querySelector('[role="dialog"]')).not.toBeNull()
   await act(async () => {
-    client.setQueryData(['gitops-rows-main', [], 0], { coverageStatus: 'complete', rows: [] })
+    client.setQueryData(['gitops-rows-main', [], 0, false], { coverageStatus: 'complete', rows: [] })
   })
   await settle()
   await replaceTableApplication(APP_OPTIONS)

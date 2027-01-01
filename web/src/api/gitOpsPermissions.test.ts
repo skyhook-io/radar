@@ -16,6 +16,9 @@ describe('GitOps action permission states', () => {
     expect(isGitOpsActionTarget('kustomizations', 'source.toolkit.fluxcd.io')).toBe(false)
     expect(isGitOpsActionTarget('helmreleases', 'source.toolkit.fluxcd.io')).toBe(false)
     expect(isGitOpsActionTarget('alerts', 'notification.toolkit.fluxcd.io')).toBe(true)
+    expect(isGitOpsActionTarget('resourcesets', 'fluxcd.controlplane.io')).toBe(true)
+    expect(isGitOpsActionTarget('resourcesets', 'vendor.io')).toBe(false)
+    expect(isGitOpsActionTarget('fluxreports', 'fluxcd.controlplane.io')).toBe(false)
   })
   it('retains known permissions during errors and treats review uncertainty as unknown', () => {
     const data = { actions: { sync: { allowed: true }, refresh: { reason: "Couldn't check your permissions — retrying" } } }

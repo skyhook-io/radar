@@ -17,6 +17,7 @@ import { sveltosLevel } from '@skyhook-io/k8s-ui/components/gitops/sveltos-displ
 import { SVELTOS_CONFIG_GROUP } from '@skyhook-io/k8s-ui/components/resources/resource-utils-sveltos'
 import type { SveltosDeliveryRollup } from '@skyhook-io/k8s-ui/types/sveltos'
 import { getArgoApplicationStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils-argo'
+import { FLUX_OPERATOR_GROUP, getFluxOperatorStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils-flux-operator'
 import { getFluxHelmReleaseStatus, getKustomizationStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils-flux'
 import type { AuditCardVulnerabilities } from '@skyhook-io/k8s-ui'
 import { cnpgReadyInstances, pluralize, type CNPGFleetRow } from '@skyhook-io/k8s-ui'
@@ -404,7 +405,8 @@ function ObservedHelmCard({ releases, onNavigate }: { releases: ObservedHelmRele
 // Ready says nothing about what the object now asks for.
 function fluxObservedStatus<T extends { level: string; text: string }>(obj: any, status: T): T | { text: string; level: 'unknown' } {
   const generation = obj?.metadata?.generation
-  const observed = obj?.status?.observedGeneration
+  // Flux Operator records it only on the condition.
+  const observed = obj?.status?.observedGeneration ?? obj?.status?.conditions?.find((c: any) => c.type === 'Ready')?.observedGeneration
   if (!obj?.spec?.suspend && typeof generation === 'number' && (typeof observed !== 'number' || observed < generation) && status.level === 'healthy') {
     return { ...status, text: 'Not yet reconciled', level: 'unknown' }
   }
@@ -463,17 +465,21 @@ function useGitOpsSource(
 }
 
 export function GitOpsCard({ data, namespaces, apiResources, showWhenAbsent, onNavigate }: { data: DashboardResponse; namespaces: string[]; apiResources?: APIResource[]; showWhenAbsent?: boolean; onNavigate: () => void }) {
+  // The GitOps page this card opens lists ResourceSets only on a Radar that serves them.
+  const { support: resourceSetSupport } = useRadarFeature('resourceSetGitOps')
   const sources = [
     useGitOpsSource(apiResources, namespaces, 'argocd', 'applications', 'argoproj.io', 'application', a => ({
       ...getArgoApplicationStatus(a), sync: a.status?.sync?.status,
     })),
     useGitOpsSource(apiResources, namespaces, 'fluxcd', 'kustomizations', 'kustomize.toolkit.fluxcd.io', 'Kustomization', k => fluxObservedStatus(k, getKustomizationStatus(k))),
     useGitOpsSource(apiResources, namespaces, 'fluxcd', 'helmreleases', 'helm.toolkit.fluxcd.io', 'HelmRelease', h => fluxObservedStatus(h, getFluxHelmReleaseStatus(h))),
+    useGitOpsSource(resourceSetSupport === 'supported' ? apiResources : undefined, namespaces, 'fluxcd', 'resourcesets', FLUX_OPERATOR_GROUP, 'ResourceSet', r => fluxObservedStatus(r, getFluxOperatorStatus(r))),
     useGitOpsSource(apiResources, namespaces, 'sveltos', 'clusterprofiles', SVELTOS_CONFIG_GROUP, 'profile', profileStatus),
     useGitOpsSource(apiResources, namespaces, 'sveltos', 'profiles', SVELTOS_CONFIG_GROUP, 'profile', profileStatus),
   ].filter(s => s.enabled)
   if (!sources.length) {
-    if (!showWhenAbsent || !apiResources) return null
+    const checkingResourceSets = resourceSetSupport === 'unknown' && has(apiResources, FLUX_OPERATOR_GROUP, 'resourcesets')
+    if (!showWhenAbsent || !apiResources || checkingResourceSets) return null
     return (
       <HomeCard title="GitOps" art="gitops" tone="quiet" status="Not found" calm calmText="No Argo CD, Flux or Sveltos in this cluster. When you install one, its sync or delivery status appears here." onNavigate={onNavigate} />
     )

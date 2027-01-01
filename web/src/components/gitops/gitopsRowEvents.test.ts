@@ -15,6 +15,8 @@ describe('changesGitOpsRow', () => {
     expect(changesGitOpsRow('ApplicationSet', 'argoproj.io')).toBe(true)
     expect(changesGitOpsRow('Kustomization', 'kustomize.toolkit.fluxcd.io')).toBe(true)
     expect(changesGitOpsRow('HelmRelease', 'helm.toolkit.fluxcd.io')).toBe(true)
+    expect(changesGitOpsRow('ResourceSet', 'fluxcd.controlplane.io')).toBe(true)
+    expect(changesGitOpsRow('FluxInstance', 'fluxcd.controlplane.io')).toBe(false)
   })
 
   it('tracks profile results and counts only in the right groups', () => {
@@ -51,6 +53,8 @@ describe('isGitOpsCountGroup', () => {
     for (const group of ['argoproj.io', 'source.toolkit.fluxcd.io', 'kustomize.toolkit.fluxcd.io', 'helm.toolkit.fluxcd.io', 'notification.toolkit.fluxcd.io']) {
       expect(isGitOpsCountGroup(group)).toBe(true)
     }
+    expect(isGitOpsCountGroup('fluxcd.controlplane.io', 'ResourceSet')).toBe(true)
+    expect(isGitOpsCountGroup('fluxcd.controlplane.io', 'FluxReport')).toBe(false)
     expect(isGitOpsCountGroup('apps')).toBe(false)
     expect(isGitOpsCountGroup('')).toBe(false)
     expect(isGitOpsCountGroup(undefined)).toBe(false)

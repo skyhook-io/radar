@@ -405,18 +405,21 @@ func (b *Builder) Build(ctx context.Context, kind, namespace, name, group string
 			// render Healthy uniformly.
 			// One source can feed several generators under different aliases.
 			priorAlias, _ := nodes[id].Data["alias"].(string)
-			sync, health := "", ""
-			if obj != nil {
+			// A ResourceSet can depend on any kind, whose state Flux conditions
+			// don't describe: that one keeps Radar's own estimate.
+			sync, health, source := "", "", HealthSource("")
+			hasFluxStatus := obj != nil && (strings.HasSuffix(apiGroup(obj), ".fluxcd.io") || apiGroup(obj) == gitops.FluxOperatorGroup)
+			if hasFluxStatus {
 				s := rootStatus(obj, ToolFluxCD)
-				sync, health = s.Sync, s.Health
+				sync, health, source = s.Sync, s.Health, HealthSourceController
 			}
 			if live, ok := findTopoNode(topoByRef, res.Ref); ok {
-				nodes[id] = mergeData(enrichNodeFromObject(nodeFromTopology(live, res.Ref, RoleDeclared, tool, sync, health, HealthSourceController), obj), res.Data)
+				nodes[id] = mergeData(enrichNodeFromObject(nodeFromTopology(live, res.Ref, RoleDeclared, tool, sync, health, source), obj), res.Data)
 			} else if _, exists := nodes[id]; !exists {
-				nodes[id] = mergeData(enrichNodeFromObject(syntheticNode(res.Ref, RoleDeclared, tool, sync, health, HealthSourceController), obj), res.Data)
+				nodes[id] = mergeData(enrichNodeFromObject(syntheticNode(res.Ref, RoleDeclared, tool, sync, health, source), obj), res.Data)
 			} else {
 				node := nodes[id]
-				if obj != nil {
+				if hasFluxStatus {
 					node.Sync, node.Health = sync, health
 					node.HealthSource = healthSourceFor(health, HealthSourceController)
 					node.TopologyStatus = healthToTopology(health)
@@ -450,7 +453,7 @@ func (b *Builder) Build(ctx context.Context, kind, namespace, name, group string
 		if len(traversalRoots) == 0 {
 			traversalRoots = append(traversalRoots, rootRef)
 		}
-		generatedWarnings, omittedByReadCheck = b.addGenerated(ctx, view, traversalRoots, nodes, edges, tool, topoByRef, topoByID, podGroups, omittedByReadCheck)
+		generatedWarnings, omittedByReadCheck = b.addGenerated(ctx, view, traversalRoots, identity(rootRef).GroupKind() == ownership.FluxResourceSet, nodes, edges, tool, topoByRef, topoByID, podGroups, omittedByReadCheck)
 	}
 
 	hasParent := map[string]bool{}

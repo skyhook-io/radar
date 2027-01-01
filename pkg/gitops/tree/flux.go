@@ -37,6 +37,10 @@ func fluxRelatedResources(root *unstructured.Unstructured) []relatedResource {
 		})
 	}
 
+	for _, provider := range resourceSetInputProviders(root) {
+		out = append(out, relatedResource{Ref: provider, Type: EdgeSource, Data: map[string]any{"relationship": "inputs"}})
+	}
+
 	for _, dep := range gitops.FluxDependsOn(root) {
 		out = append(out, relatedResource{
 			Ref:  ResourceRef{Group: dep.Group, Kind: dep.Kind, Namespace: dep.Namespace, Name: dep.Name},
@@ -46,6 +50,24 @@ func fluxRelatedResources(root *unstructured.Unstructured) []relatedResource {
 	}
 
 	return out
+}
+
+// resourceSetInputProviders lists the providers a ResourceSet names in
+// spec.inputsFrom, always in its own namespace. An entry selecting providers by
+// label names none.
+func resourceSetInputProviders(root *unstructured.Unstructured) []ResourceRef {
+	if apiGroup(root) != gitops.FluxOperatorGroup || root.GetKind() != "ResourceSet" {
+		return nil
+	}
+	entries, _, _ := unstructured.NestedSlice(root.Object, "spec", "inputsFrom")
+	var refs []ResourceRef
+	for _, entry := range entries {
+		m, _ := entry.(map[string]any)
+		if name := gitops.StringValue(m["name"]); name != "" {
+			refs = append(refs, ResourceRef{Group: gitops.FluxOperatorGroup, Kind: "ResourceSetInputProvider", Namespace: root.GetNamespace(), Name: name})
+		}
+	}
+	return refs
 }
 
 // fluxHelmReleaseManaged returns the live resources stamped with this

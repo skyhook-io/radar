@@ -241,6 +241,22 @@ describe('work in flight', () => {
     expect(edges.find((e) => e.id === 'hr->web')?.data?.flowing).toBe(true)
   })
 
+  it('folds what the root manages, never what it depends on', () => {
+    const configMap = (id: string, extras = {}) => child(id, { ref: { kind: 'ConfigMap', name: id, namespace: 'shop' }, ...extras })
+    const tree = {
+      root,
+      nodes: [root, configMap('a'), configMap('b'), configMap('settings', { dependency: true })],
+      edges: [
+        { source: 'root', target: 'a', type: 'owns' as const },
+        { source: 'root', target: 'b', type: 'owns' as const },
+        { source: 'root', target: 'settings', type: 'dependsOn' as const },
+      ],
+    }
+    const { nodes, edges } = buildFlowGraph(tree, 'compact', '')
+    expect(nodes.map((n) => n.id).sort()).toEqual(['root', 'root/compact/ConfigMap', 'settings'])
+    expect(edges.map((e) => e.data?.type).sort()).toEqual(['dependsOn', 'owns'])
+  })
+
   it('keeps many marching edges still', () => {
     const working = { ...root, data: { inFlight: { since: new Date().toISOString() } } }
     const children = Array.from({ length: 61 }, (_, i) => child(`d${i}`))

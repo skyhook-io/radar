@@ -1159,7 +1159,7 @@ func isTransientCRDCondition(u *unstructured.Unstructured, reason string) bool {
 	if conditions.IsSuspended(u) {
 		return true
 	}
-	if gitops.ArtifactGeneratorPaused(u) {
+	if gitops.ArtifactGeneratorPaused(u) || gitops.FluxSuspended(u) {
 		return true
 	}
 	// observedGeneration lags generation → controller hasn't caught up yet.

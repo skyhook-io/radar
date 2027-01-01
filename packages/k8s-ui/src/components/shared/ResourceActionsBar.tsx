@@ -48,6 +48,8 @@ import { deriveResourceActionId, resolveReviewedActionMode } from '../../utils/r
 import { getGitOpsTool } from '../gitops/detail-helpers'
 import { apiVersionToGroup } from '../../utils/navigation'
 import { isApiGroup } from '../resources/resource-utils-cnpg'
+import { parseGoDuration } from '../resources/resource-utils-rook'
+import { FLUX_OPERATOR_GROUP, hasFluxOperatorActions, isFluxOperatorPaused } from '../resources/resource-utils-flux-operator'
 import { isArgoRolloutResource } from '../../utils/workload-rollout'
 import { isCoreBatchJob, supportsWorkloadLogAction } from '../../utils/api-resources'
 import { formatRelativeAgeTime } from '../../utils/format'
@@ -301,7 +303,8 @@ export function ResourceActionsBar({
   renderPodDebug, podDebugAction, podEvictAction, kueueWorkloadAction, integrationActions,
 }: ResourceActionsBarProps) {
   const kind = resource.kind.toLowerCase()
-  const isFluxAction = FLUX_ACTION_KINDS.has(kind) && getGitOpsTool(kind, apiVersionToGroup(data?.apiVersion)) === 'flux'
+  const dataGroup = apiVersionToGroup(data?.apiVersion)
+  const isFluxAction = (FLUX_ACTION_KINDS.has(kind) && getGitOpsTool(kind, dataGroup) === 'flux') || hasFluxOperatorActions(kind, dataGroup)
   const coreBatchJob = isCoreBatchJob(kind, resource.group)
   const supportsWorkloadActions = ['deployments', 'statefulsets', 'daemonsets'].includes(kind) ||
     (kind === 'rollouts' && isArgoRolloutResource(data))
@@ -1288,13 +1291,19 @@ function FluxActions({ disabledReasons, resource, data, onReconcile, isReconcili
   onResume?: (params: { kind: string; namespace: string; name: string }) => void; isResuming?: boolean
 }) {
   const descriptionId = useId()
-  const isSuspended = data?.spec?.suspend === true
+  const isFluxOperator = isApiGroup(data?.apiVersion, FLUX_OPERATOR_GROUP)
+  const isSuspended = isFluxOperator ? isFluxOperatorPaused(data) : data?.spec?.suspend === true
+  // One schedule without a window makes Flux Operator run every request.
+  const schedule: any[] = (isFluxOperator && data?.spec?.schedule) || []
+  const reconcileHint = schedule.length > 0 && schedule.every((s) => parseGoDuration(s?.window))
+    ? 'Trigger reconciliation. Flux Operator skips it outside the schedule windows'
+    : 'Trigger reconciliation'
   const hasSource = resource.kind === 'kustomizations' || resource.kind === 'helmreleases'
 
   return (
     <>
       {onReconcile && (
-        <Tooltip preserveWords content={disabledReasons?.reconcile || (isSuspended ? 'Cannot reconcile while suspended' : 'Trigger reconciliation')} delay={150}>
+        <Tooltip preserveWords content={disabledReasons?.reconcile || (isSuspended ? 'Cannot reconcile while suspended' : reconcileHint)} delay={150}>
           {disabledReasons?.reconcile && <span id={`${descriptionId}-reconcile`} className="sr-only">{disabledReasons.reconcile}</span>}
           <button
             onClick={() => !isSuspended && !disabledReasons?.reconcile && onReconcile({

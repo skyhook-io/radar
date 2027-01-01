@@ -3,6 +3,7 @@ import type { GitOpsChange, GitOpsInsightRef, GitOpsIssue } from '../../types/gi
 import type { GitOpsResourceTree } from '../../types/gitops-tree'
 import { formatCompactAge } from '../../utils/format'
 import { apiVersionToGroup } from '../../utils/navigation'
+import { FLUX_OPERATOR_GROUP, isFluxOperatorPaused } from '../resources/resource-utils-flux-operator'
 
 // =============================================================================
 // Shared helpers used by both per-cluster Radar's GitOps detail view (OSS
@@ -164,6 +165,7 @@ const FLUX_KIND_GROUPS: Readonly<Record<string, string | undefined>> = {
   kustomizations: 'kustomize.toolkit.fluxcd.io',
   helmreleases: 'helm.toolkit.fluxcd.io',
   alerts: 'notification.toolkit.fluxcd.io',
+  resourcesets: FLUX_OPERATOR_GROUP,
 }
 const ARGO_CD_KINDS = new Set(['applications', 'applicationsets', 'appprojects'])
 
@@ -195,9 +197,12 @@ export function getGitOpsResourceStatus(kind: string, resource: any): GitOpsStat
   }
   if (tool === 'argo') return null
   const conditions = (resource?.status?.conditions ?? []) as FluxCondition[]
-  return fluxConditionsToGitOpsStatus(conditions, resource?.spec?.suspend === true, {
+  // Flux Operator pauses by annotation, and records the generation it acted on
+  // only on the condition.
+  const operator = group === FLUX_OPERATOR_GROUP
+  return fluxConditionsToGitOpsStatus(conditions, operator ? isFluxOperatorPaused(resource) : resource?.spec?.suspend === true, {
     generation: resource?.metadata?.generation,
-    observedGeneration: resource?.status?.observedGeneration,
+    observedGeneration: operator ? conditions.find(c => c.type === 'Ready')?.observedGeneration : resource?.status?.observedGeneration,
   })
 }
 

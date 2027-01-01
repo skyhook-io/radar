@@ -34,7 +34,10 @@ func identity(ref ResourceRef) resourceid.Ref {
 	return resourceid.NewRef(ref.Group, ref.Kind, ref.Namespace, ref.Name)
 }
 
-func (b *Builder) addGenerated(ctx context.Context, view *ownership.View, roots []ResourceRef, nodes map[string]Node, edges map[string]Edge, tool Tool, topoByRef, topoByID, podGroups map[string]topology.Node, omitted bool) ([]string, bool) {
+// managersAreLeaves keeps every GitOps object the tree reaches a leaf, for the
+// tree of a ResourceSet: with an app per tenant, following each one's list
+// would draw the whole cluster. Each opens its own page instead.
+func (b *Builder) addGenerated(ctx context.Context, view *ownership.View, roots []ResourceRef, managersAreLeaves bool, nodes map[string]Node, edges map[string]Edge, tool Tool, topoByRef, topoByID, podGroups map[string]topology.Node, omitted bool) ([]string, bool) {
 	index := topology.IndexByResource(b.topo)
 	queue := append([]ResourceRef(nil), roots...)
 	slices.SortFunc(queue, func(a, b ResourceRef) int { return strings.Compare(identity(a).String(), identity(b).String()) })
@@ -132,6 +135,9 @@ func (b *Builder) addGenerated(ctx context.Context, view *ownership.View, roots 
 			break
 		}
 		seen[key] = true
+		if managersAreLeaves && ownership.IsRecordingManager(key.GroupKind()) {
+			continue
+		}
 		children := view.Children(key)
 		if (ownershipReadFailed(children.Subject) || hasOwnershipReadFailure(children.Gaps)) && b.canEmit(ref) {
 			incomplete = true

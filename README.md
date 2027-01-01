@@ -425,7 +425,7 @@ Monitor, diagnose, and manage FluxCD, ArgoCD and Sveltos resources in one place.
 </p>
 
 - Fleet view + per-app detail page for **ArgoCD** (`Application`, `ApplicationSet`, `AppProject`) and **FluxCD** (`GitRepository`, `OCIRepository`, `HelmRepository`, `Bucket`, `ExternalArtifact`, `ArtifactGenerator`, `Kustomization`, `HelmRelease`, `Alert`)
-- **Flux Operator** — a Flux card on the GitOps page (version, controllers, reconciler counts from `FluxReport`) and views for `FluxInstance`, `FluxReport`, `ResourceSet`, `ResourceSetInputProvider`
+- **Flux Operator** — a Flux card on the GitOps page (version, controllers, reconciler counts from `FluxReport`), rows and a resource tree for each `ResourceSet`, and views for `FluxInstance`, `FluxReport`, `ResourceSet`, `ResourceSetInputProvider`
 - **[Sveltos](docs/integrations.md#sveltos)** — open a `ClusterProfile` or `Profile` to see the delivery result on each target cluster and why one failed or is held up. Preview dry runs, and pause or resume a profile. A **Clusters** list shows the clusters Sveltos manages and which ones have problems
 - **Diagnosis** — field-level drift, recent events per resource, stuck-drift-loop detection, parsed operation failures, one-click remediation
 - Sync, suspend, resume, reconcile, and rollback from the UI or through MCP

@@ -26,6 +26,12 @@ func buildFluxActivityWithAccess(root *unstructured.Unstructured, resolver Resol
 		if e.Status != "ReconciliationSucceeded" {
 			row.Phase, row.Message = "Failed", e.Status
 		}
+		if e.Revision == "" && root.GetKind() == "ResourceSet" {
+			row.Revision = shortDigest(e.Digest)
+			if e.Inputs != "" && e.Resources != "" {
+				row.Message = strings.TrimPrefix(row.Message+" · "+countOf(e.Inputs, "input")+" · "+countOf(e.Resources, "resource"), " · ")
+			}
+		}
 		rows = append(rows, row)
 	}
 	for _, e := range gitops.FluxHelmHistory(root) {
@@ -82,6 +88,23 @@ func buildFluxActivityWithAccess(root *unstructured.Unstructured, resolver Resol
 		}
 	}
 	return rows, eventsStatus
+}
+
+// shortDigest cuts "sha256:<hex>" to the 12 characters people compare; the
+// item's ID keeps the whole value.
+func shortDigest(digest string) string {
+	algorithm, hex, ok := strings.Cut(digest, ":")
+	if !ok || len(hex) <= 12 {
+		return digest
+	}
+	return algorithm + ":" + hex[:12]
+}
+
+func countOf(n, noun string) string {
+	if n == "1" {
+		return n + " " + noun
+	}
+	return n + " " + noun + "s"
 }
 
 func capitalize(s string) string {

@@ -560,7 +560,7 @@ function compactInfra(tree: GitOpsResourceTree, expandedGroups?: Set<string>): G
 
   const groups = new Map<string, GitOpsTreeNode[]>()
   for (const node of tree.nodes) {
-    if (node.id === tree.root.id || node.role === 'group' || !COMPACT_INFRA_KINDS.has(node.ref.kind)) continue
+    if (node.id === tree.root.id || node.role === 'group' || node.dependency || !COMPACT_INFRA_KINDS.has(node.ref.kind)) continue
     if ((children.get(node.id) ?? []).length > 0) continue
     const p = parent.get(node.id)
     if (!p) continue

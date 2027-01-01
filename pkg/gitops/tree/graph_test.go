@@ -31,6 +31,8 @@ func TestClassifyGitOpsKind(t *testing.T) {
 		{"argo AppProject", mk("argoproj.io/v1alpha1", "AppProject"), "argocd", "AppProject"},
 		{"flux Kustomization", mk("kustomize.toolkit.fluxcd.io/v1", "Kustomization"), "fluxcd", "Kustomization"},
 		{"flux HelmRelease", mk("helm.toolkit.fluxcd.io/v2", "HelmRelease"), "fluxcd", "HelmRelease"},
+		{"flux operator ResourceSet", mk("fluxcd.controlplane.io/v1", "ResourceSet"), "fluxcd", "ResourceSet"},
+		{"flux operator FluxInstance (not portal)", mk("fluxcd.controlplane.io/v1", "FluxInstance"), "", ""},
 		// Flux source CRs are NOT portals — they have no downstream tree and
 		// the standard resource drawer renders their spec/status cleanly.
 		// Routing them to a GitOps detail page yielded a degenerate one-node view.

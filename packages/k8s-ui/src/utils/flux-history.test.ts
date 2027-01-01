@@ -26,6 +26,19 @@ describe('Flux history', () => {
     expect(getFluxLastApply(kustomization([{ lastReconciled: '2026-10-30T12:00:00Z' }]))?.succeeded).toBe(false)
   })
 
+  it('reads a ResourceSet the same way', () => {
+    const set = {
+      apiVersion: 'fluxcd.controlplane.io/v1', kind: 'ResourceSet',
+      status: {
+        history: [{ lastReconciled: '2026-10-30T12:05:00Z', lastReconciledStatus: 'ReconciliationSucceeded' }],
+        conditions: [{ type: 'Ready', lastTransitionTime: '2026-10-29T00:00:00Z' }],
+      },
+    }
+    expect(getFluxLastApply(set)).toEqual({ time: '2026-10-30T12:05:00Z', succeeded: true })
+    expect(getFluxLastStatusChange(set)).toBe('2026-10-29T00:00:00Z')
+    expect(getFluxLastApply({ ...set, apiVersion: 'example.com/v1' })).toBeUndefined()
+  })
+
   it('never infers apply time from a request marker or a condition', () => {
     expect(getFluxLastApply(kustomization())).toBeUndefined()
     expect(getFluxLastApply(kustomization([{ lastReconciled: '2026-02-30T00:00:00Z' }, { lastReconciled: '0001-01-01T00:00:00Z' }]))).toBeUndefined()

@@ -620,3 +620,11 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     expect(withoutWave.textContent).toContain('Job migrate-pre is Degraded')
   })
 })
+
+it.each([
+  ['Kustomization', 'flux diff kustomization demo'],
+  ['ResourceSet', 'flux-operator build resourceset -f <file> | kubectl diff --server-side'],
+])('names the command that diffs a %s', async (kind, command) => {
+  const container = await mount(<GitOpsChangesView insight={makeInsight({ summary: { tool: 'fluxcd', kind }, changes: [makeChange()] })} />)
+  expect(container.textContent).toContain(command)
+})

@@ -1599,7 +1599,7 @@ export function buildRowActionItems(
     return items
   }
 
-  // Flux (Kustomization / HelmRelease)
+  // Flux (Kustomization / HelmRelease / ResourceSet)
   if (row.tool !== 'flux') return items
   items.push({
     key: 'reconcile',
@@ -1610,15 +1610,18 @@ export function buildRowActionItems(
     disabledReason: terminating ? terminatingReason : suspended ? suspendedReason : undefined,
     pending: isPending('reconcile'),
   })
-  items.push({
-    key: 'sync-with-source',
-    label: 'Reconcile with source',
-    icon: RotateCw,
-    onClick: () => onAction(row, 'sync-with-source'),
-    disabled: suspended || terminating,
-    disabledReason: terminating ? terminatingReason : suspended ? suspendedReason : undefined,
-    pending: isPending('sync-with-source'),
-  })
+  // A ResourceSet has no Flux source to fetch first.
+  if (row.kindName !== 'resourcesets') {
+    items.push({
+      key: 'sync-with-source',
+      label: 'Reconcile with source',
+      icon: RotateCw,
+      onClick: () => onAction(row, 'sync-with-source'),
+      disabled: suspended || terminating,
+      disabledReason: terminating ? terminatingReason : suspended ? suspendedReason : undefined,
+      pending: isPending('sync-with-source'),
+    })
+  }
   if (suspended) {
     items.push({
       key: 'resume',
@@ -2359,6 +2362,44 @@ export function normalizeFluxKustomization(resource: any, fluxSourceUrls?: Map<s
     lastSync: lastApply?.time ?? getFluxLastStatusChange(resource) ?? '',
     lastSyncLabel: !lastApply ? 'Status changed' : lastApply.succeeded ? 'Applied' : 'Apply attempt',
     autoSync: !resource.spec?.suspend,
+    terminating: isTerminating(resource),
+    terminationStartedAt: terminationStartedAt(resource),
+    raw: resource,
+    _cluster: resource._cluster,
+    _destination: resource._destination,
+  }
+}
+
+// A ResourceSet renders objects from its own spec and inputs, so it has no
+// source, path or target namespace of its own to show.
+export function normalizeFluxResourceSet(resource: any): GitOpsRow {
+  const status = getGitOpsResourceStatus('resourcesets', resource)
+  const lastApply = getFluxLastApply(resource)
+  return {
+    id: `flux/resourcesets/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
+    tool: 'flux',
+    kindName: 'resourcesets',
+    kind: 'ResourceSet',
+    group: 'fluxcd.controlplane.io',
+    name: resource.metadata?.name ?? '',
+    namespace: resource.metadata?.namespace ?? '',
+    project: resource.metadata?.namespace ?? '',
+    labels: (resource.metadata?.labels ?? {}) as Record<string, string>,
+    sync: status?.sync ?? 'Unknown',
+    health: status?.health ?? 'Unknown',
+    reconciling: status?.reconciling,
+    reconcilingSince: status?.reconcilingSince,
+    suspended: status?.suspended ?? false,
+    repository: '',
+    targetRevision: '',
+    path: '',
+    chart: '',
+    destination: 'in-cluster',
+    destinationNamespace: '',
+    createdAt: resource.metadata?.creationTimestamp ?? '',
+    lastSync: lastApply?.time ?? getFluxLastStatusChange(resource) ?? '',
+    lastSyncLabel: !lastApply ? 'Status changed' : lastApply.succeeded ? 'Applied' : 'Apply attempt',
+    autoSync: !status?.suspended,
     terminating: isTerminating(resource),
     terminationStartedAt: terminationStartedAt(resource),
     raw: resource,
