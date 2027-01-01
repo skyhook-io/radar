@@ -1070,7 +1070,8 @@ The drawer of a FluxInstance, ResourceSet or ResourceSetInputProvider has
 Operator's own CLI sets, as the signed-in user, who needs `get` and `patch` on
 the object. Reconciling a suspended object is refused, because the operator
 would ignore the request. The operator also skips a ResourceSetInputProvider
-outside its `spec.schedule`, and Radar doesn't force it. A FluxReport has no
+outside its `spec.schedule` windows (a schedule without a `window` allows any
+time), and Radar doesn't force it. A FluxReport has no
 actions: the operator writes it. An older Radar shows no buttons (capability
 `fluxOperatorActions`).
 A ResourceSet also has a row and a page in the GitOps view
