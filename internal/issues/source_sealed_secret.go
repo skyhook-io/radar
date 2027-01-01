@@ -44,44 +44,50 @@ func explainSealedSecretDecrypt(iss *Issue, u *unstructured.Unstructured) {
 	}
 
 	names := strings.Join(failed, ", ")
-	target := names
 	if extra := len(failed) - maxNamedSealedKeys; extra > 0 {
 		names = fmt.Sprintf("%s and %d more", strings.Join(failed[:maxNamedSealedKeys], ", "), extra)
-		target = "the failing keys"
 	}
-	scope, mismatch, sealFor := sealedSecretScope(u)
+	scope, mismatch := sealedSecretScope(u)
 	failing := fmt.Sprintf("decrypt %d of %d keys: %s.", len(failed), len(encrypted), names)
-	next := ""
+	first, target, next := "", "the failing keys", ""
 	if len(failed) == len(encrypted) {
 		failing = fmt.Sprintf("decrypt any of the %d keys: %s.", len(encrypted), names)
+		target = "every key"
+		if scope != "strict" {
+			// Here the annotation itself may be the mistake, and re-sealing to
+			// match it would make the values usable in more places than intended.
+			first = fmt.Sprintf("Confirm that %s is the intended scope. ", scope)
+		}
+		next = " If the controller lost its sealing key, restore the key from a backup and restart the controller instead."
+	}
+	if len(failed) == 1 {
+		target = names
 		if len(encrypted) == 1 {
 			failing = fmt.Sprintf("decrypt the only key, %s.", names)
 		}
-		next = " If the controller lost its sealing key and you have a backup, restore it and restart the controller instead."
 	}
 	if match[0] != message {
 		// The other error may be about other keys, so a count would mislead.
 		failing = fmt.Sprintf("decrypt %s. It reported another error too.", names)
-		next += " Fix the other error in the controller's message as well."
+		next += " Fix the other reported error too."
 	}
 
 	iss.RawMessage = message
-	iss.Message, iss.MessageSource = fmt.Sprintf("The controller can't %s Nothing in the Secret updates.", failing), issuesapi.MessageSourceRadar
-	iss.Cause = fmt.Sprintf("The controller can't %s Likely causes: sealed with a different %s; sealed for another cluster or controller; or sealed with a key the controller no longer has. Nothing in the Secret updates until this is fixed; if the Secret already exists, it keeps its old values.", failing, mismatch)
-	iss.Action = fmt.Sprintf("Re-seal %s from plaintext into this SealedSecret with its scope (%s)%s, using the controller's current certificate.%s Before applying it, check the manifest with kubeseal --validate against the controller serving this namespace.", target, scope, sealFor, next)
+	iss.Message, iss.MessageSource = fmt.Sprintf("The controller can't %s The Secret isn't created or updated.", failing), issuesapi.MessageSourceRadar
+	iss.Cause = fmt.Sprintf("The controller can't %s Likely causes: sealed with a different %s; sealed for another cluster or controller; or sealed with a key the controller no longer has. The Secret isn't created or updated until this is fixed; if it already exists, it keeps its old values. Correcting only the scope annotation may not make the controller try again; a restart does.", failing, mismatch)
+	iss.Action = fmt.Sprintf("%sRe-seal %s into this SealedSecret from plaintext, with its scope (%s) and the controller's current certificate, then check it with kubeseal --validate.%s", first, target, scope, next)
 }
 
 // sealedSecretScope returns the scope the controller decrypts with, which it
-// takes from the SealedSecret's own annotations and not the template's, with
-// what may differ from when a value was sealed and how to seal it again. A wider
-// scope ties the value to less, so one set by mistake shouldn't be followed.
-func sealedSecretScope(u *unstructured.Unstructured) (scope, mismatch, sealFor string) {
+// takes from the SealedSecret's own annotations and not the template's, and
+// what may differ from when a value was sealed. A wider scope ties it to less.
+func sealedSecretScope(u *unstructured.Unstructured) (scope, mismatch string) {
 	annotations := u.GetAnnotations()
 	switch {
 	case annotations["sealedsecrets.bitnami.com/cluster-wide"] == "true":
-		return "cluster-wide", "scope", ", if that is the scope you want"
+		return "cluster-wide", "scope"
 	case annotations["sealedsecrets.bitnami.com/namespace-wide"] == "true":
-		return "namespace-wide", "scope or namespace", " and namespace, if that is the scope you want"
+		return "namespace-wide", "scope or namespace"
 	}
-	return "strict", "scope, name or namespace", ", name and namespace"
+	return "strict", "scope, name or namespace"
 }

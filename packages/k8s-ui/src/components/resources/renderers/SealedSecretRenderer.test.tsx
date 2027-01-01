@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
+import { OperationalIssuesShownContext } from '../../ui/drawer-components'
 import { SealedSecretRenderer, type SealedSecretsController } from './SealedSecretRenderer'
 
 const sealed = (synced: 'True' | 'False') => ({
@@ -77,6 +78,19 @@ describe('SealedSecretRenderer controller section', () => {
     const scoped = (scope: string) => renderToString(<SealedSecretRenderer data={{ ...sealed('False'), metadata: { name: 'db', namespace: 'team', annotations: { [`sealedsecrets.bitnami.com/${scope}`]: 'true' } } }} controller={controller()} />).replace(/<!-- -->/g, '')
     expect(scoped('cluster-wide')).toContain('sealed with a different scope, for another cluster or controller')
     expect(scoped('namespace-wide')).toContain('sealed with a different scope or namespace, for another cluster or controller')
+  })
+
+  it('leaves the explanation to the issue above once it has one', () => {
+    const withIssue = (message: string, c: SealedSecretsController | null = controller()) => renderToString(
+      <OperationalIssuesShownContext.Provider value={true}>
+        <SealedSecretRenderer data={{ ...sealed('False'), status: { conditions: [{ type: 'Synced', status: 'False', message }] } }} controller={c} />
+      </OperationalIssuesShownContext.Provider>,
+    ).replace(/<!-- -->/g, '')
+    const named = withIssue('no key could decrypt secret (password)')
+    expect(named).toContain('--fetch-cert')
+    expect(named).not.toContain('If it was sealed')
+    expect(withIssue('no key could decrypt secret (password)', null)).not.toContain('re-seal')
+    expect(withIssue('no key could decrypt secret')).toContain('If it was sealed')
   })
 
   it('never calls a key expired or compromised', () => {
