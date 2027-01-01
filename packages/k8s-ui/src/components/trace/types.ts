@@ -341,7 +341,7 @@ export interface RouteResult {
   confidence?: RouteConfidence
   evidence?: string
   command?: string
-  /** Unreachable by DESIGN (backing workload intentionally scaled to 0) - read
+  /** Unreachable without a fault (workload scaled to 0, or no node matches its DaemonSet) - read
    *  amber-benign, not red. */
   benign?: boolean
   /** Behind-the-gate facts (apiserver/direct-pod). Render as plain "checked behind it"

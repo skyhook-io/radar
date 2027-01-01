@@ -2335,7 +2335,6 @@ func TestBenignRoutesNameWhyNothingRuns(t *testing.T) {
 		{[]RouteResult{noNodes}, "No running backends (no matching nodes)"},
 		{[]RouteResult{scaled, scaled}, "intentionally scaled to 0"},
 		{[]RouteResult{noNodes, noNodes}, "have no running backends (no matching nodes)"},
-		{[]RouteResult{scaled, noNodes}, "have no running backends (scaled to 0 or no matching nodes)"},
 	} {
 		tr := &Trace{Subject: ResourceRef{Kind: "Service", Name: "api"}, Routes: tc.routes}
 		recountCoverage(tr)

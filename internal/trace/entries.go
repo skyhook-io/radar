@@ -1423,7 +1423,6 @@ func traceIngressEntry(ctx context.Context, deps Deps, t *Trace) {
 		if hasPods {
 			selPods, unreadable = selectedPods(deps, svc)
 			appendTargetPortAdvisory(&svcHop, svc, selPods)
-			appendIdleDaemonSet(deps, &svcHop, svc)
 		}
 		hops = append(hops, svcHop)
 		if hasPods {
@@ -1699,7 +1698,6 @@ func traceRouteEntry(ctx context.Context, deps Deps, t *Trace, kind string) {
 		if hasPods {
 			selPods, unreadable = selectedPods(deps, svc)
 			appendTargetPortAdvisory(&svcHop, svc, selPods)
-			appendIdleDaemonSet(deps, &svcHop, svc)
 		}
 		hops = append(hops, svcHop)
 		if hasPods {

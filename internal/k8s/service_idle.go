@@ -18,8 +18,8 @@ import (
 type IdleServiceBackend struct {
 	DaemonSets []*appsv1.DaemonSet
 	// InUse reports that something sends the Service traffic, or that Radar
-	// can't read Ingresses to tell. Having no endpoints fails those requests
-	// whatever the reason.
+	// can't read one of the kinds that could. Having no endpoints fails those
+	// requests whatever the reason.
 	InUse bool
 }
 
@@ -82,9 +82,10 @@ var routeKinds = []struct {
 	{"projectcontour.io", []string{"HTTPProxy"}, configrefs.ContourBackendReferences},
 }
 
-// serviceReceivesTraffic reports a known sender: the Service's own external
-// address, an Ingress or route, or an admission webhook. In-cluster clients
-// that call the Service by name are not visible here.
+// serviceReceivesTraffic looks for a known sender: the Service's own external
+// address, an Ingress or route, or an admission webhook. A served kind Radar
+// hasn't read, or may not, counts as one. In-cluster clients that call the
+// Service by name are not visible here.
 func serviceReceivesTraffic(cache *ResourceCache, svc *corev1.Service) bool {
 	if svc.Spec.Type == corev1.ServiceTypeLoadBalancer || svc.Spec.Type == corev1.ServiceTypeNodePort || len(svc.Spec.ExternalIPs) > 0 {
 		return true
@@ -93,7 +94,7 @@ func serviceReceivesTraffic(cache *ResourceCache, svc *corev1.Service) bool {
 	isTarget := func(ref configrefs.PathRef) bool { return ref.Ref == target }
 	lister := cache.Ingresses()
 	if lister == nil || !cache.KindCoversNamespace("ingresses", svc.Namespace) {
-		return true // an Ingress Radar can't read may route here
+		return true
 	}
 	ingresses, _ := lister.Ingresses(svc.Namespace).List(labels.Everything())
 	for _, ing := range ingresses {
@@ -105,7 +106,7 @@ func serviceReceivesTraffic(cache *ResourceCache, svc *corev1.Service) bool {
 	conn := cache.connection()
 	dynamic, discovery := conn.DynamicResourceCache(), conn.Discovery()
 	if dynamic == nil || discovery == nil {
-		return false
+		return cache.CustomResourcesPendingWith(dynamic)
 	}
 	for _, family := range routeKinds {
 		for _, kind := range family.kinds {
@@ -113,12 +114,20 @@ func serviceReceivesTraffic(cache *ResourceCache, svc *corev1.Service) bool {
 			if !ok {
 				continue
 			}
-			routes, _ := dynamic.ListWatchedReadOnly(gvr)
+			routes, err := dynamic.ListWatchedReadOnly(gvr)
+			if err != nil || !dynamic.IsNamespaceSynced(gvr, svc.Namespace) {
+				return true
+			}
 			for _, route := range routes {
 				if slices.ContainsFunc(family.backends(route), isTarget) {
 					return true
 				}
 			}
+		}
+	}
+	for _, kind := range []string{"ValidatingWebhookConfiguration", "MutatingWebhookConfiguration"} {
+		if gvr, ok := discovery.GetGVRWithGroup(kind, "admissionregistration.k8s.io"); ok && !dynamic.IsClusterWideSynced(gvr) {
+			return true
 		}
 	}
 	return slices.ContainsFunc(AdmissionWebhookServiceReferencesWatched(dynamic, discovery), func(ref AdmissionWebhookServiceReference) bool {

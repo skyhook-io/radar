@@ -1906,6 +1906,7 @@ Deployment, StatefulSet, DaemonSet or Rollout matches the selector. The warning 
 when something is known to send the Service traffic: an external address (LoadBalancer,
 NodePort, `externalIPs`), an Ingress, a Gateway API, Traefik or Contour route, or an
 admission webhook. Behind a fail-closed webhook it is critical.
+It also stays while Radar can't read one of those kinds.
 
 Radar raises a `service_mixed_backends` warning, never critical, and resource
 context adds the `mixed_backends` warning with the same sentence in

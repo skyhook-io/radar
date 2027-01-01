@@ -161,6 +161,28 @@ func TestServiceBehindDaemonSetWithNoMatchingNodes(t *testing.T) {
 	}
 }
 
+func TestIdleDaemonSetServiceKeepsItsWarningUntilSendersAreRead(t *testing.T) {
+	verbs := []string{"list", "watch"}
+	for _, unread := range []APIResource{
+		{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute", Name: "httproutes", Namespaced: true, Verbs: verbs},
+		{Group: "admissionregistration.k8s.io", Version: "v1", Kind: "ValidatingWebhookConfiguration", Name: "validatingwebhookconfigurations", Verbs: verbs},
+	} {
+		t.Run(unread.Kind, func(t *testing.T) {
+			defer ResetTestState()
+			svc := scaleZeroSvc("prod")
+			if err := InitTestResourceCache(fake.NewClientset(svc, idleDaemonSet(0))); err != nil {
+				t.Fatal(err)
+			}
+			if err := InitTestDynamicResourceCache(dynamicfake.NewSimpleDynamicClient(runtime.NewScheme()), []APIResource{unread}); err != nil {
+				t.Fatal(err)
+			}
+			if idle := IdleBackendForService(GetResourceCache(), svc); idle == nil || !idle.InUse {
+				t.Fatalf("idle backend = %+v, want in use while %s is unread", idle, unread.Kind)
+			}
+		})
+	}
+}
+
 func TestIdleDaemonSetNeedsReadableWorkloads(t *testing.T) {
 	for _, unread := range []string{"daemonsets", "deployments", "statefulsets"} {
 		t.Run(unread, func(t *testing.T) {

@@ -1779,24 +1779,13 @@ func idleBackendCause(hops []Hop) string {
 	return ""
 }
 
-// benignRoutesCause is the cause the benign routes share, or both when they differ.
+// benignRoutesCause names why the benign routes have nothing to reach. Only the
+// path to a Service nothing else is known to use can be idle, so causes never mix.
 func benignRoutesCause(routes []RouteResult) string {
-	noNodes, scaled := false, false
 	for _, r := range routes {
-		if !r.Benign {
-			continue
+		if r.Benign && strings.Contains(r.Evidence, idleCauseNoNodes) {
+			return idleCauseNoNodes
 		}
-		if strings.Contains(r.Evidence, idleCauseNoNodes) {
-			noNodes = true
-		} else {
-			scaled = true
-		}
-	}
-	switch {
-	case noNodes && scaled:
-		return idleCauseScaledToZero + " or " + idleCauseNoNodes
-	case noNodes:
-		return idleCauseNoNodes
 	}
 	return idleCauseScaledToZero
 }

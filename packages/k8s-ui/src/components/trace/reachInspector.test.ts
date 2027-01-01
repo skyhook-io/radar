@@ -834,7 +834,7 @@ describe('every state explains itself, not the nearest generic sentence', () => 
 
   it('a deliberately dormant path is not described as an answer', () => {
     const b = withRoute(route({ outcome: 'unreachable', benign: true, evidence: 'no running backends (scaled to 0)' } as never))
-    expect(b).toContain('deliberate')
+    expect(b).toContain('not a failure')
     expect(b).not.toContain('not with what was asked for')
   })
 
