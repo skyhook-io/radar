@@ -150,6 +150,8 @@ After `make <name>-demo`, run `kubectl config use-context kind-radar-<name>-demo
 
 `scripts/rbac-demo.sh` is the odd one out: it seeds RBAC scenarios into the *current* context (no cluster of its own).
 
+`scripts/failures-demo.sh` seeds known failures into an existing test cluster, and its `check` compares Radar's issues with the exact list they should produce. Use it when working on issue detection or Diagnose.
+
 **Before calling a UI feature done — consider visual-test.** `make tsc` + `make test` check code; `/visual-test` checks the *screen*. Run it yourself for self-contained UI changes where you can predict what should render; ask the user when the change is broad or the right capture set isn't obvious; skip for pure refactors / Go-only / type-only / doc edits.
 
 ### Dev ports

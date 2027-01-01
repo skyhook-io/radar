@@ -1,0 +1,175 @@
+# Who reverts a direct edit? Each scenario is a case where the plain
+# "auto-sync + selfHeal" answer is wrong, so the warning Radar shows before a
+# write (Set image, YAML edit, Diagnose Apply) has to read more than the policy.
+#
+# Coverage:
+#   guestbook-ignore-respected → image excluded from comparison AND from syncs
+#   guestbook-ignore-compare   → image excluded from comparison only: no
+#                                self-heal, but the next sync overwrites it
+#   guestbook-shared-a / -b    → two Applications that declare the same objects
+#   podinfo-drift-detection    → HelmRelease that puts edits back by itself
+#   podinfo-opt-out            → Kustomization; the script marks its live
+#                                Deployment so Flux leaves it alone
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: demo-ignore-respected
+  labels:
+    radar-demo: "true"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: demo-ignore-compare
+  labels:
+    radar-demo: "true"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: demo-shared
+  labels:
+    radar-demo: "true"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: demo-flux-drift-detection
+  labels:
+    radar-demo: "true"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: demo-flux-opt-out
+  labels:
+    radar-demo: "true"
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: guestbook-ignore-respected
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: radar-demo
+  source:
+    repoURL: https://github.com/argoproj/argocd-example-apps
+    targetRevision: HEAD
+    path: guestbook
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: demo-ignore-respected
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      jsonPointers:
+        - /spec/template/spec/containers/0/image
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - RespectIgnoreDifferences=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: guestbook-ignore-compare
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: radar-demo
+  source:
+    repoURL: https://github.com/argoproj/argocd-example-apps
+    targetRevision: HEAD
+    path: guestbook
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: demo-ignore-compare
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      jsonPointers:
+        - /spec/template/spec/containers/0/image
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+---
+# The live objects carry -a's tracking ID, because only -a syncs. -b stays
+# OutOfSync with a SharedResourceWarning. -b has no finalizer: deleting it must
+# not take -a's objects with it.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: guestbook-shared-a
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: radar-demo
+  source:
+    repoURL: https://github.com/argoproj/argocd-example-apps
+    targetRevision: HEAD
+    path: guestbook
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: demo-shared
+  syncPolicy:
+    automated: {}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: guestbook-shared-b
+  namespace: argocd
+spec:
+  project: radar-demo
+  source:
+    repoURL: https://github.com/argoproj/argocd-example-apps
+    targetRevision: HEAD
+    path: guestbook
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: demo-shared
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: podinfo-drift-detection
+  namespace: flux-system
+spec:
+  interval: 1m
+  releaseName: podinfo-drift-detection
+  targetNamespace: demo-flux-drift-detection
+  driftDetection:
+    mode: enabled
+  chart:
+    spec:
+      chart: podinfo
+      version: '>=6.0.0'
+      sourceRef:
+        kind: HelmRepository
+        name: podinfo
+        namespace: flux-system
+      interval: 10m
+  values:
+    replicaCount: 1
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: podinfo-opt-out
+  namespace: flux-system
+spec:
+  interval: 1m
+  path: ./kustomize
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: podinfo
+  targetNamespace: demo-flux-opt-out
+  timeout: 1m
