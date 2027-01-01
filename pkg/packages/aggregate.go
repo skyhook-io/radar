@@ -81,6 +81,7 @@ func Aggregate(s Sources) []PackageRow {
 	}
 
 	// 2. Workloads with Helm labels (source L).
+	labelAppVersions := map[key]map[string]bool{}
 	for _, w := range s.Workloads {
 		releaseName := w.Annotations["meta.helm.sh/release-name"]
 		releaseNs := w.Annotations["meta.helm.sh/release-namespace"]
@@ -117,6 +118,21 @@ func Aggregate(s Sources) []PackageRow {
 			ReleaseNamespace: releaseNs,
 		})
 		r.mergeOverlay(w.Overlay)
+		if v := w.Labels["app.kubernetes.io/version"]; v != "" {
+			if labelAppVersions[k] == nil {
+				labelAppVersions[k] = map[string]bool{}
+			}
+			labelAppVersions[k][v] = true
+		}
+	}
+	// A release whose workloads disagree has no single app version.
+	for k, versions := range labelAppVersions {
+		if len(versions) != 1 {
+			continue
+		}
+		for v := range versions {
+			get(k).AddContribution(SourceContribution{Source: SourceLabels, AppVersion: v})
+		}
 	}
 
 	// 3. GitOps declarations (sources A / F) — declared installs, may

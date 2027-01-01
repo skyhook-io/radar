@@ -130,7 +130,8 @@ type Declaration struct {
 	TargetNamespace string `json:"targetNamespace"`
 	TargetName      string `json:"targetName"`
 	// Chart info (when known — Argo Helm-source apps + Flux HelmReleases
-	// know it; Flux Kustomizations may not).
+	// know it, a HelmRelease using spec.chartRef only once deployed; Flux
+	// Kustomizations may not).
 	Chart        string `json:"chart,omitempty"`
 	ChartVersion string `json:"chartVersion,omitempty"`
 	// Status as the GitOps controller sees it. Caller maps from their
@@ -214,7 +215,8 @@ type PackageRow struct {
 	// For per-source values (and to detect same-cluster version
 	// disagreement), read Contributors.
 	Version string `json:"version,omitempty"`
-	// AppVersion if Helm provided one. Optional.
+	// AppVersion from Helm, else the app.kubernetes.io/version label when the
+	// release's workloads agree on it. Optional.
 	AppVersion string `json:"appVersion,omitempty"`
 	// Health is the worst-of across contributors.
 	Health Health `json:"health"`
