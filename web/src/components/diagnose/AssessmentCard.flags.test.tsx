@@ -180,16 +180,16 @@ describe("Radar findings a healthy answer leaves open", () => {
     );
   });
 
-  it("tells findings with one title apart across contradictions and the list", () => {
+  it("numbers findings that share a title in reading order", () => {
     render([
       finding("g1", "api Error"),
       { ...finding("g2", "api Error"), status: "contradiction", role: "cause" },
       { ...finding("g3", "api Error"), status: "contradiction", role: "cause" },
     ]);
     expect(links().map((link) => link.getAttribute("aria-label"))).toEqual([
+      "View the card for api Error (1 of 3)",
       "View the card for api Error (2 of 3)",
       "View the card for api Error (3 of 3)",
-      "View the card for api Error (1 of 3)",
     ]);
     for (const link of links()) link.click();
     expect(reveal.mock.calls.map(([, groupId]) => groupId)).toEqual([

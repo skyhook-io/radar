@@ -1407,12 +1407,10 @@ export function AllClearCard({
   // unaddressed card often just means the agent cited nothing, so those follow,
   // together in one notice.
   const signals = healthSignals ?? [];
-  const flagged = numberRepeatedTitles(
-    signals.filter(
-      (signal) =>
-        signal.status === "unaddressed" || signal.status === "contradiction",
-    ),
-  );
+  const flagged = numberRepeatedTitles([
+    ...signals.filter((signal) => signal.status === "contradiction"),
+    ...signals.filter((signal) => signal.status === "unaddressed"),
+  ]);
   const contradictions = flagged
     .filter((flag) => flag.status === "contradiction")
     .map((flag) => [flag]);
