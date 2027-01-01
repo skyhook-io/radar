@@ -74,6 +74,7 @@ describe('Home All resources card', () => {
     ['Secrets uncounted only in Radar’s own namespace', { counts: { Secret: 7, ConfigMap: 5 }, coverage: { Secret: gap('radar_namespace_protected') }, onlyProtectedSecretsUnread: true }, '>12<', false],
     ['only Radar’s own namespace picked', { counts: { ConfigMap: 5 }, forbidden: ['Secret'], onlyProtectedSecretsUnread: true }, '>5<', false],
     ['another kind partly counted too', { counts: { Secret: 7, ConfigMap: 5 }, coverage: { Secret: gap('radar_namespace_protected'), ConfigMap: gap('user_forbidden') }, onlyProtectedSecretsUnread: true }, '≥12', true],
+    ['another kind refused too', { counts: { ConfigMap: 5 }, forbidden: ['Secret', 'LimitRange'], unavailable: [], onlyProtectedSecretsUnread: true }, '≥5', true],
     ['another kind not counted at all', { counts: { Secret: 7, ConfigMap: 5 }, coverage: { Secret: gap('radar_namespace_protected') }, unavailable: ['LimitRange'], onlyProtectedSecretsUnread: true }, '≥12', true],
     ['an older Radar that doesn’t say', { counts: { Secret: 7, ConfigMap: 5 }, coverage: { Secret: gap('radar_namespace_protected') } }, '≥12', true],
     ['Secrets refused', { counts: { ConfigMap: 5 }, forbidden: ['Secret'] }, '≥5', true],
@@ -81,7 +82,7 @@ describe('Home All resources card', () => {
     it(`shows ${total.replace(/[<>]/g, '')} on Configuration: ${name}`, () => {
       resourceCounts.data = data
       try {
-        const kinds = ['Secret', 'ConfigMap', ...('unavailable' in data ? data.unavailable : [])].map((kind) => ({ group: '', kind, name: `${kind.toLowerCase()}s`, verbs: ['list'], namespaced: true, isCrd: false }))
+        const kinds = ['Secret', 'ConfigMap', ...('unavailable' in data ? ['LimitRange'] : [])].map((kind) => ({ group: '', kind, name: `${kind.toLowerCase()}s`, verbs: ['list'], namespaced: true, isCrd: false }))
         const out = renderToStaticMarkup(<AllResourcesCard namespaces={[]} apiResources={kinds as never} onNavigate={() => {}} />)
         expect(out).toContain(total)
         expect(out.includes(incomplete)).toBe(footnote)
