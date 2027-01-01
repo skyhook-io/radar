@@ -98,7 +98,7 @@ func TestCNPGLogsWatcherFailureRecovery(t *testing.T) {
 			// of which could wrongly clear or repeat the warning.
 			window := 12 * time.Second
 			if mode == "pending" || mode == "repeated" {
-				window = 8 * logDiscoveryInterval
+				window = 4 * logDiscoveryInterval
 			}
 			timer := time.NewTimer(window)
 			defer timer.Stop()
@@ -346,7 +346,10 @@ func TestCNPGLogsFollowCompletedPreviousRunIsBoundToPodUID(t *testing.T) {
 	target, inventory := cnpgFollowTarget(t, client, pod)
 	discovery := make(chan struct{}, 4)
 	target.reader.Observations.DynamicList = func(context.Context, *k8s.ResourceCache, string, string, string) ([]*unstructured.Unstructured, error) {
-		discovery <- struct{}{}
+		select {
+		case discovery <- struct{}{}:
+		default:
+		}
 		return []*unstructured.Unstructured{target.cluster}, nil
 	}
 	events, _ := cnpgFollowEvents(t, target, LogQuery{Container: "postgres", TailLines: 17}, nil)

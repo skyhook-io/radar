@@ -1,6 +1,7 @@
 package k8score
 
 import (
+	"slices"
 	"time"
 
 	"k8s.io/client-go/tools/cache"
@@ -12,17 +13,24 @@ import (
 const syncPollInterval = 10 * time.Millisecond
 
 // waitForSync is cache.WaitForCacheSync at syncPollInterval: it reports whether
-// every informer synced before stopCh closed. Each look starts at the first one
-// not yet synced, so a slow kind among a thousand costs one check, not a thousand.
+// every informer was synced at one look before stopCh closed. A look starts with
+// the one that failed the last, so a slow kind among a thousand costs one check;
+// once that one passes all are checked again, because a kind can stop being synced
+// (syncedNow).
 func waitForSync(stopCh <-chan struct{}, synced ...cache.InformerSynced) bool {
 	ticker := time.NewTicker(syncPollInterval)
 	defer ticker.Stop()
+	pending := 0
 	for {
-		for len(synced) > 0 && synced[0]() {
-			synced = synced[1:]
-		}
 		if len(synced) == 0 {
 			return true
+		}
+		if synced[pending]() {
+			next := slices.IndexFunc(synced, func(fn cache.InformerSynced) bool { return !fn() })
+			if next < 0 {
+				return true
+			}
+			pending = next
 		}
 		select {
 		case <-stopCh:

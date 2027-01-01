@@ -2,10 +2,12 @@ package k8score
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -153,4 +155,80 @@ func TestSuppressInitialAddsDeliversKindsThatSyncLate(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("a kind that synced after the initial sync never reached OnChange")
 	}
+}
+
+// A kind read through several namespaces can have a handler at work in one while
+// another is still loading, which makes the whole kind late.
+func TestSuppressInitialAddsDeliversObjectsInHandWhenTheirKindTurnsLate(t *testing.T) {
+	pod := func(namespace string) runtime.Object {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: namespace}}
+	}
+	client := fake.NewSimpleClientset(pod("alpha"), pod("beta"))
+	// An error, not a wait: the fake serves one call at a time.
+	client.PrependReactor("list", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		return a.GetNamespace() == "beta", nil, errors.New("beta is not answering")
+	})
+	inHand, releaseHandler := make(chan struct{}, 10), make(chan struct{})
+	releaseHandlerOnce := sync.OnceFunc(func() { close(releaseHandler) })
+	defer releaseHandlerOnce()
+	delivered := make(chan ResourceChange, 10)
+	rc, err := NewResourceCache(CacheConfig{
+		Client:                  client,
+		ResourceTypes:           map[string]bool{Pods: true},
+		ResourceScopes:          map[string]ResourceScope{Pods: {Enabled: true, Namespace: "alpha"}},
+		ResourceScopeNamespaces: map[string][]string{Pods: {"alpha", "beta"}},
+		SuppressInitialAdds:     true,
+		SyncTimeout:             500 * time.Millisecond,
+		OnReceived: func(string) {
+			inHand <- struct{}{}
+			<-releaseHandler
+		},
+		OnChange: func(c ResourceChange, _, _ any) { delivered <- c },
+	})
+	if err != nil {
+		t.Fatalf("NewResourceCache: %v", err)
+	}
+	defer rc.Stop()
+	select {
+	case <-inHand:
+	default:
+		t.Fatal("scenario: alpha's Pod must be in a handler when the cache gives up waiting for beta")
+	}
+	releaseHandlerOnce()
+	select {
+	case c := <-delivered:
+		if c.Namespace != "alpha" {
+			t.Fatalf("first delivered change is from %s, want alpha", c.Namespace)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the Pod already in a handler when its kind turned late was not delivered")
+	}
+}
+
+func TestWaitForSyncRechecksKindsThatStopBeingSynced(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var first, second atomic.Bool
+		first.Store(true)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			waitForSync(t.Context().Done(), first.Load, second.Load)
+		}()
+		time.Sleep(time.Second)
+		first.Store(false)
+		second.Store(true)
+		time.Sleep(time.Second)
+		select {
+		case <-done:
+			t.Fatal("returned while the first kind was no longer synced")
+		default:
+		}
+		first.Store(true)
+		time.Sleep(time.Second)
+		select {
+		case <-done:
+		default:
+			t.Fatal("still waiting with every kind synced")
+		}
+	})
 }

@@ -1326,13 +1326,13 @@ func buildInformerSetups() []informerSetup {
 func (rc *ResourceCache) addChangeHandlers(inf cache.SharedIndexInformer, kind string, ch chan<- ResourceChange, statusIdx int) (cache.ResourceEventHandlerRegistration, error) {
 	return inf.AddEventHandler(cache.ResourceEventHandlerDetailedFuncs{
 		AddFunc: func(obj any, isInInitialList bool) {
-			rc.enqueueChange(ch, kind, obj, nil, OpAdd, isInInitialList && rc.config.SuppressInitialAdds && !rc.kindDeferred(statusIdx))
+			rc.enqueueChange(ch, kind, obj, nil, OpAdd, func() bool { return isInInitialList && !rc.kindDeferred(statusIdx) })
 		},
 		UpdateFunc: func(oldObj, newObj any) {
-			rc.enqueueChange(ch, kind, newObj, oldObj, OpUpdate, false)
+			rc.enqueueChange(ch, kind, newObj, oldObj, OpUpdate, nil)
 		},
 		DeleteFunc: func(obj any) {
-			rc.enqueueChange(ch, kind, obj, nil, OpDelete, false)
+			rc.enqueueChange(ch, kind, obj, nil, OpDelete, nil)
 		},
 	})
 }
@@ -1362,8 +1362,9 @@ func (rc *ResourceCache) addEventHandlers(inf cache.SharedIndexInformer, ch chan
 	})
 }
 
-// enqueueChange handles non-Event resource change notifications.
-func (rc *ResourceCache) enqueueChange(ch chan<- ResourceChange, kind string, obj any, oldObj any, op string, isSyncAdd bool) {
+// enqueueChange handles non-Event resource change notifications. isSyncAdd, for
+// adds, reports whether the object was part of the initial sync.
+func (rc *ResourceCache) enqueueChange(ch chan<- ResourceChange, kind string, obj any, oldObj any, op string, isSyncAdd func() bool) {
 	meta, ok := obj.(metav1.Object)
 	if !ok {
 		if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
@@ -1401,8 +1402,9 @@ func (rc *ResourceCache) enqueueChange(ch chan<- ResourceChange, kind string, ob
 
 	// SuppressInitialAdds: during initial sync, skip OnChange for adds. Handlers
 	// can still be working through the first list once the sync is complete, so
-	// those adds are marked rather than told apart by time.
-	if op == OpAdd && rc.config.SuppressInitialAdds && (isSyncAdd || !rc.syncComplete.Load()) {
+	// those adds are marked rather than told apart by time. isSyncAdd is asked only
+	// once the sync is complete, when it is settled which kinds load after it.
+	if op == OpAdd && rc.config.SuppressInitialAdds && (!rc.syncComplete.Load() || isSyncAdd()) {
 		skipCallback = true
 	}
 

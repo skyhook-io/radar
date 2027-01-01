@@ -297,16 +297,10 @@ func SetTestWatchClock(clock func() time.Time) func() {
 // waitForInformerStatuses blocks until every informer's InformerSyncStatus
 // reports synced and its watch boundary is recorded.
 //
-// NewResourceCache returns as soon as the informers themselves report synced,
-// but InformerSyncStatus.Synced is a mirror of that, flipped by a goroutine per
-// informer. Nothing in the product waits on the mirror, so the gap is invisible
-// there — but IsKindReady reads it, and the missing-reference detectors gate on
-// IsKindReady and fail toward silence, so a test that queries on the next line
-// can see a fully-populated cache report nothing at all.
-//
-// The gap is normally sub-millisecond and closes on its own; it only widens
-// when the machine is loaded enough to delay scheduling those goroutines, which
-// is why this reproduced in CI and never locally.
+// NewResourceCache returns as soon as the informers' stores are full, while their
+// handlers may still be working through the first list. A goroutine per informer
+// waits for those and then records both, so a test that reads what the handlers
+// fill, or change coverage, on the next line could otherwise find it incomplete.
 //
 // Best-effort: on timeout the caller proceeds and its own assertions report the
 // real problem, rather than this returning an error that every call site would

@@ -20,7 +20,7 @@ frontend files. Typically minutes rather than the ~20 a full run takes.
 Go results come from the test cache when nothing a package depends on changed;
 `GO_TEST_FRESH=1` forces a real run (e.g. to recheck a flaky test).
 `GO_TEST_RUN=<regexp>` narrows a big package (`internal/server` alone takes
-~4.5 min); use it when the change only touches one area there. **Never**
+2–4 min); use it when the change only touches one area there. **Never**
 `npm run lint` (broken).
 
 **Completion (once, after the final batch):** CI on the pushed head is the full
