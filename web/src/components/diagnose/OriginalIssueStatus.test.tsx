@@ -134,6 +134,7 @@ describe("original investigation issue", () => {
     expect(host.querySelector("h3")?.textContent).toBe("Original issue · Can't be scheduled");
     expect(host.textContent).toContain("All 2 pods are scheduled.");
     expect(host.querySelector("time")?.dateTime).toBe(active.checkedAt);
+    expect(host.querySelector("time")?.textContent).toContain(new Date(active.checkedAt).toLocaleString());
     act(() => host.querySelector("button")?.click());
     expect(openResource).toHaveBeenCalledWith({ kind: "Deployment", group: "apps", namespace: "shop", name: "checkout" });
     await refresh();
