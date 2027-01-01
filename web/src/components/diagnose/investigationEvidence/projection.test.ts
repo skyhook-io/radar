@@ -2460,7 +2460,7 @@ describe("honest zero and partial-result states", () => {
     expect(assessmentLimitLines(result.limitations)).toEqual({
       open: [
         "Permission needed to read: what manages this resource · the Secrets and volume claims it uses",
-        "Radar couldn't read: what manages its autoscaler · other details about this resource",
+        "Radar couldn't fully read: what manages its autoscaler · other details about this resource",
         "Data unavailable when Radar checked: the Pods behind the Service",
       ],
       routine: ["Not listed in full: what refers to it"],
@@ -2501,6 +2501,12 @@ describe("honest zero and partial-result states", () => {
     expect(names).not.toContain("other details about this resource");
     expect(new Set(names).size).toBe(names.length);
     expect(nameOf("exposes", "backends")).toBe("what it routes to");
+    expect(nameOf("appReferences.removedServiceEnv")).toBe(
+      "the Services its removed environment variables named",
+    );
+    expect(nameOf("jobSummary.containerCompletionSplit")).toBe(
+      "which containers finished and which still run",
+    );
   });
 
   it("projects the bounded get_topology summary without inventing causality", () => {

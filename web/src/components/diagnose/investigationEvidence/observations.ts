@@ -570,7 +570,7 @@ const OMITTED_FIELD_SUBJECTS: Readonly<Record<string, string>> = {
   exposes: "what routes to it, or what it routes to",
   exposedBy: "what routes to it",
   backends: "what it routes to",
-  selectedBy: "the policies that apply to it",
+  selectedBy: "its network policies and PodDisruptionBudgets",
   stagedPolicies: "policies for it that are not enforced yet",
   "policySummary.kyverno": "its Kyverno policy results",
   scaledBy: "its autoscaler",
@@ -586,7 +586,7 @@ const OMITTED_FIELD_SUBJECTS: Readonly<Record<string, string>> = {
   ruleReferences: "what it refers to under your relationship rules",
   "appReferences.serviceEnv": "the Services its environment variables name",
   "appReferences.removedServiceEnv":
-    "the removed Services its environment variables name",
+    "the Services its removed environment variables named",
   "appReferences.staleSecretEnv":
     "the Secrets that changed after its containers started",
   runsOn: "the node it runs on",
@@ -607,9 +607,10 @@ const OMITTED_FIELD_SUBJECTS: Readonly<Record<string, string>> = {
   "ingressSummary.tlsSecrets": "its TLS Secrets",
   "serviceAccountSummary.secretRefs": "the Secrets it lists",
   "serviceAccountSummary.imagePullSecrets": "its image pull Secrets",
-  "jobSummary.containerCompletionSplit": "how its containers finished",
+  "jobSummary.containerCompletionSplit":
+    "which containers finished and which still run",
   "cronJobSummary.containerCompletionSplit":
-    "how its Jobs' containers finished",
+    "which of its Jobs' containers finished and which still run",
   "cronJobSummary.activeJobs": "its running Jobs",
   "autoInstrumentation.openTelemetry": "its OpenTelemetry injection setup",
   "subgraph.nodes": "some related resources",
@@ -669,7 +670,7 @@ export function addOmittedFieldLimitations(
     for (const subject of subjects)
       builder.limit(
         source,
-        OMITTED_REASON_LABELS[reason] ?? "Radar couldn't read",
+        OMITTED_REASON_LABELS[reason] ?? "Radar couldn't fully read",
         subject,
         reason === "budget_exceeded" ? "truncated" : "unknown",
       );
