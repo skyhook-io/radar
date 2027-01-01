@@ -65,6 +65,9 @@ func TestServiceOfFlaggerCanaryBetweenReleases(t *testing.T) {
 			inPhase("Failed")(c)
 			_ = unstructured.SetNestedField(c.Object, int64(100), "status", "canaryWeight")
 		}},
+		{name: "weight decoded as a float", objects: []runtime.Object{target(0)}, editCanary: func(c *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(c.Object, float64(0), "status", "canaryWeight")
+		}, atRest: true},
 		{name: "traffic not reported yet", objects: []runtime.Object{target(0)}, editCanary: func(c *unstructured.Unstructured) {
 			unstructured.RemoveNestedField(c.Object, "status", "canaryWeight")
 		}},

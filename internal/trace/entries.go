@@ -338,7 +338,7 @@ const codeDaemonSetNoNodes = "svc:daemonset-no-nodes"
 // there.
 func appendExpectedNoPods(deps Deps, hop *Hop, svc *corev1.Service, noPods bool) {
 	warned := slices.ContainsFunc(hop.Findings, func(f Finding) bool {
-		return strings.HasSuffix(f.Code, k8s.SelectorMatchesNoPodsReason) || strings.HasSuffix(f.Code, k8s.ScaledToZeroReason)
+		return strings.HasSuffix(f.Code, k8s.SelectorMatchesNoPodsReason) || isScaleZeroFinding(f)
 	})
 	if !noPods || warned {
 		return

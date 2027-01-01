@@ -2060,4 +2060,8 @@ func TestBuildTrace_FlaggerCanaryBetweenReleases(t *testing.T) {
 	if tr.Verdict == VerdictHealthy || len(findings) != 1 || !isScaleZeroFinding(findings[0]) || !strings.Contains(findings[0].Message, "Flagger") {
 		t.Errorf("verdict %q, findings = %+v, want one that names Flagger and keeps the path dormant, not broken", tr.Verdict, findings)
 	}
+	warned := Hop{Findings: []Finding{{Code: k8s.ScaledToZeroFingerprint, Severity: SeverityWarning}}}
+	if appendExpectedNoPods(Deps{Cache: k8s.GetResourceCache()}, &warned, svc, true); len(warned.Findings) != 1 {
+		t.Errorf("findings = %+v, want the earlier warning alone", warned.Findings)
+	}
 }

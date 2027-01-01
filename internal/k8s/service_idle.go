@@ -97,7 +97,7 @@ func ServiceOfRestingFlaggerCanary(cache *ResourceCache, svc *corev1.Service) bo
 	if !slices.Contains([]string{"Initialized", "Waiting", "Succeeded", "Failed"}, phase) {
 		return false
 	}
-	if weight, found, _ := unstructured.NestedInt64(canary.Object, "status", "canaryWeight"); !found || weight != 0 {
+	if weight, ok := nestedNumberInt64(canary.Object, "status", "canaryWeight"); !ok || weight != 0 {
 		return false
 	}
 	ref, ok := configrefs.FlaggerTargetReference(canary)
