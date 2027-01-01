@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, startTransition, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { useAgentSignin, type AgentSigninCheck } from './useAgentSignin'
+import { useAgentSignin, useApproveAfterSignin, type AgentSigninCheck } from './useAgentSignin'
 import type { AgentSigninStatus, ExecutionProfile } from '../api/diagnose'
 
 const mocks = vi.hoisted(() => ({
@@ -187,4 +187,36 @@ it('checks again when the user comes back to the window while signed out', async
   expect(mocks.fetch).toHaveBeenLastCalledWith('claude', 'safeguarded', true)
   expect(seen.latest.status?.state).toBe('signed-in')
   root.unmount()
+})
+
+it('an answer landing while the request is being replaced approves neither', async () => {
+  let answer: () => void = () => {}
+  const signin = { pending: true, settle: () => new Promise<undefined>((resolve) => { answer = () => resolve(undefined) }) }
+  const approved: string[] = []
+  const shown: string[] = []
+  let press: () => void = () => {}
+  function Card({ target }: { target: string }) {
+    const { approve } = useApproveAfterSignin({ approve: () => approved.push(target), cancel: () => {}, signin, attemptKey: target })
+    useLayoutEffect(() => {
+      press = approve
+      if (target === 'payments') answer()
+      shown.push(target)
+    })
+    return null
+  }
+  const host = createRoot(document.createElement('div'))
+  // Outside act, which would run every effect before the answer could land.
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false })
+  try {
+    host.render(<Card target="cart" />)
+    await vi.waitFor(() => expect(shown).toEqual(['cart']))
+    press()
+    startTransition(() => host.render(<Card target="payments" />))
+    await vi.waitFor(() => expect(shown).toContain('payments'))
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(approved).toEqual([])
+  } finally {
+    host.unmount()
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  }
 })

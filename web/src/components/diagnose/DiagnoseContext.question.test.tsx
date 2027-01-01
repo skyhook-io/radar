@@ -3,6 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { getApiBase, setApiBase } from "../../api/config";
+import { observeConnectionStatus } from "../../api/connectionBinding";
 import { DiagnoseError } from "../../api/diagnose";
 import {
   DiagnoseProvider,
@@ -224,6 +226,88 @@ describe("starting from a question", () => {
       text: "checkout returns 502s",
       context: "cluster-a",
     });
+  });
+
+  it("takes the consent card down when the connection changes under it", async () => {
+    await act(async () => diagnose.openInvestigation(question));
+    await act(async () => observeConnectionStatus({ connectionId: "first" }));
+    expect(diagnose.needsConsent).toBe(true);
+    await act(async () => observeConnectionStatus({ connectionId: "second" }));
+    expect(diagnose.needsConsent).toBe(false);
+    expect(diagnose.questionDraft?.text).toBe("checkout returns 502s");
+  });
+
+  it("doesn't start through another cluster's address", async () => {
+    let recorded!: () => void;
+    api.recordConsent.mockReturnValue(
+      new Promise<void>((resolve) => (recorded = resolve)),
+    );
+    const base = getApiBase();
+    try {
+      await act(async () => diagnose.openInvestigation(question));
+      await act(async () => diagnose.approveConsent());
+      setApiBase("/c/b/api");
+      await act(async () => recorded());
+      await flush();
+      expect(api.createRun).not.toHaveBeenCalled();
+      expect(diagnose.needsConsent).toBe(false);
+    } finally {
+      setApiBase(base);
+    }
+  });
+
+  it("records no consent when approved after the address changed", async () => {
+    const base = getApiBase();
+    try {
+      await act(async () => diagnose.openInvestigation(question));
+      setApiBase("/c/b/api");
+      await act(async () => diagnose.approveConsent());
+      await flush();
+      expect(api.recordConsent).not.toHaveBeenCalled();
+      expect(diagnose.needsConsent).toBe(false);
+    } finally {
+      setApiBase(base);
+    }
+  });
+
+  it("drops a start when a new connection and its context arrive together", async () => {
+    const rerender = () =>
+      act(async () => {
+        root.render(
+          <DiagnoseProvider browserURLState={false}>
+            <Probe />
+          </DiagnoseProvider>,
+        );
+      });
+    cluster.name = undefined;
+    observeConnectionStatus({ connectionId: "a-2" });
+    await rerender();
+    await act(async () => diagnose.openInvestigation(question));
+    cluster.name = "cluster-b";
+    await act(async () => {
+      observeConnectionStatus({ connectionId: "b-2" });
+      root.render(
+        <DiagnoseProvider browserURLState={false}>
+          <Probe />
+        </DiagnoseProvider>,
+      );
+    });
+    expect(diagnose.needsConsent).toBe(false);
+  });
+
+  it("doesn't start on a new connection before the contexts list catches up", async () => {
+    let recorded!: () => void;
+    api.recordConsent.mockReturnValue(
+      new Promise<void>((resolve) => (recorded = resolve)),
+    );
+    observeConnectionStatus({ connectionId: "a-1" });
+    await act(async () => diagnose.openInvestigation(question));
+    await act(async () => diagnose.approveConsent());
+    observeConnectionStatus({ connectionId: "b-1" });
+    await act(async () => recorded());
+    await flush();
+    expect(api.createRun).not.toHaveBeenCalled();
+    expect(diagnose.needsConsent).toBe(false);
   });
 
   it("protects a start opened before the cluster was known", async () => {

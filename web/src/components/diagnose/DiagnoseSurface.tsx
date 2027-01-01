@@ -343,8 +343,16 @@ export function DiagnoseSurface({
     approve: d.approveConsent,
     cancel: d.cancelConsent,
     signin,
-    // Closing drops an approval still waiting on the check.
-    attemptKey: `${d.selectedAgent}\u0000${d.profile}\u0000${d.needsConsent}\u0000${isOpen}`,
+    // Closing, or asking about something else, drops an approval still waiting
+    // on the check: the card names what it approves. The cluster is left out
+    // because it can be filled in after the card shows; a switch takes the card
+    // down.
+    attemptKey: JSON.stringify([
+      d.selectedAgent,
+      d.profile,
+      d.pendingTarget && { ...d.pendingTarget, context: undefined },
+      isOpen,
+    ]),
   });
   const signinNotice =
     signin.status?.state === "signed-out" && signin.status.signinCmd ? (
