@@ -22,7 +22,7 @@ func TestCapabilitiesSkipRBACChecksUntilConnected(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(body)
 	}))
 	t.Cleanup(cluster.Close)
-	client, err := kubernetes.NewForConfig(&rest.Config{Host: cluster.URL})
+	client, err := kubernetes.NewForConfig(&rest.Config{QPS: -1, Host: cluster.URL})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"k8s.io/client-go/kubernetes"
@@ -41,7 +42,7 @@ func withTestUserPerms(t *testing.T, username string, groups []string, allowed [
 func TestFilterNamespacesForUser_NoAuth(t *testing.T) {
 	// No user on context (auth disabled): pass-through whatever was requested.
 	got := filterNamespacesForUser(context.Background(), []string{"a", "b"})
-	if !equalSlice(got, []string{"a", "b"}) {
+	if !slices.Equal(got, []string{"a", "b"}) {
 		t.Errorf("got %v, want [a b]", got)
 	}
 	if got := filterNamespacesForUser(context.Background(), nil); got != nil {
@@ -55,7 +56,7 @@ func TestFilterNamespacesForUser_ClusterAdmin(t *testing.T) {
 	if got := filterNamespacesForUser(ctx, nil); got != nil {
 		t.Errorf("got %v, want nil", got)
 	}
-	if got := filterNamespacesForUser(ctx, []string{"foo"}); !equalSlice(got, []string{"foo"}) {
+	if got := filterNamespacesForUser(ctx, []string{"foo"}); !slices.Equal(got, []string{"foo"}) {
 		t.Errorf("got %v, want [foo]", got)
 	}
 }
@@ -65,13 +66,13 @@ func TestFilterNamespacesForUser_Restricted(t *testing.T) {
 
 	// "All namespaces" request → only allowed set.
 	got := filterNamespacesForUser(ctx, nil)
-	if !equalSlice(got, []string{"team-a", "team-b"}) {
+	if !slices.Equal(got, []string{"team-a", "team-b"}) {
 		t.Errorf("got %v, want [team-a team-b]", got)
 	}
 
 	// Specific allowed namespace → returned.
 	got = filterNamespacesForUser(ctx, []string{"team-a"})
-	if !equalSlice(got, []string{"team-a"}) {
+	if !slices.Equal(got, []string{"team-a"}) {
 		t.Errorf("got %v, want [team-a]", got)
 	}
 
@@ -205,18 +206,6 @@ func TestCanReadClusterScopedKind_AllowedCachesResult(t *testing.T) {
 	if calls != 0 {
 		t.Errorf("cache hit should skip SAR; got %d calls", calls)
 	}
-}
-
-func equalSlice(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 func TestClampToNamespacePinLeavesAuthorizationToTheCaller(t *testing.T) {

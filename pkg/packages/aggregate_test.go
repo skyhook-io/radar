@@ -1,6 +1,7 @@
 package packages
 
 import (
+	"slices"
 	"testing"
 )
 
@@ -91,7 +92,7 @@ func TestAggregate_CertManager_AllThreeSources(t *testing.T) {
 		t.Errorf("want chart=cert-manager, got %q", r.Chart)
 	}
 	want := []SourceCode{SourceHelm, SourceLabels, SourceCRDs}
-	if !equalSources(r.Sources, want) {
+	if !slices.Equal(r.Sources, want) {
 		t.Errorf("want sources=%v, got %v", want, r.Sources)
 	}
 }
@@ -127,7 +128,7 @@ func TestAggregate_Karpenter_NoHelmAccess(t *testing.T) {
 		t.Errorf("want chart=karpenter, got %q", r.Chart)
 	}
 	want := []SourceCode{SourceLabels, SourceCRDs}
-	if !equalSources(r.Sources, want) {
+	if !slices.Equal(r.Sources, want) {
 		t.Errorf("want sources=%v, got %v", want, r.Sources)
 	}
 	// Both CRDs map to "karpenter" — should fold into the same row,
@@ -157,7 +158,7 @@ func TestAggregate_RawOperator_KnownGroup(t *testing.T) {
 	if r.Version != "" {
 		t.Errorf("CRD API version must not populate package Version, got %q", r.Version)
 	}
-	if !equalSources(r.Sources, []SourceCode{SourceCRDs}) {
+	if !slices.Equal(r.Sources, []SourceCode{SourceCRDs}) {
 		t.Errorf("want sources=[C], got %v", r.Sources)
 	}
 	crd := findContrib(r, SourceCRDs)
@@ -191,11 +192,11 @@ func TestAggregate_ChartlessIntegrationKeepsItsOwnRow(t *testing.T) {
 	for _, r := range rows {
 		switch r.Namespace {
 		case "payments":
-			if !equalSources(r.Sources, []SourceCode{SourceHelm}) {
+			if !slices.Equal(r.Sources, []SourceCode{SourceHelm}) {
 				t.Errorf("user release took CRD evidence: sources=%v", r.Sources)
 			}
 		case "":
-			if !equalSources(r.Sources, []SourceCode{SourceCRDs}) {
+			if !slices.Equal(r.Sources, []SourceCode{SourceCRDs}) {
 				t.Errorf("Gateway API row sources=%v, want [C]", r.Sources)
 			}
 			if r.Chart != "gateway.networking.k8s.io" || r.FromCRDGroup != "gateway.networking.k8s.io" {
@@ -259,7 +260,7 @@ func TestAggregate_ArgoHelmApp_MergesWithHelmRelease(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("want 1 merged row, got %d: %+v", len(rows), rows)
 	}
-	if got := rows[0].Sources; !equalSources(got, []SourceCode{SourceHelm, SourceArgoCD}) {
+	if got := rows[0].Sources; !slices.Equal(got, []SourceCode{SourceHelm, SourceArgoCD}) {
 		t.Errorf("want sources=[H,A], got %v", got)
 	}
 }
@@ -285,7 +286,7 @@ func TestAggregate_FluxKustomization_NoChart(t *testing.T) {
 	if r.Chart != "infra-controllers" {
 		t.Errorf("want chart=infra-controllers, got %q", r.Chart)
 	}
-	if !equalSources(r.Sources, []SourceCode{SourceFluxCD}) {
+	if !slices.Equal(r.Sources, []SourceCode{SourceFluxCD}) {
 		t.Errorf("want sources=[F], got %v", r.Sources)
 	}
 }
@@ -401,7 +402,7 @@ func TestAggregate_SourceOrderIsCanonical(t *testing.T) {
 	for _, r := range rows {
 		if r.Chart == "cert-manager" {
 			want := []SourceCode{SourceHelm, SourceLabels, SourceCRDs, SourceArgoCD, SourceFluxCD}
-			if !equalSources(r.Sources, want) {
+			if !slices.Equal(r.Sources, want) {
 				t.Errorf("want canonical sources %v, got %v", want, r.Sources)
 			}
 			return
@@ -661,18 +662,6 @@ func findContrib(r PackageRow, src SourceCode) SourceContribution {
 		}
 	}
 	return SourceContribution{}
-}
-
-func equalSources(a, b []SourceCode) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 func TestWorseHealthCommutativeNeutral(t *testing.T) {

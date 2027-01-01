@@ -269,8 +269,14 @@ func InitTestResourceCacheFromConfig(cfg k8score.CacheConfig) error {
 func (s *connectionCache) installTestCache(cache *ResourceCache, complete bool) error {
 	s.once.Do(func() {})
 	cache.generation = clusterBuildSequence.Add(1)
+	replaced := s.promoted.Load()
 	if !s.promote(cache, complete) {
 		return fmt.Errorf("cluster changed during cache initialization")
+	}
+	// A dropped cache keeps hundreds of informer goroutines for the rest of the
+	// test binary, which slows every later test in the package.
+	if replaced != cache {
+		replaced.Stop()
 	}
 	return nil
 }

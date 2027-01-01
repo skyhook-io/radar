@@ -93,7 +93,13 @@ func TestCNPGLogsWatcherFailureRecovery(t *testing.T) {
 			}
 			target, _ := cnpgFollowTarget(t, client, pod)
 			events, _ := cnpgFollowEvents(t, target, LogQuery{Container: "postgres", TailLines: 100}, nil)
-			timer := time.NewTimer(12 * time.Second)
+			// Modes that never recover are watched for several rediscoveries, each
+			// of which could wrongly clear or repeat the warning.
+			window := 12 * time.Second
+			if mode == "pending" || mode == "repeated" {
+				window = 8 * logDiscoveryInterval
+			}
+			timer := time.NewTimer(window)
 			defer timer.Stop()
 			warnings := 0
 			for {

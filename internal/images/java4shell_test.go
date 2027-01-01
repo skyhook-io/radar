@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/skyhook-io/radar/pkg/resourceid"
@@ -247,29 +248,31 @@ func TestJava4ShellSpendsLookupBudgetOnUncachedImages(t *testing.T) {
 }
 
 func TestJava4ShellPacedScanChecksMoreThanTheOneShotLimit(t *testing.T) {
-	const images = maxLookupsPerCall + 1
-	var targets []Java4ShellPod
-	lookup := &fakeLookup{configs: map[string]*v1.ConfigFile{}}
-	node := &corev1.Node{Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{Architecture: "amd64", OperatingSystem: "linux"}}}
-	for i := range 1200 {
-		image := fmt.Sprintf("registry.example/team/app-%03d", i%images)
-		ref := image + "@sha256:" + strings.Repeat("a", 64)
-		lookup.configs[refKey(t, ref)] = &v1.ConfigFile{Config: v1.Config{Env: []string{"JAVA_VERSION=jdk8u432-b06"}}}
-		pod := runningPod("team", fmt.Sprintf("fixture-%04d", i), "worker", "app", map[string][2]string{"app": {image + ":1", ref}})
-		pod.Status.ContainerStatuses[0].State.Running = &corev1.ContainerStateRunning{}
-		targets = append(targets, Java4ShellPod{Pod: pod, Node: node})
-	}
-	next := 0
-	result, err := fakeInventory(lookup).ScanJava4Shell(context.Background(), targets, nil, nil, func(done, total int) {
-		if done != next || total != images {
-			t.Errorf("unexpected progress %d/%d, wanted %d/%d", done, total, next, images)
+	synctest.Test(t, func(t *testing.T) {
+		const images = maxLookupsPerCall + 1
+		var targets []Java4ShellPod
+		lookup := &fakeLookup{configs: map[string]*v1.ConfigFile{}}
+		node := &corev1.Node{Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{Architecture: "amd64", OperatingSystem: "linux"}}}
+		for i := range 1200 {
+			image := fmt.Sprintf("registry.example/team/app-%03d", i%images)
+			ref := image + "@sha256:" + strings.Repeat("a", 64)
+			lookup.configs[refKey(t, ref)] = &v1.ConfigFile{Config: v1.Config{Env: []string{"JAVA_VERSION=jdk8u432-b06"}}}
+			pod := runningPod("team", fmt.Sprintf("fixture-%04d", i), "worker", "app", map[string][2]string{"app": {image + ":1", ref}})
+			pod.Status.ContainerStatuses[0].State.Running = &corev1.ContainerStateRunning{}
+			targets = append(targets, Java4ShellPod{Pod: pod, Node: node})
 		}
-		next++
+		next := 0
+		result, err := fakeInventory(lookup).ScanJava4Shell(context.Background(), targets, nil, nil, func(done, total int) {
+			if done != next || total != images {
+				t.Errorf("unexpected progress %d/%d, wanted %d/%d", done, total, next, images)
+			}
+			next++
+		})
+		if err != nil || next != images+1 || lookup.calls.Load() != images ||
+			len(result.Unassessed) != 0 || result.UnaffectedByMajor[8] != 1200 || result.Matches != 0 {
+			t.Fatalf("paced scan: completed=%d lookups=%d result=%+v error=%v", next-1, lookup.calls.Load(), result, err)
+		}
 	})
-	if err != nil || next != images+1 || lookup.calls.Load() != images ||
-		len(result.Unassessed) != 0 || result.UnaffectedByMajor[8] != 1200 || result.Matches != 0 {
-		t.Fatalf("paced scan: completed=%d lookups=%d result=%+v error=%v", next-1, lookup.calls.Load(), result, err)
-	}
 }
 
 func TestJava4ShellNeverDialsRadarLoopback(t *testing.T) {

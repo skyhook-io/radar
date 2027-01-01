@@ -323,15 +323,10 @@ jobs:
           go-version: '1.27'
           cache: false
 
-      - name: Restore Go caches
-        uses: ./.github/actions/go-cache-restore
-
+      # The package needs only the standard library and a YAML parser, so it
+      # builds faster than the Go caches restore.
       - name: Check repo hygiene
-        run: go test -ldflags=-w ./internal/server -run '^(TestNoEffortNotesReferencedFromSource|TestWorkflowHygiene)$'
-
-      - name: Save Go build cache
-        if: env.GO_CACHE_SAVE == 'true'
-        uses: ./.github/actions/go-cache-save
+        run: go test -ldflags=-w ./internal/repohygiene
 
   # Tests and the checks below run as two jobs so they finish in parallel:
   # the unit tests alone take as long as everything else here combined.
@@ -355,8 +350,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Vitest leaves one core idle by default.
       - name: Test
-        run: npm run test
+        run: npm run test -- --maxWorkers=100%
         working-directory: web
 
       - name: Test metrics evidence capture
@@ -465,7 +461,7 @@ jobs:
         working-directory: packages/k8s-ui
 
       - name: Run tests
-        run: npm test
+        run: npm test -- --maxWorkers=100%
         working-directory: packages/k8s-ui
 
   helm:

@@ -57,7 +57,7 @@ async function mount(view: 'grid' | 'drawer', opts: { resource?: unknown; kind?:
   const Charts = view === 'grid' ? PrometheusChartsGrid : PrometheusCharts
   const host = document.createElement('div')
   const root = createRoot(host)
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } })
   const render = (next: { resource?: unknown; disabledFeatures?: DisabledFeature[] } = {}) => act(async () => {
     root.render(
       <MemoryRouter>

@@ -1253,7 +1253,7 @@ func TestBuild_ConfigMapReferencedBy(t *testing.T) {
 		"spec.template.spec.containers[].envFrom[].configMapRef.name",
 		"spec.template.spec.volumes[].configMap.name",
 	}
-	if got := ref.Paths; !stringSlicesEqual(got, wantPaths) {
+	if got := ref.Paths; !slices.Equal(got, wantPaths) {
 		t.Fatalf("ReferencedBy paths: got %+v want %+v", got, wantPaths)
 	}
 }
@@ -1326,18 +1326,6 @@ func TestBuild_SecretReferencedByCapsIncludingOwnedPods(t *testing.T) {
 func ptrBool(b bool) *bool { return &b }
 
 func ptrInt64(v int64) *int64 { return &v }
-
-func stringSlicesEqual(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
 
 func readyPod(name, namespace string, podLabels map[string]string, ready bool) *corev1.Pod {
 	status := corev1.ConditionFalse
