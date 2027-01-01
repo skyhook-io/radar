@@ -161,13 +161,13 @@ export function HelmReleaseDrawer({ release, onClose, onNavigateToResource, isOp
       {observed ? (
         <ObservedHelmReleaseDrawer release={release} notCollected={notCollected} onClose={onClose} onNavigateToResource={onNavigateToResource} />
       ) : (
-        <FullHelmRelease release={release} onClose={onClose} onNavigateToResource={onNavigateToResource} />
+        <FullHelmRelease release={release} isOpen={isOpen} onClose={onClose} onNavigateToResource={onNavigateToResource} />
       )}
     </HelmDrawerFrame>
   )
 }
 
-function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmReleaseDrawerProps, 'release' | 'onClose' | 'onNavigateToResource'>) {
+function FullHelmRelease({ release, isOpen, onClose, onNavigateToResource }: Pick<HelmReleaseDrawerProps, 'release' | 'isOpen' | 'onClose' | 'onNavigateToResource'>) {
   const navigate = useWorkspaceNavigate()
   const [activeTab, setActiveTab] = useState<TabId>('overview')
   const [copied, setCopied] = useState<string | null>(null)
@@ -271,9 +271,10 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
   const uninstallMutation = useHelmUninstall()
   const uninstallDialogShown = useRef(false)
   useEffect(() => {
-    uninstallDialogShown.current = showUninstallConfirm
+    // The closing drawer stays mounted while it animates out.
+    uninstallDialogShown.current = showUninstallConfirm && !!isOpen
     return () => { uninstallDialogShown.current = false }
-  }, [showUninstallConfirm])
+  }, [showUninstallConfirm, isOpen])
   const upgradePreviewMutation = useHelmPreviewValues()
   const isPreviewingUpgrade = upgradePreviewMutation.isPending
   const queryClient = useQueryClient()

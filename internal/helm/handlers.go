@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/redaction"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
@@ -900,6 +901,7 @@ func (h *Handlers) handleUninstall(w http.ResponseWriter, r *http.Request) {
 		err = client.uninstallWith(cfg, name)
 	}
 	if err != nil {
+		log.Printf("[helm] Failed to uninstall %q/%q: %s", namespace, name, redaction.RedactKnownSecrets(err.Error()))
 		writeUninstallError(w, err)
 		return
 	}

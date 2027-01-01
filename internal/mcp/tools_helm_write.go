@@ -488,7 +488,10 @@ func uninstallIncompleteForAgent(incomplete *helm.UninstallIncompleteError, err 
 	if others := incomplete.Requested - len(incomplete.Failures); others > 0 {
 		outcome = fmt.Sprintf("The other %d are deleted or being deleted", others)
 	} else if incomplete.Requested > 0 {
-		outcome = "Helm tried every resource and confirmed no deletion"
+		outcome = "Kubernetes refused every deletion"
+		if !incomplete.Refused() {
+			outcome = "No deletion was confirmed, so check which resources are left"
+		}
 	}
 	return fmt.Errorf("Helm %w. %s. The release and its history are still stored, normally as uninstalling, and manage_helm refuses a release in that state. To finish, fix the cause, then have someone allowed to delete every resource uninstall again in Radar's UI or with the Helm CLI. Deleting a refused resource by hand isn't enough: Kubernetes refuses a caller without permission even when the object is gone", err, outcome)
 }
@@ -526,6 +529,9 @@ func uninstallAccessSummary(preview *helm.MCPUninstallPreview) string {
 	}
 	if n := len(preview.Unchecked); n > 0 {
 		fmt.Fprintf(&out, "Permission to delete %d of the %d resources couldn't be checked (deleteUnchecked). ", n, len(preview.Delete))
+	}
+	if n := preview.ParseErrors; n > 0 {
+		fmt.Fprintf(&out, "%d documents in the release's manifest couldn't be read (parseErrors), so what they hold isn't listed or checked. ", n)
 	}
 	if out.Len() == 0 {
 		return "No missing delete permission was found for the resources; admission policies, hooks and Helm's own release Secrets weren't checked. "

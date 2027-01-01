@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -44,10 +45,17 @@ func (e *UninstallIncompleteError) Error() string {
 	if e.Requested == 0 {
 		return "Helm stopped before deleting any of the release's resources: " + e.reasons("; ")
 	}
-	if !e.refused() {
-		return fmt.Sprintf("couldn't confirm that %d of the release's %d resources were deleted: %s", len(e.Failures), e.Requested, e.reasons("; "))
+	return e.headline() + ": " + e.reasons("; ")
+}
+
+// headline counts what Helm tried: a release can also hold resources its chart
+// tells Helm to keep.
+func (e *UninstallIncompleteError) headline() string {
+	verb := "delete"
+	if !e.Refused() {
+		verb = "confirm deleting"
 	}
-	return fmt.Sprintf("%d of the release's %d resources couldn't be deleted: %s", len(e.Failures), e.Requested, e.reasons("; "))
+	return fmt.Sprintf("Helm couldn't %s %d of the %d resources it tried", verb, len(e.Failures), e.Requested)
 }
 
 func (e *UninstallIncompleteError) Unwrap() []error { return e.Failures }
@@ -64,9 +72,9 @@ func (e *UninstallIncompleteError) reasons(separator string) string {
 	return strings.Join(reasons, separator)
 }
 
-// refused reports whether Kubernetes denied every failed delete. Any other
+// Refused reports whether Kubernetes denied every failed delete. Any other
 // failure, such as a lost response, can follow a delete that went through.
-func (e *UninstallIncompleteError) refused() bool {
+func (e *UninstallIncompleteError) Refused() bool {
 	for _, failure := range e.Failures {
 		if !apierrors.IsForbidden(failure) {
 			return false
@@ -76,7 +84,7 @@ func (e *UninstallIncompleteError) refused() bool {
 }
 
 func (e *UninstallIncompleteError) status() int {
-	if e.refused() {
+	if e.Refused() {
 		return http.StatusForbidden
 	}
 	return http.StatusInternalServerError
@@ -91,26 +99,58 @@ func (e *UninstallIncompleteError) browserMessage() string {
 			"Reason:\n" + reasons + "\n\nFix this, then uninstall again."
 	}
 	state := "The release is still in Helm's list."
-	if len(e.Failures) < e.Requested {
-		state = "The rest are deleted or being deleted, and the release is still in Helm's list."
+	if others := e.Requested - len(e.Failures); others > 0 {
+		state = fmt.Sprintf("The other %d are deleted or being deleted, and the release is still in Helm's list.", others)
 	}
-	if !e.refused() {
-		return fmt.Sprintf("Helm couldn't confirm that %d of %d resources were deleted. %s\n\nReason:\n%s\n\nFix this and check what's left, then uninstall again.",
-			len(e.Failures), e.Requested, state, reasons)
+	next := "Fix this, then uninstall again. If permission is missing, someone who has it can run the uninstall."
+	if !e.Refused() {
+		next = "Fix this and check what's left, then uninstall again."
 	}
-	return fmt.Sprintf("%d of %d resources couldn't be deleted. %s\n\nReason:\n%s\n\nFix this, then uninstall again. If permission is missing, someone who has it can run the uninstall.",
-		len(e.Failures), e.Requested, state, reasons)
+	return fmt.Sprintf("%s. %s\n\nReason:\n%s\n\n%s", e.headline(), state, reasons, next)
 }
 
-// deleteCounter counts the resources an uninstall asks Kubernetes to delete.
-type deleteCounter struct {
+// resourceDeleter deletes as Helm's client does, and keeps count. It hands Helm
+// one resource at a time because the errors Helm collects don't say which
+// resource each is about, and not every Kubernetes error does either.
+type resourceDeleter struct {
 	*kube.Client
 	requested int
 }
 
-func (c *deleteCounter) DeleteWithPropagationPolicy(resources kube.ResourceList, policy metav1.DeletionPropagation) (*kube.Result, []error) {
-	c.requested += len(resources)
-	return c.Client.DeleteWithPropagationPolicy(resources, policy)
+func (d *resourceDeleter) DeleteWithPropagationPolicy(resources kube.ResourceList, policy metav1.DeletionPropagation) (*kube.Result, []error) {
+	d.requested += len(resources)
+	result := &kube.Result{}
+	var failures []error
+	var mu sync.Mutex
+	var sameKind sync.WaitGroup
+	previous := ""
+	for _, info := range resources {
+		// Helm finishes one kind before it starts the next.
+		kind := info.Object.GetObjectKind().GroupVersionKind().Kind
+		if kind != previous {
+			sameKind.Wait()
+			previous = kind
+		}
+		sameKind.Go(func() {
+			one, errs := d.Client.DeleteWithPropagationPolicy(kube.ResourceList{info}, policy)
+			mu.Lock()
+			defer mu.Unlock()
+			if one != nil {
+				result.Deleted = append(result.Deleted, one.Deleted...)
+			}
+			for _, err := range errs {
+				if !strings.Contains(err.Error(), strconv.Quote(info.Name)) {
+					err = fmt.Errorf("%s %q: %w", kind, info.Name, err)
+				}
+				failures = append(failures, err)
+			}
+		})
+	}
+	sameKind.Wait()
+	if len(failures) > 0 {
+		return nil, failures
+	}
+	return result, nil
 }
 
 // runUninstall runs Helm's uninstall and recovers the errors Helm hides. When
@@ -127,16 +167,16 @@ func runUninstall(cfg *action.Configuration, name string) error {
 		}
 		cfg.Log(format, args...)
 	}
-	counter := &deleteCounter{}
+	deleter := &resourceDeleter{}
 	if client, ok := cfg.KubeClient.(*kube.Client); ok {
-		counter.Client = client
-		run.KubeClient = counter
+		deleter.Client = client
+		run.KubeClient = deleter
 	}
 	uninstall := action.NewUninstall(&run)
 	uninstall.Timeout = 120 * time.Second
 	_, err := uninstall.Run(name)
 	if err != nil && len(hidden) > 0 {
-		return &UninstallIncompleteError{Requested: counter.requested, Failures: hidden}
+		return &UninstallIncompleteError{Requested: deleter.requested, Failures: hidden}
 	}
 	return err
 }
@@ -287,4 +327,4 @@ func writeHelmForbidden(w http.ResponseWriter, action string, err error) {
 	writeError(w, http.StatusForbidden, "insufficient permissions to "+action+": "+redaction.RedactKnownSecrets(err.Error()))
 }
 
-var _ kube.InterfaceDeletionPropagation = (*deleteCounter)(nil)
+var _ kube.InterfaceDeletionPropagation = (*resourceDeleter)(nil)

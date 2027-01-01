@@ -1,11 +1,14 @@
 package mcp
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 
 	"helm.sh/helm/v3/pkg/release"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/helm"
@@ -40,7 +43,7 @@ func TestManageHelmUninstallWithADeniedResource(t *testing.T) {
 	}
 	t.Log(err)
 	for _, want := range []string{
-		"Helm uninstall failed: 1 of the release's 3 resources couldn't be deleted",
+		"Helm uninstall failed: Helm couldn't delete 1 of the 3 resources it tried",
 		`User "helm-reviewer" cannot delete resource "httproutes"`,
 		"The other 2 are deleted or being deleted",
 		"history are still stored",
@@ -81,6 +84,7 @@ func TestUninstallAccessSummary(t *testing.T) {
 		{"nothing to delete", helm.MCPUninstallPreview{}, nil, "permission"},
 		{"nothing missing", helm.MCPUninstallPreview{Delete: refs("a")}, []string{"No missing delete permission", "weren't checked"}, "WARNING"},
 		{"unchecked", helm.MCPUninstallPreview{Delete: refs("a", "b"), Unchecked: refs("b")}, []string{"1 of the 2 resources couldn't be checked"}, "No missing"},
+		{"unreadable documents", helm.MCPUninstallPreview{Delete: refs("a"), ParseErrors: 2}, []string{"2 documents in the release's manifest couldn't be read"}, "No missing"},
 		{"denied and unchecked", helm.MCPUninstallPreview{Delete: refs("a", "b"), CannotDelete: refs("a"), Unchecked: refs("b")}, []string{"still try to delete the others", "1 of the 2 resources couldn't be checked"}, "would delete"},
 		{"everything denied", helm.MCPUninstallPreview{Delete: refs("a"), CannotDelete: refs("a")}, []string{"may not delete 1 of the 1"}, "try to delete the others"},
 		{"unknown kind deletes nothing", helm.MCPUninstallPreview{Delete: refs("a", "b"), UnknownKind: refs("a"), CannotDelete: refs("b")}, []string{"fails without deleting any resource", "can't finish"}, "try to delete the others"},
@@ -93,6 +97,22 @@ func TestUninstallAccessSummary(t *testing.T) {
 		}
 		if strings.Contains(got, tt.not) {
 			t.Errorf("%s: unexpected %q in %q", tt.name, tt.not, got)
+		}
+	}
+}
+
+func TestUninstallIncompleteForAgentWhenNothingIsConfirmed(t *testing.T) {
+	refused := apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "a", errors.New("no"))
+	for _, tt := range []struct {
+		failure error
+		want    string
+	}{
+		{refused, "Kubernetes refused every deletion"},
+		{errors.New("connection reset"), "No deletion was confirmed, so check which resources are left"},
+	} {
+		incomplete := &helm.UninstallIncompleteError{Requested: 1, Failures: []error{tt.failure}}
+		if got := uninstallIncompleteForAgent(incomplete, incomplete).Error(); !strings.Contains(got, tt.want) {
+			t.Errorf("missing %q in %q", tt.want, got)
 		}
 	}
 }

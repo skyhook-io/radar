@@ -51,14 +51,14 @@ func TestUninstallOverRESTReportsWhatHelmHides(t *testing.T) {
 			name:    "one refused",
 			setup:   func(a *helmtest.API) { a.Deny["httproutes"] = true },
 			status:  http.StatusForbidden,
-			want:    []string{"1 of 3 resources couldn't be deleted. The rest are deleted or being deleted", `cannot delete resource "httproutes"`, "still in Helm's list"},
+			want:    []string{"Helm couldn't delete 1 of the 3 resources it tried. The other 2 are deleted or being deleted", `cannot delete resource "httproutes"`, "still in Helm's list"},
 			deleted: []string{"configmaps/flags", "configmaps/settings"},
 		},
 		{
 			name:   "all refused",
 			setup:  func(a *helmtest.API) { a.Deny["httproutes"], a.Deny["configmaps"] = true, true },
 			status: http.StatusForbidden,
-			want:   []string{"3 of 3 resources couldn't be deleted. The release is still", `"flags" is forbidden`, `"settings" is forbidden`, `"web" is forbidden`},
+			want:   []string{"Helm couldn't delete 3 of the 3 resources it tried. The release is still", `"flags" is forbidden`, `"settings" is forbidden`, `"web" is forbidden`},
 		},
 		{
 			name: "refused and failed",
@@ -67,7 +67,7 @@ func TestUninstallOverRESTReportsWhatHelmHides(t *testing.T) {
 				a.Break["configmaps/flags"] = "storage unavailable, password=hunter2hunter2"
 			},
 			status:  http.StatusInternalServerError,
-			want:    []string{"couldn't confirm that 2 of 3 resources were deleted", "storage unavailable", `cannot delete resource "httproutes"`},
+			want:    []string{"couldn't confirm deleting 2 of the 3 resources", `ConfigMap "flags": `, "storage unavailable", `cannot delete resource "httproutes"`},
 			deleted: []string{"configmaps/settings"},
 		},
 		{
@@ -114,7 +114,7 @@ func TestUninstallReasonsStayOutOfTheSharedErrorLog(t *testing.T) {
 		t.Fatalf("%d %v", code, body)
 	}
 	entries := errorlog.GetEntries()
-	if len(entries) != 1 || !strings.HasPrefix(entries[0].Message, "Helm couldn't confirm that 2 of 2 resources were deleted.") {
+	if len(entries) != 1 || !strings.HasPrefix(entries[0].Message, "Helm couldn't confirm deleting 2 of the 2 resources it tried.") {
 		t.Fatalf("%+v", entries)
 	}
 	for _, private := range []string{"web", "settings", helmtest.User, helmtest.Namespace, "storage"} {
@@ -172,7 +172,7 @@ func TestUninstallIncompleteErrorCapsReasons(t *testing.T) {
 		incomplete.Failures = append(incomplete.Failures, fmt.Errorf("refused %02d", 11-i))
 	}
 	got := incomplete.Error()
-	if !strings.Contains(got, "couldn't confirm that 12 of the release's 30") || !strings.Contains(got, "refused 00; refused 01") || !strings.HasSuffix(got, "refused 09; and 2 more") {
+	if !strings.Contains(got, "couldn't confirm deleting 12 of the 30") || !strings.Contains(got, "refused 00; refused 01") || !strings.HasSuffix(got, "refused 09; and 2 more") {
 		t.Fatal(got)
 	}
 }
