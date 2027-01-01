@@ -69,7 +69,6 @@ import { ConsentCard } from "./parts";
 import type { ConsentSubject } from "./AgentControls";
 import { type RunSummary, type ExecutionProfile } from "../../api/diagnose";
 import { useContexts } from "../../api/client";
-import { useCurrentConnectionId } from "../../api/connectionBinding";
 import { DialogHostOpenContext } from "@skyhook-io/k8s-ui/components/ui/DialogPortal";
 import {
   formatInvestigationTarget,
@@ -340,21 +339,19 @@ export function DiagnoseSurface({
     d.profile,
     d.needsConsent && !d.hosted,
   );
-  const connectionId = useCurrentConnectionId();
   const consentActions = useApproveAfterSignin({
     approve: d.approveConsent,
     cancel: d.cancelConsent,
     signin,
     // Closing, or asking about something else, drops an approval still waiting
-    // on the check: the card names what it approves. So does a new connection,
-    // which may be to another cluster. The cluster's name is left out because it
-    // can be filled in after the card shows.
+    // on the check: the card names what it approves. The cluster is left out
+    // because it can be filled in after the card shows; a switch takes the card
+    // down.
     attemptKey: JSON.stringify([
       d.selectedAgent,
       d.profile,
       d.pendingTarget && { ...d.pendingTarget, context: undefined },
       isOpen,
-      connectionId,
     ]),
   });
   const signinNotice =

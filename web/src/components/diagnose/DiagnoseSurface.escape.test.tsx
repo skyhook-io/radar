@@ -322,6 +322,7 @@ describe("the docked panel on its way out", () => {
       surface()!.querySelector<HTMLElement>("button.btn-brand")!;
     beforeEach(async () => {
       api.consented = false;
+      observeConnectionStatus({ connectionId: "first" });
       await openPanel(() => investigate("cart"));
       expect(probe.d.needsConsent).toBe(true);
       await act(async () => approve().click());
@@ -345,7 +346,7 @@ describe("the docked panel on its way out", () => {
 
     it("is dropped when the cluster connection changes", async () => {
       await act(async () => observeConnectionStatus({ connectionId: "new" }));
-      expect(approve().textContent).not.toContain("Checking sign-in");
+      expect(probe.d.needsConsent).toBe(false);
       await act(async () => api.signinAnswered());
       expect(api.recordConsent).not.toHaveBeenCalled();
     });

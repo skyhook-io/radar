@@ -32,7 +32,10 @@ import {
   investigationCapacity,
 } from "../../api/diagnose";
 import { getApiBase } from "../../api/config";
-import { connectionHeaderValue } from "../../api/connectionBinding";
+import {
+  connectionHeaderValue,
+  useCurrentConnectionId,
+} from "../../api/connectionBinding";
 import { useContexts } from "../../api/client";
 import {
   type InvestigationRefusal,
@@ -1367,6 +1370,7 @@ function RoutedDiagnoseProvider({
     setConsentError(null);
     const t = pendingTarget;
     const approval = ++consentApprovalRef.current;
+    const apiBase = getApiBase();
     const connection = connectionHeaderValue();
     // The server ENFORCES consent at start, so the acknowledgment must land
     // before the run request — awaiting also makes it durable for the CLI.
@@ -1376,8 +1380,8 @@ function RoutedDiagnoseProvider({
         // Cancelled while the acknowledgment was in flight, or the cluster
         // changed under it: consent is recorded, but the start never runs.
         if (approval !== consentApprovalRef.current) return;
-        // The connection changes before the contexts list is fetched again.
-        if (connection !== connectionHeaderValue()) return;
+        if (apiBase !== getApiBase() || connection !== connectionHeaderValue())
+          return;
         if (
           t?.context &&
           currentContextRef.current &&
@@ -1414,6 +1418,27 @@ function RoutedDiagnoseProvider({
     if (!activeRunIdRef.current) setView("home");
   }, [pendingTarget, giveQuestionBack]);
   const dismissError = useCallback(() => setStartFailure(null), []);
+  const dropPendingStart = useCallback(
+    (t: Target) => {
+      consentApprovalRef.current++;
+      giveQuestionBack(t);
+      setPendingTarget(null);
+      setConsentError(null);
+      if (!activeRunIdRef.current) setView("home");
+    },
+    [giveQuestionBack],
+  );
+  // The connection changes before the contexts list is fetched again, and the
+  // card would name the old cluster while approving a run on the new one.
+  const connectionId = useCurrentConnectionId();
+  const knownConnectionRef = useRef(connectionId);
+  useEffect(() => {
+    const changed =
+      !!knownConnectionRef.current &&
+      knownConnectionRef.current !== connectionId;
+    knownConnectionRef.current = connectionId;
+    if (changed && pendingTarget) dropPendingStart(pendingTarget);
+  }, [connectionId, pendingTarget, dropPendingStart]);
   useEffect(() => {
     if (!pendingTarget || !currentContext) return;
     // A start opened before the cluster was known belongs to the first one
@@ -1422,14 +1447,9 @@ function RoutedDiagnoseProvider({
       setPendingTarget({ ...pendingTarget, context: currentContext });
       return;
     }
-    if (pendingTarget.context !== currentContext) {
-      consentApprovalRef.current++;
-      giveQuestionBack(pendingTarget);
-      setPendingTarget(null);
-      setConsentError(null);
-      if (!activeRunIdRef.current) setView("home");
-    }
-  }, [currentContext, pendingTarget, giveQuestionBack]);
+    if (pendingTarget.context !== currentContext)
+      dropPendingStart(pendingTarget);
+  }, [currentContext, pendingTarget, dropPendingStart]);
 
   // Reserve a right gutter on the CONTENT area (not the navbar/rail — those stay
   // global and static) so docked content reflows beside the panel. Wide viewports
