@@ -6,8 +6,6 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { useServicePodCounts } from './client'
 import { setApiBase } from './config'
 
-vi.mock('../context/clusterConnected', () => ({ useClusterConnected: () => true }))
-
 afterEach(() => {
   setApiBase('/api')
   vi.unstubAllGlobals()
