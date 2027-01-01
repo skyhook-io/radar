@@ -487,6 +487,12 @@ describe('Helm list when Radar protects its own namespace', () => {
     expect(row(container, 'placed')).not.toContain('Limited details')
   })
 
+  it('marks a release stored outside the picked namespaces when no callout explains it', () => {
+    const container = renderView({ data: { ...ownOnly, observed: [{ ...observed, storageNamespace: 'flux-system' }, radar] } })
+    expect(callouts(container)).toHaveLength(0)
+    expect(row(container, 'api')).toContain('Limited details')
+  })
+
   it('keeps the callout for another unread namespace, and the mark only on the protected one', () => {
     const container = renderView({ data: { ...ownOnly, observed: [observed, radar], storageDenied: { count: 2, names: ['radar', 'team-b'] } } })
     expect(callouts(container)[0].textContent).toContain('Secrets in team-b, so')

@@ -79,12 +79,14 @@ describe('the note above a release in the namespace Radar protects', () => {
     expect(text).not.toContain('Radar can’t read')
   })
 
-  it('gives no reason until Radar says which one it is', () => {
-    detail.current = { data: seen }
+  it('gives no reason until Radar says which one it is, and keeps what else is missing', () => {
+    detail.current = { data: { ...seen, objectCoverage: { status: 'partial', gaps: [{ code: 'read_error', action: 'retry' }] } } }
     access.current = { namespaceProtected: false, workloadWritesPending: true }
     const text = mount(<ObservedHelmReleaseDrawer release={release} onClose={vi.fn()} />).textContent
     expect(text).not.toContain('Radar can’t read')
     expect(text).not.toContain('protects')
+    expect(text).toContain('a failed release can look fine')
+    expect(text).toContain('Some objects weren’t read')
   })
 })
 

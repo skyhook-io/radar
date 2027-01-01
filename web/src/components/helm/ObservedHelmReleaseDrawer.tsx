@@ -59,7 +59,6 @@ export function ObservedHelmReleaseDrawer({ release, notCollected, onClose, onNa
   const [refetch, isRefreshAnimating] = useRefreshAnimation(() => Promise.all([refetchRelease(), refresh()]))
   useEffect(() => setActiveTab('overview'), [release.namespace, release.name])
 
-  // The note waits for this answer rather than blame the caller's access first.
   const { namespaceProtected, workloadWritesPending: checkingProtection } = useNamespacedCapabilities(release.storageNamespace || release.namespace)
   const unread = namespaceProtected ? PROTECTED_RECORDS : UNREAD
   const flux = data?.managedByFluxHelmRelease
@@ -141,7 +140,7 @@ export function ObservedHelmReleaseDrawer({ release, notCollected, onClose, onNa
       </div>
 
       <div className="flex-1 overflow-y-auto">
-        {(notCollected || !checkingProtection) && <ObservedHelmDrawerNote coverage={data?.objectCoverage} notCollected={notCollected} protectedNamespace={namespaceProtected} refreshFailed={Boolean(data && error && !isStableClientError(error))} />}
+        <ObservedHelmDrawerNote checking={checkingProtection} coverage={data?.objectCoverage} notCollected={notCollected} protectedNamespace={namespaceProtected} refreshFailed={Boolean(data && error && !isStableClientError(error))} />
         {!data || isStableClientError(error) ? (
           <FetchResult loading={isLoading} error={error} notFoundMessage="No release found on the objects you can read" className="h-32" />
         ) : shownTab === 'overview' ? (

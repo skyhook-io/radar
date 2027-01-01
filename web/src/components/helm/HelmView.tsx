@@ -372,7 +372,7 @@ export function HelmView({ namespaces, selectedRelease, onReleaseClick }: HelmVi
                         onMouseEnter: () => setHighlightedIndex(-1),
                       }
                       return row.observed ? (
-                        <ObservedReleaseRow key={releaseIdentityKey(release)} {...shared} release={row.release} protectedRecords={storedInProtectedNamespace(row.release, inventory)} showHelmColumns={showHelmColumns} />
+                        <ObservedReleaseRow key={releaseIdentityKey(release)} {...shared} release={row.release} protectedRecords={storedInProtectedNamespace(row.release, inventory)} noCallout={!unexpectedGap} showHelmColumns={showHelmColumns} />
                       ) : (
                         <ReleaseRow key={releaseIdentityKey(release)} {...shared} release={row.release} upgradeInfo={upgradeInfo?.releases[releaseIdentityKey(release)]} />
                       )
@@ -436,7 +436,7 @@ interface ReleaseRowProps {
   onMouseEnter?: () => void
 }
 
-type ObservedReleaseRowProps = Omit<ReleaseRowProps, 'release' | 'upgradeInfo'> & { release: ObservedHelmRelease; protectedRecords: boolean; showHelmColumns: boolean }
+type ObservedReleaseRowProps = Omit<ReleaseRowProps, 'release' | 'upgradeInfo'> & { release: ObservedHelmRelease; protectedRecords: boolean; noCallout: boolean; showHelmColumns: boolean }
 
 // Get actionable tooltip content for health issues
 function getActionableTooltip(issue: string | undefined, summary: string | undefined, health: string): React.ReactNode {
@@ -596,7 +596,7 @@ function observedChartLabel(release: ObservedHelmRelease): { text: string; toolt
 }
 
 const ObservedReleaseRow = forwardRef<HTMLTableRowElement, ObservedReleaseRowProps>(
-  function ObservedReleaseRow({ release, protectedRecords, managers, showHelmColumns, isSelected, isHighlighted, onClick, onMouseEnter }, ref) {
+  function ObservedReleaseRow({ release, protectedRecords, noCallout, managers, showHelmColumns, isSelected, isHighlighted, onClick, onMouseEnter }, ref) {
   const chart = observedChartLabel(release)
   const unread = protectedRecords ? PROTECTED_RECORDS : UNREAD_FROM_HELM
   return (
@@ -618,7 +618,7 @@ const ObservedReleaseRow = forwardRef<HTMLTableRowElement, ObservedReleaseRowPro
           <Package className="w-4 h-4 text-theme-text-tertiary shrink-0" />
           <span className="min-w-0 truncate text-sm font-medium text-theme-text-primary phone:max-w-[calc(100%-1.5rem)] phone:shrink-0">{release.name}</span>
           <ReleaseHealthBadge release={release} observed />
-          {protectedRecords && (
+          {(protectedRecords || noCallout) && (
             <Tooltip content={PROTECTED_RECORDS}>
               <span tabIndex={0} onFocus={openTooltipOnKeyboardFocusOnly} className={clsx('badge-sm shrink-0 whitespace-nowrap', SEVERITY_BADGE.neutral)}>Limited details</span>
             </Tooltip>
