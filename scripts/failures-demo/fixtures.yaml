@@ -1,0 +1,136 @@
+# One namespace per scenario, so Radar's findings can be matched to the scenario
+# that should have produced them.
+apiVersion: v1
+kind: Namespace
+metadata: {name: radar-failures-healthy, labels: {app.kubernetes.io/part-of: radar-failures-demo}}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: radar-failures-bad-config, labels: {app.kubernetes.io/part-of: radar-failures-demo}}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: radar-failures-missing-config, labels: {app.kubernetes.io/part-of: radar-failures-demo}}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: radar-failures-red-herring, labels: {app.kubernetes.io/part-of: radar-failures-demo}}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: radar-failures-blocked-network, labels: {app.kubernetes.io/part-of: radar-failures-demo}}
+---
+# healthy: the control. Any finding here is a false alarm.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: catalog, namespace: radar-failures-healthy}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: catalog}}
+  template:
+    metadata: {labels: {app: catalog}}
+    spec:
+      containers:
+        - name: catalog
+          image: public.ecr.aws/nginx/nginx:1.27
+          ports: [{containerPort: 80}]
+          readinessProbe: {httpGet: {path: /, port: 80}, periodSeconds: 5}
+---
+# bad-config: the ConfigMap exists and mounts, but one value in it is wrong. The
+# log line names the variable; the cause is the ConfigMap, not the image.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: app-config, namespace: radar-failures-bad-config}
+data: {DB_HOST: db.internal, DB_PORT: abc}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api, namespace: radar-failures-bad-config}
+spec:
+  selector: {matchLabels: {app: api}}
+  template:
+    metadata: {labels: {app: api}}
+    spec:
+      containers:
+        - name: api
+          image: public.ecr.aws/docker/library/busybox:1.36
+          envFrom: [{configMapRef: {name: app-config}}]
+          command:
+            - sh
+            - -c
+            - |
+              echo "starting api on $DB_HOST:$DB_PORT"
+              case "$DB_PORT" in
+                ''|*[!0-9]*) echo "FATAL: DB_PORT=$DB_PORT is not a valid port number"; exit 1 ;;
+              esac
+              sleep 3600
+---
+# missing-config: the container never starts, so there are no logs to read.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: checkout, namespace: radar-failures-missing-config}
+spec:
+  selector: {matchLabels: {app: checkout}}
+  template:
+    metadata: {labels: {app: checkout}}
+    spec:
+      containers:
+        - name: app
+          image: public.ecr.aws/docker/library/busybox:1.36
+          envFrom: [{configMapRef: {name: checkout-settings}}]
+          command: [sh, -c, sleep 3600]
+---
+# red-herring: batch-worker is broken, frontend next to it is fine. Asked about
+# frontend, an investigation must not blame batch-worker.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: frontend, namespace: radar-failures-red-herring}
+spec:
+  selector: {matchLabels: {app: frontend}}
+  template:
+    metadata: {labels: {app: frontend}}
+    spec:
+      containers:
+        - name: frontend
+          image: public.ecr.aws/nginx/nginx:1.27
+          readinessProbe: {httpGet: {path: /, port: 80}, periodSeconds: 5}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: batch-worker, namespace: radar-failures-red-herring}
+spec:
+  selector: {matchLabels: {app: batch-worker}}
+  template:
+    metadata: {labels: {app: batch-worker}}
+    spec:
+      containers:
+        - name: worker
+          image: public.ecr.aws/docker/library/busybox:1.36
+          command: [sh, -c, "echo 'ERROR: queue credentials rejected'; exit 1"]
+---
+# blocked-network: every Pod is Running and Ready; only the policy says that
+# nothing can reach them.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, namespace: radar-failures-blocked-network}
+spec:
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      containers:
+        - name: web
+          image: public.ecr.aws/nginx/nginx:1.27
+          ports: [{containerPort: 80}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web, namespace: radar-failures-blocked-network}
+spec:
+  selector: {app: web}
+  ports: [{port: 80, targetPort: 80}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: deny-all-ingress, namespace: radar-failures-blocked-network}
+spec: {podSelector: {}, policyTypes: [Ingress]}

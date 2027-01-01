@@ -244,6 +244,7 @@ apply_fixtures() {
   setup_rollback_history
   setup_zombie
   setup_stale_source
+  setup_flux_opt_out
 }
 
 # setup_argo_health_customizations merges the demo's Argo health checks
@@ -416,6 +417,24 @@ setup_stale_source() {
     sleep 3
   done
   fail "podinfo-stale didn't report a failed fetch with its previous artifact"
+}
+
+# setup_flux_opt_out marks podinfo-opt-out's Deployment so Flux stops reconciling
+# it. The mark goes on the live object, which is how people use it: Flux skips
+# an object that carries it.
+setup_flux_opt_out() {
+  step "Opting demo-flux-opt-out/podinfo out of Flux"
+  local deadline=$((SECONDS + 180))
+  until kubectl --context "${KUBECTL_CTX}" -n demo-flux-opt-out get deployment podinfo >/dev/null 2>&1; do
+    if [ $SECONDS -ge $deadline ]; then
+      warn "podinfo-opt-out hasn't applied its Deployment yet; re-run 'up' to finish this scenario"
+      return
+    fi
+    sleep 2
+  done
+  kubectl --context "${KUBECTL_CTX}" -n demo-flux-opt-out annotate deployment podinfo \
+    kustomize.toolkit.fluxcd.io/reconcile=disabled --overwrite >/dev/null
+  ok "Flux leaves demo-flux-opt-out/podinfo alone"
 }
 
 # --- Drift inducer ---------------------------------------------------------
