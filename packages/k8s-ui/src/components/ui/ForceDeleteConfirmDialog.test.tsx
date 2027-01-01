@@ -126,6 +126,21 @@ describe('Deletion preview states', () => {
   expect(document.body.textContent).toContain('Flux Operator skips resources marked fluxcd.controlplane.io/prune: disabled; deleting their Namespace, CRD, or owner can still remove them.')
  })
 
+ it("names source-watcher's opt-out, which only Namespaces have", async () => {
+  const render = (managedNamespaces?: unknown) => act(async () => root.render(<ForceDeleteConfirmDialog {...base} resourceData={{ spec: { managedNamespaces } }} cascadeDetail={{controllerTeardown:{controller:'source-watcher', action:'prune', destination:'local'}}} />))
+  for (const keeps of [undefined, { prune: false }]) {
+    await render(keeps)
+    expect(document.body.textContent).toContain('source-watcher deletes the artifacts it generated, which')
+    expect(document.body.textContent).not.toContain('namespaces')
+  }
+  await render({ prune: true })
+  expect(document.body.textContent).toContain('source-watcher is configured to prune managed resources')
+  expect(document.body.textContent).toContain('the artifacts it generated and the namespaces it prunes')
+  expect(document.body.textContent).toContain('It keeps namespaces marked source.extensions.fluxcd.io/prune: Disabled.')
+  expect(document.body.textContent).not.toContain('its own inventory records')
+  expect(document.body.textContent).not.toContain('skips resources marked')
+ })
+
  it("scopes Helm uninstall keep policy to stored manifest documents", async () => {
   await act(async () => root.render(<ForceDeleteConfirmDialog {...base} cascadeDetail={{controllerTeardown:{controller:'Flux', action:'uninstall', destination:'local'}}} />))
   expect(document.body.textContent).toContain('Helm uninstalls resources in its stored release manifest')

@@ -182,8 +182,40 @@ func IsUpstreamFluxSource(group, kind string) bool {
 // and the generator keeps its last Ready condition while paused, so that
 // condition must not be read as a current failure.
 func ArtifactGeneratorPaused(obj *unstructured.Unstructured) bool {
-	if obj == nil || obj.GetKind() != "ArtifactGenerator" || resourceid.GroupFromAPIVersion(obj.GetAPIVersion()) != "source.extensions.fluxcd.io" {
-		return false
+	return isArtifactGenerator(obj) && strings.EqualFold(obj.GetAnnotations()["source.extensions.fluxcd.io/reconcile"], "disabled")
+}
+
+func isArtifactGenerator(obj *unstructured.Unstructured) bool {
+	return obj != nil && obj.GetKind() == "ArtifactGenerator" && resourceid.GroupFromAPIVersion(obj.GetAPIVersion()) == "source.extensions.fluxcd.io"
+}
+
+// ArtifactGeneratorPruned lists what source-watcher deletes with a generator,
+// paused or not: the ExternalArtifacts in its inventory, and the Namespaces
+// there when spec.managedNamespaces.prune is set. Entries from before
+// source-watcher 2.3 carry no kind and are ExternalArtifacts.
+func ArtifactGeneratorPruned(obj *unstructured.Unstructured) []resourceid.Ref {
+	if !isArtifactGenerator(obj) {
+		return nil
 	}
-	return strings.EqualFold(obj.GetAnnotations()["source.extensions.fluxcd.io/reconcile"], "disabled")
+	prune, _, _ := unstructured.NestedBool(obj.Object, "spec", "managedNamespaces", "prune")
+	raw, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "status", "inventory")
+	entries, _ := raw.([]any)
+	var out []resourceid.Ref
+	for _, item := range entries {
+		e, _ := item.(map[string]any)
+		name, kind, namespace := StringValue(e["name"]), StringValue(e["kind"]), StringValue(e["namespace"])
+		switch {
+		case name == "":
+		case kind == "Namespace":
+			if prune {
+				out = append(out, resourceid.NewRef("", kind, "", name))
+			}
+		case kind == "" || kind == "ExternalArtifact":
+			if namespace == "" {
+				namespace = obj.GetNamespace()
+			}
+			out = append(out, resourceid.NewRef("source.toolkit.fluxcd.io", "ExternalArtifact", namespace, name))
+		}
+	}
+	return out
 }

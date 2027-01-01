@@ -448,10 +448,22 @@ func (v *View) Members(manager resourceid.Ref) MembersAnswer {
 		return a
 	}
 	a.Membership = inventory.Membership
-	if a.Membership != MembersRecorded {
-		return a
+	if a.Membership == MembersRecorded {
+		v.readMembers(&a, inventory.Members)
 	}
-	for _, m := range inventory.Members {
+	return a
+}
+
+// Recorded reads refs, which the status of subject lists though its kind isn't
+// a GitOps manager, as Members reads a manager's.
+func (v *View) Recorded(subject resourceid.Ref, refs []resourceid.Ref) MembersAnswer {
+	a := MembersAnswer{Subject: v.subject(subject), Membership: MembersRecorded}
+	v.readMembers(&a, slices.SortedFunc(slices.Values(refs), compareRefs))
+	return a
+}
+
+func (v *View) readMembers(a *MembersAnswer, refs []resourceid.Ref) {
+	for _, m := range refs {
 		if IsEvent(m.GroupKind()) {
 			continue
 		}
@@ -473,7 +485,6 @@ func (v *View) Members(manager resourceid.Ref) MembersAnswer {
 	}
 	slices.SortFunc(a.Gaps, compareGaps)
 	a.Gaps = slices.Compact(a.Gaps)
-	return a
 }
 
 func compareGaps(a, b Gap) int {

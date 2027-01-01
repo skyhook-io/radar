@@ -2324,11 +2324,12 @@ those lists until force is selected. Force strips finalizers and requests
 Background propagation. It can skip remaining cleanup, but cannot undo cleanup
 already started.
 
-`controllerTeardown` separately describes recognized Argo CD pruning or Flux
-pruning/Helm uninstall on the root. Recorded local members are caller-filtered
+`controllerTeardown` separately describes recognized Argo CD pruning, Flux
+pruning/Helm uninstall or source-watcher pruning (ArtifactGenerator) on the root. Recorded local members are caller-filtered
 and include membership coverage; remote or unknown destinations list no local
 inventory. Controller opt-outs and Helm manifests may change the actual cleanup.
 Namespace contents, CRD instances and other controller effects are not enumerated;
+`notEnumerated` names up to ten namespaces a teardown may delete with everything inside;
 storage/data removal also depends on reclaim policy and controllers.
 
 The REST preview is advisory: it does not bind a later DELETE to the object
@@ -2348,7 +2349,8 @@ five-minute signed confirmation. `dry_run: false` requires that confirmation.
 It binds the caller and groups, captured cluster context, root UID,
 generation/finalizers (resourceVersion for kinds without generation), and propagation policy.
 For a Flux Operator ResourceSet it also binds whether reconciliation is disabled
-and whether its inventory contains any entries; a change to either requires another preview.
+and whether its inventory contains any entries, and for an ArtifactGenerator the
+set of artifacts and namespaces deleted with it; a change to any of them requires another preview.
 Root spec/finalizer/incarnation or policy changes require another preview. For roots
 with generation, status-only changes before confirmation can proceed with fresh
 resourceVersion preconditions. Kinds without generation require another preview

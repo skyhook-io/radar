@@ -1042,6 +1042,12 @@ from a root, at most eight levels, so a release that consumes one of a
 generator's artifacts never pulls in the generator's other artifacts. A
 generator paused with `source.extensions.fluxcd.io/reconcile: disabled` is
 Suspended, not failing, in every surface (tree, topology, table, drawer, Issues).
+The generator drawer lists the namespaces it manages (`spec.managedNamespaces`)
+and whether Flux deletes them. Deleting a generator, paused or not, deletes its
+ExternalArtifacts and, with `managedNamespaces.prune`, those namespaces with
+everything inside. The delete dialog and the MCP preview say so and name up to ten.
+Namespaces Flux skips, such as those annotated `source.extensions.fluxcd.io/prune:
+Disabled`, are named too: Radar doesn't evaluate the exclusions.
 `spec.dependsOn` links a Kustomization or HelmRelease to the objects of the same
 kind it waits for (an entry without a namespace means its own namespace).
 These are dependencies, not owners: topology draws each source upstream, with

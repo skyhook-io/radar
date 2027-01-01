@@ -2,7 +2,9 @@ package topology
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -62,9 +64,10 @@ func PreviewDeletionWithPropagation(ctx context.Context, v *ownership.View, obj 
 	for _, o := range a.Possible {
 		p.PossibleDependents = append(p.PossibleDependents, refOf(o.Ref))
 	}
-	// Flux Operator only releases its own finalizer when it prunes nothing.
+	// These controllers only release their own finalizer when they prune nothing.
 	if slices.ContainsFunc(obj.GetFinalizers(), func(f string) bool {
-		return f != fluxOperatorFinalizer || ref.GroupKind() != ownership.FluxResourceSet
+		return !(f == fluxOperatorFinalizer && ref.GroupKind() == ownership.FluxResourceSet) &&
+			!(f == sourceWatcherFinalizer && ref.GroupKind() == fluxArtifactGenerator)
 	}) {
 		p.NotEnumerated = []string{"cleanup performed by unrecognized finalizers or other controllers"}
 	}
@@ -85,6 +88,8 @@ func PreviewDeletionWithPropagation(ctx context.Context, v *ownership.View, obj 
 				known = known || isArgoTeardownFinalizer(f)
 			case "Flux Operator":
 				known = known || f == fluxOperatorFinalizer
+			case "source-watcher":
+				known = known || f == sourceWatcherFinalizer
 			default:
 				known = known || isFluxTeardownFinalizer(f, p.ControllerTeardown.Action)
 			}
@@ -92,6 +97,9 @@ func PreviewDeletionWithPropagation(ctx context.Context, v *ownership.View, obj 
 				p.NotEnumerated = []string{"cleanup performed by other finalizers"}
 				break
 			}
+		}
+		if names := prunedNamespaces(obj, members); len(names) > 0 && p.ControllerTeardown.Destination == "local" {
+			p.NotEnumerated = append(p.NotEnumerated, "everything inside these namespaces if they are deleted: "+strings.Join(names, ", "))
 		}
 	}
 	storage := ref.Group == "" && (ref.Kind == "PersistentVolumeClaim" || ref.Kind == "PersistentVolume" || ref.Kind == "Namespace")
@@ -103,7 +111,7 @@ func PreviewDeletionWithPropagation(ctx context.Context, v *ownership.View, obj 
 	managedCleanup := false
 	for _, objects := range [][]ownership.Observation{a.Dependents, a.Possible, members} {
 		for _, o := range objects {
-			manager := ownership.IsRecordingManager(o.Ref.GroupKind())
+			manager := ownership.IsRecordingManager(o.Ref.GroupKind()) || o.Ref.GroupKind() == fluxArtifactGenerator
 			managedCleanup = managedCleanup || manager
 			storage = storage || manager || o.Ref.Group == "apps" && o.Ref.Kind == "StatefulSet" || o.Ref.Group == "" && (o.Ref.Kind == "PersistentVolumeClaim" || o.Ref.Kind == "PersistentVolume" || o.Ref.Kind == "Namespace")
 		}
@@ -129,6 +137,8 @@ func previewControllerTeardown(v *ownership.View, ref resourceid.Ref, obj *unstr
 		controller, action = "Flux", "uninstall"
 	case ownership.FluxResourceSet:
 		controller = "Flux Operator"
+	case fluxArtifactGenerator:
+		controller = "source-watcher"
 	default:
 		return nil, nil
 	}
@@ -147,6 +157,9 @@ func previewControllerTeardown(v *ownership.View, ref resourceid.Ref, obj *unstr
 	}
 	t := &ControllerTeardown{Controller: controller, Action: action, Destination: destination, Terminating: obj.GetDeletionTimestamp() != nil}
 	members := v.Members(ref)
+	if ref.GroupKind() == fluxArtifactGenerator {
+		members = v.Recorded(ref, gitops.ArtifactGeneratorPruned(obj))
+	}
 	if members.Membership == ownership.MembersRemote && t.Destination == "local" {
 		t.Destination = "unknown"
 	}
@@ -167,4 +180,28 @@ func previewControllerTeardown(v *ownership.View, ref resourceid.Ref, obj *unstr
 		t.Resources = append(t.Resources, refOf(m.Ref))
 	}
 	return t, members.Members
+}
+
+const maxPrunedNamespaces = 10
+
+// prunedNamespaces names the namespaces a teardown deletes with all they hold.
+// A generator's own status names them, so the caller may see those they can't
+// read.
+func prunedNamespaces(obj *unstructured.Unstructured, members []ownership.Observation) []string {
+	refs := gitops.ArtifactGeneratorPruned(obj)
+	for _, m := range members {
+		refs = append(refs, m.Ref)
+	}
+	var names []string
+	for _, r := range refs {
+		if r.Group == "" && r.Kind == "Namespace" {
+			names = append(names, r.Name)
+		}
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	if extra := len(names) - maxPrunedNamespaces; extra > 0 {
+		names = append(names[:maxPrunedNamespaces], fmt.Sprintf("+%d more", extra))
+	}
+	return names
 }

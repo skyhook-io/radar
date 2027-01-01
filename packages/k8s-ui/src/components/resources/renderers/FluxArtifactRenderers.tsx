@@ -1,11 +1,11 @@
-import { Boxes, FileArchive, GitBranch } from 'lucide-react'
+import { Boxes, FileArchive, FolderTree, GitBranch } from 'lucide-react'
 import { Section, PropertyList, Property, ConditionsSection, ProblemAlerts, ResourceLink } from '../../ui/drawer-components'
 import { formatBytes } from '../../../utils/format'
 import { GitOpsStatusBadge } from '../../gitops'
 import { fluxConditionsToGitOpsStatus, type FluxCondition } from '../../../types/gitops'
 import { TimeValue } from '../../ui/ScheduleValue'
 import { Tooltip } from '../../ui/Tooltip'
-import { getArtifactGeneratorArtifacts, getExternalArtifactGenerator, getExternalArtifactProducer, isArtifactGeneratorPaused, shortArtifactRevision } from '../resource-utils-flux'
+import { getArtifactGeneratorArtifacts, getArtifactGeneratorNamespaces, getExternalArtifactGenerator, getExternalArtifactProducer, isArtifactGeneratorPaused, shortArtifactRevision } from '../resource-utils-flux'
 
 type NavigateRef = { kind: string; namespace: string; name: string; group?: string }
 
@@ -77,6 +77,9 @@ export function ArtifactGeneratorRenderer({ data, onNavigate }: Props) {
   const sources: any[] = (data.spec?.sources || []).filter((s: any) => s?.kind && s?.name)
   const inventory = getArtifactGeneratorArtifacts(data)
   const artifacts: any[] = data.spec?.artifacts || []
+  const managed = data.spec?.managedNamespaces
+  const namespaces = getArtifactGeneratorNamespaces(data)
+  const qualified = (a: any) => (a.namespace && a.namespace !== namespace ? `${a.namespace}/${a.name}` : a.name)
   return (
     <>
       <FluxStatus data={data} paused={isArtifactGeneratorPaused(data)} />
@@ -107,18 +110,34 @@ export function ArtifactGeneratorRenderer({ data, onNavigate }: Props) {
         ) : (
           <div className="flex flex-wrap gap-x-3 gap-y-1 text-sm">
             {inventory.slice(0, MAX_ARTIFACTS).map((a, i) => (
-              <ResourceLink key={i} name={a.name} kind="externalartifacts" group="source.toolkit.fluxcd.io" namespace={a.namespace || namespace} onNavigate={onNavigate} />
+              <ResourceLink key={i} name={a.name} label={qualified(a)} kind="externalartifacts" group="source.toolkit.fluxcd.io" namespace={a.namespace || namespace} onNavigate={onNavigate} />
             ))}
             {inventory.length > MAX_ARTIFACTS && <span className="text-theme-text-tertiary">+{inventory.length - MAX_ARTIFACTS} more</span>}
           </div>
         )}
       </Section>
+      {managed && (
+        <Section title={namespaces ? `Managed Namespaces (${namespaces.length})` : 'Managed Namespaces'} icon={FolderTree} defaultExpanded={true}>
+          <p className="mb-2 text-xs text-theme-text-tertiary">
+            {managed.prune
+              ? 'Flux deletes a namespace and everything in it when no artifact targets it anymore, or when this generator is deleted. A namespace annotated source.extensions.fluxcd.io/prune: Disabled stays.'
+              : 'Flux keeps these namespaces when no artifact targets them anymore, or when this generator is deleted.'}
+          </p>
+          {namespaces && <div className="flex flex-wrap gap-x-3 gap-y-1 text-sm">
+            {namespaces.length === 0 && <span className="text-theme-text-tertiary">The inventory lists no namespaces.</span>}
+            {namespaces.slice(0, MAX_ARTIFACTS).map((name) => (
+              <ResourceLink key={name} name={name} kind="namespaces" onNavigate={onNavigate} />
+            ))}
+            {namespaces.length > MAX_ARTIFACTS && <span className="text-theme-text-tertiary">+{namespaces.length - MAX_ARTIFACTS} more</span>}
+          </div>}
+        </Section>
+      )}
       {artifacts.length > 0 && (
         <Section title="Copy rules" defaultExpanded={true}>
           <div className="space-y-2 text-xs">
             {artifacts.slice(0, MAX_COPY_RULES).map((a, i) => (
               <div key={i}>
-                <div className="font-medium text-theme-text-primary">{a.name}</div>
+                <div className="break-all font-medium text-theme-text-primary">{qualified(a)}</div>
                 {(a.copy || []).map((c: any, j: number) => (
                   <div key={j} className="break-all font-mono text-theme-text-secondary">{c.from} → {c.to}</div>
                 ))}
