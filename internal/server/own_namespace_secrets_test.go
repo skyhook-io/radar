@@ -160,6 +160,7 @@ func TestOnlyProtectedSecretsUnread(t *testing.T) {
 			}
 			return got.OnlyProtectedSecretsUnread
 		}
+		waitForReadiness(t, k8score.Namespaces, k8score.KindReady)
 		during := getCachedResults(cache, nil, env.srv.auditOptions(r))
 		countsDuring := countsSay()
 		if cache.IsKindReady(k8score.Secrets) {
