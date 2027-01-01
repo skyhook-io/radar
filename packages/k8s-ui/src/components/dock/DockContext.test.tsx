@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it } from 'vitest'
-import { DockProvider, useDock, useOpenTerminal, type DockContextValue } from './DockContext'
+import { DockProvider, useDock, useDockInsetTransition, useDockReservedHeight, useOpenTerminal, type DockContextValue } from './DockContext'
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
 it('reuses normal terminals and separates explicit executables and cluster identities', async () => {
@@ -58,5 +58,29 @@ it('opens a fresh Pod terminal once the connection its tab was opened on has cha
     await act(async () => open(pod))
     expect(dock.tabs).toHaveLength(2); expect(dock.tabs[1].connectionId).toBe('conn-2')
     expect(dock.activeTabId).toBe(dock.tabs[1].id)
+  } finally { await act(async () => root.unmount()); host.remove() }
+})
+
+it('reserves room only while the dock is on screen, and moves it on the dock\'s clock', async () => {
+  let dock!: DockContextValue
+  let inset = 0
+  let transition = ''
+  function Host() { dock = useDock(); inset = useDockReservedHeight(); transition = useDockInsetTransition('bottom'); return null }
+  const host = document.createElement('div'); document.body.appendChild(host); const root = createRoot(host)
+  await act(async () => root.render(<DockProvider><Host /></DockProvider>))
+  try {
+    await act(async () => { dock.addTab({ type: 'logs', title: 'web' }) })
+    expect(inset).toBe(0)
+    await act(async () => dock.setMounted(true))
+    expect(inset).toBe(dock.height)
+    expect(transition).toBe('bottom 0ms')
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 60)) })
+    expect(transition).toMatch(/^bottom 150ms/)
+    await act(async () => dock.setResizing(true))
+    expect(transition).toBe('bottom 0ms')
+    await act(async () => dock.setResizing(false))
+    await act(async () => dock.closeAll())
+    expect(inset).toBe(0)
+    expect(transition).toBe('bottom 0ms')
   } finally { await act(async () => root.unmount()); host.remove() }
 })

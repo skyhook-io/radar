@@ -6,6 +6,7 @@ import { useToast } from '../ui/Toast'
 export {
   DockProvider,
   useDock,
+  useDockInsetTransition,
   useDockReservedHeight,
   useOpenTerminal,
   useOpenLogs,

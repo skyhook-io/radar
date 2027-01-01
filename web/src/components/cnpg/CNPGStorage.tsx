@@ -43,6 +43,7 @@ import type { CNPGRestoreSourceState } from './recovery/restoreModel'
 import { useCNPGNavigate } from './useCNPGNavigate'
 import { useLocation } from 'react-router-dom'
 import { GrantText, Notice, RefreshFailedNotice } from '../workspace/layout'
+import { DialogPresence } from '@skyhook-io/k8s-ui/components/ui/DialogPresence'
 
 const CNPG_GROUP = 'postgresql.cnpg.io'
 
@@ -490,7 +491,7 @@ export function CNPGStorage({ namespace, name, primary, runtime, clusterObject, 
         )}
       </Card>
 
-      {resize && <ResizeDialog restoreState={restoreState} notStarted={notStarted} namespace={namespace} name={name} target={resize} volumes={allVolumes} disabledReason={resizeReason} onClose={() => setResize(null)} />}
+      <DialogPresence>{resize && <ResizeDialog restoreState={restoreState} notStarted={notStarted} namespace={namespace} name={name} target={resize} volumes={allVolumes} disabledReason={resizeReason} onClose={() => setResize(null)} />}</DialogPresence>
     </div>
   )
 }

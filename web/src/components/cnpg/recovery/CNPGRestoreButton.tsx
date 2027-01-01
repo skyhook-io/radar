@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { History } from 'lucide-react'
 import { Tooltip, objectActionClass } from '@skyhook-io/k8s-ui'
 import { CNPGRestoreDialog, type CNPGRestoreEntry } from './CNPGRestoreDialog'
+import { DialogPresence } from '@skyhook-io/k8s-ui/components/ui/DialogPresence'
 
 /** Restore into a new Cluster, from a Backup, an ObjectStore or a Cluster's backups. */
 export function CNPGRestoreButton({ namespace, entry, disabledReason }: { namespace: string; entry: CNPGRestoreEntry; disabledReason?: string }) {
@@ -20,7 +21,7 @@ export function CNPGRestoreButton({ namespace, entry, disabledReason }: { namesp
           {label}
         </button>
       </Tooltip>
-      {open && <CNPGRestoreDialog namespace={namespace} entry={entry} onClose={() => setOpen(false)} />}
+      <DialogPresence>{open && <CNPGRestoreDialog namespace={namespace} entry={entry} onClose={() => setOpen(false)} />}</DialogPresence>
     </>
   )
 }

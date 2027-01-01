@@ -14,6 +14,7 @@ import {
 import { useResource } from '../../api/client'
 import { useTheme } from '../../context/ThemeContext'
 import { useCompareCandidates } from './useCompareCandidates'
+import { DialogPresence } from '@skyhook-io/k8s-ui/components/ui/DialogPresence'
 
 export function CompareViewRoute() {
   const navigate = useNavigate()
@@ -109,20 +110,22 @@ export function CompareViewRoute() {
         onChangeA={() => setPickerOpen('a')}
         onChangeB={() => setPickerOpen('b')}
       />
-      {source && pickerOpen && (
-        <CompareResourcePicker
-          open={true}
-          onClose={() => setPickerOpen(null)}
-          source={source}
-          sourceSide={pickerOpen}
-          candidates={candidates}
-          coverageNote={resourceCoverageNotice(candidatesCoverage)}
-          scopeNote={resourceNarrowedNotice(candidatesCoverage)}
-          loading={candidatesPending}
-          error={candidatesError}
-          onPick={handlePick}
-        />
-      )}
+      <DialogPresence>
+        {source && pickerOpen && (
+          <CompareResourcePicker
+            open={true}
+            onClose={() => setPickerOpen(null)}
+            source={source}
+            sourceSide={pickerOpen}
+            candidates={candidates}
+            coverageNote={resourceCoverageNotice(candidatesCoverage)}
+            scopeNote={resourceNarrowedNotice(candidatesCoverage)}
+            loading={candidatesPending}
+            error={candidatesError}
+            onPick={handlePick}
+          />
+        )}
+      </DialogPresence>
     </>
   )
 }
