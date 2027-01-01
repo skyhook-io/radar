@@ -43,9 +43,9 @@ function ControllerSection({ controller, offerReseal, onNavigate }: { controller
   const hint = offerReseal && (
     <div className="mt-3 text-xs text-theme-text-secondary">
       {command ? (
-        <>If it was sealed for another cluster or with a key this controller no longer holds, re-seal it: <code className="rounded bg-theme-elevated px-1 py-0.5 font-mono">{command}</code> prints the controller's current certificate.</>
+        <>If it was sealed with a different scope, name or namespace, for another cluster, or with a key this controller no longer holds, re-seal it with the scope shown above: <code className="rounded bg-theme-elevated px-1 py-0.5 font-mono">{command}</code> prints the controller's current certificate.</>
       ) : (
-        <>If it was sealed for another cluster or with a key the controller no longer holds, re-seal it with the current certificate of the sealed-secrets controller that serves this namespace.</>
+        <>If it was sealed with a different scope, name or namespace, for another cluster, or with a key the controller no longer holds, re-seal it with the scope shown above and the current certificate of the sealed-secrets controller that serves this namespace.</>
       )}
     </div>
   )
