@@ -2397,8 +2397,9 @@ export function normalizeFluxHelmRelease(resource: any, fluxSourceUrls?: Map<str
     suspended: status?.suspended ?? resource.spec?.suspend === true,
     repository,
     targetRevision: getFluxHelmChartVersion(resource) || resource.status?.lastAttemptedRevision || '',
-    path: '',
-    chart: chartSpec.chart || getFluxReleasedChartName(resource) || '',
+    // From Git or a Bucket, spec.chart is a directory rather than a chart name.
+    path: !chartRef?.name && ['GitRepository', 'Bucket'].includes(sourceKind) ? chartSpec.chart ?? '' : '',
+    chart: getFluxReleasedChartName(resource) || chartSpec.chart || '',
     destination: fluxDestination(resource),
     destinationNamespace: resource.spec?.targetNamespace ?? resource.metadata?.namespace ?? '',
     createdAt: resource.metadata?.creationTimestamp ?? '',
