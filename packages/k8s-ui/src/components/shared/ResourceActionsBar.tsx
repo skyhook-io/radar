@@ -48,6 +48,7 @@ import { deriveResourceActionId, resolveReviewedActionMode } from '../../utils/r
 import { getGitOpsTool } from '../gitops/detail-helpers'
 import { apiVersionToGroup } from '../../utils/navigation'
 import { isApiGroup } from '../resources/resource-utils-cnpg'
+import { parseGoDuration } from '../resources/resource-utils-rook'
 import { FLUX_OPERATOR_GROUP, hasFluxOperatorActions, isFluxOperatorPaused } from '../resources/resource-utils-flux-operator'
 import { isArgoRolloutResource } from '../../utils/workload-rollout'
 import { isCoreBatchJob, supportsWorkloadLogAction } from '../../utils/api-resources'
@@ -1292,8 +1293,10 @@ function FluxActions({ disabledReasons, resource, data, onReconcile, isReconcili
   const descriptionId = useId()
   const isFluxOperator = isApiGroup(data?.apiVersion, FLUX_OPERATOR_GROUP)
   const isSuspended = isFluxOperator ? isFluxOperatorPaused(data) : data?.spec?.suspend === true
-  const reconcileHint = isFluxOperator && data?.spec?.schedule?.length > 0
-    ? 'Trigger reconciliation. Flux Operator skips it outside the schedule'
+  // One schedule without a window makes Flux Operator run every request.
+  const schedule: any[] = (isFluxOperator && data?.spec?.schedule) || []
+  const reconcileHint = schedule.length > 0 && schedule.every((s) => parseGoDuration(s?.window))
+    ? 'Trigger reconciliation. Flux Operator skips it outside the schedule windows'
     : 'Trigger reconciliation'
   const hasSource = resource.kind === 'kustomizations' || resource.kind === 'helmreleases'
 
