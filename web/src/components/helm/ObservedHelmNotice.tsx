@@ -163,7 +163,7 @@ export function ObservedHelmNotice({ inventory }: { inventory: HelmInventory }) 
 }
 
 /** The drawer's short form: the list carries the detail. */
-export function ObservedHelmDrawerNote({ coverage, notCollected, protectedNamespace, checking, refreshFailed }: { coverage?: ObservedHelmReleaseDetail['objectCoverage']; notCollected?: boolean; protectedNamespace?: boolean; /** Radar hasn't said yet whether it protects the namespace. */ checking?: boolean; refreshFailed?: boolean }) {
+export function ObservedHelmDrawerNote({ coverage, notCollected, protectedNamespace, reasonUnknown, refreshFailed }: { coverage?: ObservedHelmReleaseDetail['objectCoverage']; notCollected?: boolean; protectedNamespace?: boolean; /** Radar hasn't said whether it protects the namespace. */ reasonUnknown?: boolean; refreshFailed?: boolean }) {
   const gaps = coverageSentence(coverage, 'this release')
   return (
     <NoticeCard title={protectedNamespace ? 'Limited details: Radar protects its own namespace' : notCollected ? SECRETS_NOT_COLLECTED_TITLE : TITLE}>
@@ -177,7 +177,7 @@ export function ObservedHelmDrawerNote({ coverage, notCollected, protectedNamesp
           {SECRETS_NOT_COLLECTED_BODY} Helm keeps this release in a Secret, so it comes from labels and annotations on its objects, and a
           failed release can look fine. Helm’s history, manifest, values and hooks aren’t available.
         </>
-      ) : checking ? (
+      ) : reasonUnknown ? (
         <>What you see comes from labels and annotations on this release’s objects, so a failed release can look fine.</>
       ) : (
         <>

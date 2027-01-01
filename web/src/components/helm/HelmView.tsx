@@ -322,8 +322,8 @@ export function HelmView({ namespaces, selectedRelease, onReleaseClick }: HelmVi
                 <div className="flex flex-col items-center justify-center h-full text-theme-text-tertiary gap-2">
                   <Package className="w-12 h-12 text-theme-text-disabled" />
                   <span>No Helm releases found</span>
-                  {degraded && rowCount === 0 && (
-                    <span className="max-w-lg px-6 text-center text-sm">Radar protects its own namespace, {inventory?.storageProtectedNamespace}, so a release stored there may not be listed.</span>
+                  {inventory?.storageProtectedNamespace && (
+                    <span className="max-w-lg px-6 text-center text-sm">Radar protects its own namespace, {inventory.storageProtectedNamespace}, so a release stored there may not be listed.</span>
                   )}
                   {searchTerm && (
                     <button
@@ -619,7 +619,7 @@ const ObservedReleaseRow = forwardRef<HTMLTableRowElement, ObservedReleaseRowPro
           <span className="min-w-0 truncate text-sm font-medium text-theme-text-primary phone:max-w-[calc(100%-1.5rem)] phone:shrink-0">{release.name}</span>
           <ReleaseHealthBadge release={release} observed />
           {(protectedRecords || noCallout) && (
-            <Tooltip content={PROTECTED_RECORDS}>
+            <Tooltip content={unread}>
               <span tabIndex={0} onFocus={openTooltipOnKeyboardFocusOnly} className={clsx('badge-sm shrink-0 whitespace-nowrap', SEVERITY_BADGE.neutral)}>Limited details</span>
             </Tooltip>
           )}

@@ -27,6 +27,7 @@ const TABS: { id: TabId; label: string; icon: ComponentType<{ className?: string
 ]
 
 const UNREAD = 'Helm keeps this in its release Secret, which Radar can’t read here.'
+const NOT_READ = 'Helm keeps this in its release Secret, which wasn’t read.'
 const unknownFact = (source: string): Fact => ({ text: 'Unknown', tone: 'unknown', detail: source })
 // found lists the values when objects disagree, as an interrupted upgrade
 // leaves them; showing them is more use than "Unknown".
@@ -59,8 +60,9 @@ export function ObservedHelmReleaseDrawer({ release, notCollected, onClose, onNa
   const [refetch, isRefreshAnimating] = useRefreshAnimation(() => Promise.all([refetchRelease(), refresh()]))
   useEffect(() => setActiveTab('overview'), [release.namespace, release.name])
 
-  const { namespaceProtected, workloadWritesPending: checkingProtection } = useNamespacedCapabilities(release.storageNamespace || release.namespace)
-  const unread = namespaceProtected ? PROTECTED_RECORDS : UNREAD
+  // Unknown while Radar is asked, and if asking fails.
+  const { namespaceProtected, helmWriteUnknown: reasonUnknown } = useNamespacedCapabilities(release.storageNamespace || data?.storageNamespace || release.namespace)
+  const unread = namespaceProtected ? PROTECTED_RECORDS : reasonUnknown ? NOT_READ : UNREAD
   const flux = data?.managedByFluxHelmRelease
   const managers = data && releaseManagers(managerIndex, data)
   const otherController = data ? otherControllerOf(data) : undefined
@@ -140,7 +142,7 @@ export function ObservedHelmReleaseDrawer({ release, notCollected, onClose, onNa
       </div>
 
       <div className="flex-1 overflow-y-auto">
-        <ObservedHelmDrawerNote checking={checkingProtection} coverage={data?.objectCoverage} notCollected={notCollected} protectedNamespace={namespaceProtected} refreshFailed={Boolean(data && error && !isStableClientError(error))} />
+        <ObservedHelmDrawerNote reasonUnknown={reasonUnknown} coverage={data?.objectCoverage} notCollected={notCollected} protectedNamespace={namespaceProtected} refreshFailed={Boolean(data && error && !isStableClientError(error))} />
         {!data || isStableClientError(error) ? (
           <FetchResult loading={isLoading} error={error} notFoundMessage="No release found on the objects you can read" className="h-32" />
         ) : shownTab === 'overview' ? (

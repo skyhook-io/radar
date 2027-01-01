@@ -46,7 +46,7 @@ import { costWithheldScope } from '../cost/source'
 import { useUnreadArea } from './homeUnread'
 import { AttentionLine, Figure, FitList, formatCompactCount, formatCount, HomeCard, needAttention, SplitBar, TONE_FILL, type CardTone } from './HomeCard'
 import { Tooltip } from '../ui/Tooltip'
-import { unexpectedStorageGap } from '../helm/helm-utils'
+import { storedInProtectedNamespace, unexpectedStorageGap } from '../helm/helm-utils'
 import { gapSetNamespacesText, lowerBound, unreadNamespacesText } from '../../api/resourceLists'
 import { getRolloutStatus, getWorkloadRolloutActivity } from '@skyhook-io/k8s-ui/utils/workload-rollout'
 
@@ -301,7 +301,7 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   }
   // Some records were read and held none: a partial answer, kept as a card.
   if (noneFound) return storageUnread ? <UncheckedCard keepCard={!denied} title="Helm" art="helm" what="Helm releases" detail={inventory.storageNotCollected ? recordsWhy : gapSetNamespacesText(storageUnread)} onNavigate={onNavigate} /> : null
-  if (all.length === 0) return <ObservedHelmCard releases={observed} partial={inventoryFailed ? { text: 'the release list didn’t refresh', detail: reason } : !onlyProtectedUnread ? { text: 'release status not read', detail: OBSERVED_DETAIL } : unfinished ? { text: unfinished, detail: searchGaps || undefined } : undefined} onNavigate={onNavigate} />
+  if (all.length === 0) return <ObservedHelmCard releases={observed} partial={inventoryFailed ? { text: 'the release list didn’t refresh', detail: reason } : !(onlyProtectedUnread && observed.every((r) => storedInProtectedNamespace(r, inventory))) ? { text: 'release status not read', detail: OBSERVED_DETAIL } : unfinished ? { text: unfinished, detail: searchGaps || undefined } : undefined} onNavigate={onNavigate} />
   const isFailed = (r: { status: string }) => r.status === 'failed'
   // Uninstalling is a release mid-operation too.
   const isPending = (r: { status: string }) => r.status.startsWith('pending') || r.status === 'uninstalling'

@@ -147,7 +147,7 @@ func (c *Client) ReadInventory(ctx context.Context, req InventoryRequest) (*Rele
 // no callout.
 func (i *ReleaseInventory) Summary() string {
 	if ns := i.StorageProtectedNamespace; ns != "" && i.StorageDenied != nil && i.StorageDenied.Count == 1 {
-		return fmt.Sprintf("%d releases read from Helm's records. Only namespace %q wasn't read.%s %d observed releases come from labels and annotations on objects you can read, which anyone who can edit those objects can set: one may be missing, and their status, revision, history, values, manifest, notes and hooks are unknown, so don't assume they are deployed or healthy.", len(i.Releases), ns, ProtectedNamespaceNote(ns), len(i.Observed)) + objectGaps(i.ObjectCoverage, "list_helm_releases")
+		return fmt.Sprintf("%d releases read from Helm's records. Of the namespaces this covers, only %q wasn't read.%s %d observed releases come from labels and annotations on objects you can read, which anyone who can edit those objects can set: one may be missing, and their status, revision, history, values, manifest, notes and hooks are unknown, so don't assume they are deployed or healthy.", len(i.Releases), ns, ProtectedNamespaceNote(ns), len(i.Observed)) + objectGaps(i.ObjectCoverage, "list_helm_releases")
 	}
 	where := "in every namespace"
 	if i.StorageDenied != nil && i.StorageDenied.Extent == "" {

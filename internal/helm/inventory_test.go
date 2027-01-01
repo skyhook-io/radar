@@ -96,7 +96,7 @@ func TestProtectedNamespaceAloneLeavesTheOtherReleasesComplete(t *testing.T) {
 		StorageProtectedNamespace: "radar",
 	}
 	summary := inventory.Summary()
-	for _, want := range []string{"2 releases read from Helm's records", `Only namespace "radar" wasn't read`, "for every caller", "1 observed releases come from labels", "don't assume they are deployed"} {
+	for _, want := range []string{"2 releases read from Helm's records", `only "radar" wasn't read`, "for every caller", "1 observed releases come from labels", "don't assume they are deployed"} {
 		if !strings.Contains(summary, want) {
 			t.Errorf("summary lacks %q: %s", want, summary)
 		}

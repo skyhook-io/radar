@@ -11,7 +11,7 @@ import { ObservedHelmReleaseDrawer } from './ObservedHelmReleaseDrawer'
 import { SECRETS_NOT_COLLECTED_BODY, SECRETS_NOT_COLLECTED_TITLE } from '@skyhook-io/k8s-ui/utils/secret-collection'
 
 const detail = vi.hoisted(() => ({ current: {} as { data?: unknown; error?: unknown } }))
-const access = vi.hoisted(() => ({ current: { namespaceProtected: false, workloadWritesPending: false }, asked: '' as string | undefined }))
+const access = vi.hoisted(() => ({ current: { namespaceProtected: false, helmWriteUnknown: false }, asked: '' as string | undefined }))
 
 vi.mock('../../contexts/CapabilitiesContext', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../contexts/CapabilitiesContext')>()),
@@ -46,7 +46,7 @@ function mount(element: ReactElement, location = '/'): HTMLElement {
 afterEach(() => {
   act(() => root?.unmount())
   root = undefined
-  access.current = { namespaceProtected: false, workloadWritesPending: false }
+  access.current = { namespaceProtected: false, helmWriteUnknown: false }
   document.body.innerHTML = ''
 })
 
@@ -70,7 +70,7 @@ describe('the note above an observed release', () => {
 describe('the note above a release in the namespace Radar protects', () => {
   it('says Radar protects its namespace for everyone, not that access is missing', () => {
     detail.current = { data: seen }
-    access.current = { namespaceProtected: true, workloadWritesPending: false }
+    access.current = { namespaceProtected: true, helmWriteUnknown: false }
     const text = mount(<ObservedHelmReleaseDrawer release={{ ...release, storageNamespace: 'radar' }} onClose={vi.fn()} />).textContent
     expect(text).toContain('Radar protects its own namespace')
     expect(access.asked).toBe('radar')
@@ -81,7 +81,7 @@ describe('the note above a release in the namespace Radar protects', () => {
 
   it('gives no reason until Radar says which one it is, and keeps what else is missing', () => {
     detail.current = { data: { ...seen, objectCoverage: { status: 'partial', gaps: [{ code: 'read_error', action: 'retry' }] } } }
-    access.current = { namespaceProtected: false, workloadWritesPending: true }
+    access.current = { namespaceProtected: false, helmWriteUnknown: true }
     const text = mount(<ObservedHelmReleaseDrawer release={release} onClose={vi.fn()} />).textContent
     expect(text).not.toContain('Radar can’t read')
     expect(text).not.toContain('protects')

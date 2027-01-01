@@ -49,7 +49,7 @@ describe('Home Active Issues when Radar could not read Helm releases', () => {
 
   it('still warns about a separate failure alongside namespace protection', () => {
     const html = render({ unchecked: [protectedHelm, { source: 'resources', reason: 'read_failed' }] })
-    expect(html).toContain('Radar skips Helm checks')
+    expect(html).not.toContain('Radar skips Helm checks')
     expect(html).toContain("Some resources couldn't be checked")
     expect(html).toContain('text-amber-500')
   })

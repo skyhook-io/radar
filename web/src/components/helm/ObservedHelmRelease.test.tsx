@@ -467,18 +467,20 @@ describe('Helm list when Radar protects its own namespace', () => {
   const radar: ObservedHelmRelease = { ...observed, name: 'radar', namespace: 'radar', chart: 'radar' }
   const ownOnly = { releases: [fromHelm], observed: [radar], storageDenied: { count: 1, names: ['radar'] }, storageProtectedNamespace: 'radar', objectCoverage: { status: 'complete' as const, gaps: [] } }
   const callouts = (container: HTMLElement) => container.querySelectorAll('section[aria-label]')
+  const markReason = (container: HTMLElement) => {
+    vi.useFakeTimers()
+    const mark = [...container.querySelectorAll<HTMLElement>('[tabindex="0"]')].find((el) => el.textContent === 'Limited details')!
+    act(() => { mark.parentElement!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); vi.advanceTimersByTime(1000) })
+    vi.useRealTimers()
+    return document.querySelector('[role="tooltip"]')?.textContent
+  }
 
   it('shows no callout when nothing else is unread, and marks the release there', async () => {
     const container = renderView({ data: ownOnly })
     expect(callouts(container)).toHaveLength(0)
     expect(row(container, 'radar')).toContain('Limited details')
     expect(row(container, 'web')).not.toContain('Limited details')
-
-    vi.useFakeTimers()
-    const mark = [...container.querySelectorAll<HTMLElement>('[tabindex="0"]')].find((el) => el.textContent === 'Limited details')!
-    act(() => { mark.parentElement!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); vi.advanceTimersByTime(1000) })
-    vi.useRealTimers()
-    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain('Radar protects its own namespace')
+    expect(markReason(container)).toContain('Radar protects its own namespace')
   })
 
   it('marks a release stored there and deployed elsewhere, and not the reverse', () => {
@@ -488,9 +490,10 @@ describe('Helm list when Radar protects its own namespace', () => {
   })
 
   it('marks a release stored outside the picked namespaces when no callout explains it', () => {
-    const container = renderView({ data: { ...ownOnly, observed: [{ ...observed, storageNamespace: 'flux-system' }, radar] } })
+    const container = renderView({ data: { ...ownOnly, observed: [{ ...observed, storageNamespace: 'flux-system' }] } })
     expect(callouts(container)).toHaveLength(0)
     expect(row(container, 'api')).toContain('Limited details')
+    expect(markReason(container)).toBe('Helm records this in its release Secret, which Radar can’t read here.')
   })
 
   it('keeps the callout for another unread namespace, and the mark only on the protected one', () => {
