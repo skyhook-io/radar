@@ -10,6 +10,9 @@ export default mergeConfig(
   viteConfig,
   defineConfig({
     test: {
+      // VM workers keep memory from finished files, so each is replaced past this.
+      // Vitest reads the limit only here, not inside a project.
+      vmMemoryLimit: '1GB',
       projects: [
         {
           extends: true,
@@ -21,7 +24,10 @@ export default mergeConfig(
             exclude: [...configDefaults.exclude, ...isolated],
           },
         },
-        { extends: true, test: { name: 'isolated', include: isolated } },
+        // A VM context per file in a warm worker, not a new process: about half the
+        // time. Errors from Vitest or Node come from outside the context, so match
+        // them by content, not with instanceof or expect.any(Error).
+        { extends: true, test: { name: 'isolated', include: isolated, pool: 'vmForks' } },
       ],
     },
   }),

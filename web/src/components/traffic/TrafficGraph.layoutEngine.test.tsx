@@ -183,7 +183,7 @@ describe('TrafficGraph layout engine that cannot load', () => {
     expect(canvas()).toBeNull()
     expect(container.textContent).toBe('')
     expect(onLayoutUnavailable).toHaveBeenLastCalledWith(true)
-    expect(errors).toHaveBeenCalledWith('ELK failed to load:', expect.any(Error))
+    expect(errors).toHaveBeenCalledWith('ELK failed to load:', expect.objectContaining({ cause: expect.objectContaining({ message: 'Failed to fetch dynamically imported module' }) }))
     errors.mockRestore()
 
     act(() => root.unmount())
