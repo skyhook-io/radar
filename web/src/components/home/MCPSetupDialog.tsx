@@ -10,7 +10,6 @@ const MCP_EXAMPLE_PROMPT ="Use Radar to find what's broken in my cluster and why
 
 interface MCPSetupProps {
   /** Names the dialog it is shown in. */
-  titleId?: string
   onClose: () => void
   readOnly?: boolean
   execTools?: boolean
@@ -66,7 +65,7 @@ function CodeBlock({ children }: { children: string }) {
 
 /** What the MCP setup dialog shows. HomeAgentBlock owns the dialog itself, so it
  *  opens once, at full size, and this fills it when its code has loaded. */
-export function MCPSetup({ titleId, onClose, mcpUrl, readOnly = false, execTools, httpTools, helmTools, vulnerabilityTools = false, onInvestigate, applicationEvidenceAvailable = false, cloudLine }: MCPSetupProps) {
+export function MCPSetup({ onClose, mcpUrl, readOnly = false, execTools, httpTools, helmTools, vulnerabilityTools = false, onInvestigate, applicationEvidenceAvailable = false, cloudLine }: MCPSetupProps) {
   const [isDesktop, setIsDesktop] = useState(false)
   const [portPinned, setPortPinned] = useState(false)
   const [pinning, setPinning] = useState(false)
@@ -195,7 +194,7 @@ export function MCPSetup({ titleId, onClose, mcpUrl, readOnly = false, execTools
       <div className="flex items-center justify-between px-6 py-4 border-b border-theme-border/50 shrink-0">
         <div className="flex items-center gap-3">
           <Radio className="w-5 h-5 text-purple-400" />
-          <h3 id={titleId} className="text-lg font-semibold text-theme-text-primary">MCP Server</h3>
+          <h3 className="text-lg font-semibold text-theme-text-primary">MCP Server</h3>
         </div>
         <button onClick={onClose} aria-label="Close" className="p-1.5 hover:bg-theme-elevated rounded-md transition-colors">
           <X className="w-5 h-5 text-theme-text-tertiary" />

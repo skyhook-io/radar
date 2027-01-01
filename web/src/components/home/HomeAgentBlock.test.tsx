@@ -146,6 +146,7 @@ describe('HomeAgentBlock', () => {
     const dialog = document.querySelector('[role="dialog"]')!
     await act(async () => {})
     expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
+    expect(dialog.getAttribute('aria-label')).toBe('MCP Server')
     expect(dialog.contains(document.querySelector('[data-testid="mcp-dialog"]'))).toBe(true)
     act(() => { dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     expect(dialog.closest('[inert]')).not.toBeNull()

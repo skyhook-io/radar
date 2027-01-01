@@ -1,4 +1,4 @@
-import { Suspense, useId, useState } from 'react'
+import { Suspense, useState } from 'react'
 import { Loader2, Radio, Sparkles } from 'lucide-react'
 import { DialogPortal } from '@skyhook-io/k8s-ui/components/ui/DialogPortal'
 import { useDiagnose } from '../diagnose/DiagnoseContext'
@@ -38,7 +38,6 @@ export function HomeAgentBlock({
   applicationEvidenceAvailable?: boolean
 }) {
   const [mcpDialogOpen, setMcpDialogOpen] = useState(false)
-  const mcpTitleId = useId()
   const closeMcp = () => setMcpDialogOpen(false)
   const d = useDiagnose()
   const { embedded } = useNavCustomization()
@@ -70,11 +69,10 @@ export function HomeAgentBlock({
         </button>
       </div>
       {/* Full height from the start, so it doesn't grow when its content arrives. */}
-      <DialogPortal open={mcpDialogOpen} onClose={closeMcp} ariaLabelledBy={mcpTitleId} className="flex h-[85vh] w-full max-w-3xl flex-col">
+      <DialogPortal open={mcpDialogOpen} onClose={closeMcp} ariaLabel="MCP Server" className="flex h-[85vh] w-full max-w-3xl flex-col">
         <ErrorBoundary resetKey="mcp">
-          <Suspense fallback={<LoadingMcpSetup titleId={mcpTitleId} />}>
+          <Suspense fallback={<LoadingMcpSetup />}>
             <MCPSetup
-              titleId={mcpTitleId}
               onClose={closeMcp}
               mcpUrl={mcpUrl}
               readOnly={readOnly}
@@ -93,10 +91,10 @@ export function HomeAgentBlock({
   )
 }
 
-function LoadingMcpSetup({ titleId }: { titleId: string }) {
+function LoadingMcpSetup() {
   return (
     <div className="flex flex-1 items-center justify-center">
-      <span id={titleId} className="sr-only">Loading MCP setup</span>
+      <span className="sr-only">Loading MCP setup</span>
       <Loader2 className="h-5 w-5 animate-spin text-theme-text-tertiary" aria-hidden />
     </div>
   )

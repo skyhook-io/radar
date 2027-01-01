@@ -66,6 +66,17 @@ export function InstallWizard({ repo, chartName, version, source, repoUrl, defau
   const [installError, setInstallError] = useState<string | null>(null)
   const [isInstalling, setIsInstalling] = useState(false)
   const progressEndRef = useRef<HTMLDivElement>(null)
+  // An install outlives the wizard. Once dismissed, its result must not close
+  // or navigate away from whatever is open by then.
+  const dismissed = useRef(false)
+  useEffect(() => {
+    dismissed.current = false
+    return () => { dismissed.current = true }
+  }, [])
+  const close = () => {
+    dismissed.current = true
+    onClose()
+  }
 
   const queryClient = useQueryClient()
 
@@ -181,7 +192,7 @@ export function InstallWizard({ repo, chartName, version, source, repoUrl, defau
 
       // Wait a moment to show success, then close
       setTimeout(() => {
-        onSuccess(trimmedNamespace, trimmedReleaseName)
+        if (!dismissed.current) onSuccess(trimmedNamespace, trimmedReleaseName)
       }, 1500)
     } catch (err) {
       setInstallError(err instanceof Error ? err.message : 'Install failed')
@@ -225,7 +236,7 @@ export function InstallWizard({ repo, chartName, version, source, repoUrl, defau
   ]
 
   return (
-    <DialogPortal open onClose={onClose} ariaLabelledBy={titleId} className="max-w-3xl w-full max-h-[90vh] flex flex-col">
+    <DialogPortal open onClose={close} closable={!isInstalling} ariaLabelledBy={titleId} className="max-w-3xl w-full max-h-[90vh] flex flex-col">
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-theme-border shrink-0">
         <div className="flex items-center gap-3">
@@ -263,7 +274,7 @@ export function InstallWizard({ repo, chartName, version, source, repoUrl, defau
           </div>
         </div>
         <button
-          onClick={onClose}
+          onClick={close}
           aria-label="Close"
           className="p-1.5 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded"
         >
@@ -407,7 +418,7 @@ export function InstallWizard({ repo, chartName, version, source, repoUrl, defau
           ) : (
             <>
               <button
-                onClick={onClose}
+                onClick={close}
                 className="px-4 py-2 text-sm text-theme-text-secondary hover:text-theme-text-primary transition-colors"
               >
                 Cancel
