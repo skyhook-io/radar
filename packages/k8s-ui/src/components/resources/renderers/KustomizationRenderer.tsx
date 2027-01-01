@@ -1,5 +1,6 @@
 import { Layers, FolderTree } from 'lucide-react'
 import { FluxHealthCheckExprs } from './FluxHealthCheckExprs'
+import { FluxIgnoreRules } from './FluxIgnoreRules'
 import { Section, PropertyList, Property, ConditionsSection, ProblemAlerts } from '../../ui/drawer-components'
 import { GitOpsStatusBadge, ManagedResourcesList, SyncCountdown } from '../../gitops'
 import { fluxConditionsToGitOpsStatus, parseFluxInventory, type FluxCondition } from '../../../types/gitops'
@@ -115,6 +116,8 @@ export function KustomizationRenderer({ data }: KustomizationRendererProps) {
           )}
         </PropertyList>
       </Section>
+
+      <FluxIgnoreRules title="Ignore Rules" note="Flux doesn't revert live changes to these fields." rules={spec.ignore} />
 
       {/* Health checks */}
       {spec.healthChecks && spec.healthChecks.length > 0 && (
