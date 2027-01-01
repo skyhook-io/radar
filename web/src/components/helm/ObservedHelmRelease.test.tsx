@@ -17,12 +17,13 @@ const inventoryState = vi.hoisted(() => ({
   current: { data: undefined, isPending: false, error: null } as { data?: unknown; isPending: boolean; error: unknown },
   refetchUpgrades: vi.fn(),
   upgradesAsked: [] as string[],
+  upgradeError: null as Error | null,
 }))
 
 vi.mock('../../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/client')>()),
   useHelmInventory: () => ({ ...inventoryState.current, dataUpdatedAt: 0, isFetching: false, refetch: vi.fn() }),
-  useHelmBatchUpgradeInfo: (namespaces: string[]) => ((inventoryState.upgradesAsked = namespaces), { data: undefined, isLoading: false, error: null, refetch: inventoryState.refetchUpgrades }),
+  useHelmBatchUpgradeInfo: (namespaces: string[]) => ((inventoryState.upgradesAsked = namespaces), { data: undefined, isLoading: false, error: inventoryState.upgradeError, refetch: inventoryState.refetchUpgrades }),
 }))
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ connection: { state: 'connected' } }) }))
 vi.mock('./ChartBrowser', () => ({ ChartBrowser: () => null }))
@@ -47,6 +48,7 @@ function mount(element: ReactElement): HTMLElement {
 afterEach(() => {
   act(() => root?.unmount())
   root = undefined
+  inventoryState.upgradeError = null
   document.body.innerHTML = ''
 })
 
@@ -488,6 +490,13 @@ describe('Helm list when Radar protects its own namespace', () => {
     const container = renderView({ data: { ...ownOnly, observed: [{ ...observed, name: 'stored', storageNamespace: 'radar' }, { ...radar, name: 'placed', storageNamespace: 'flux-system' }], storageDenied: { count: 2, names: ['flux-system', 'radar'] } } })
     expect(row(container, 'stored')).toContain('Limited details')
     expect(row(container, 'placed')).not.toContain('Limited details')
+  })
+
+  it('shows a failed upgrade check only beside releases it could be about', () => {
+    inventoryState.upgradeError = new Error('index unavailable')
+    expect(renderView({ data: { ...ownOnly, releases: [] } }).textContent).not.toContain('Upgrade checks failed')
+    act(() => root?.unmount())
+    expect(renderView({ data: ownOnly }).textContent).toContain('Upgrade checks failed: index unavailable')
   })
 
   it('leaves the protected namespace out of the upgrade check', () => {

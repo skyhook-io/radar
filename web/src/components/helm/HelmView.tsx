@@ -285,7 +285,7 @@ export function HelmView({ namespaces, selectedRelease, onReleaseClick }: HelmVi
 
             {/* Releases Table */}
             <div className="flex-1 overflow-auto">
-              {upgradeError && (
+              {upgradeError && !!releases?.length && (
                 <div className="m-4 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-300">
                   Upgrade checks failed: {upgradeErrorMessage}
                 </div>
