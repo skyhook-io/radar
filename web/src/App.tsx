@@ -29,6 +29,7 @@ import {
   matchesGitOpsInsightEventNamespace,
 } from './components/gitops/gitopsRowEvents'
 import { PortForwardProvider, PortForwardIndicator, PortForwardPanel } from './components/portforward/PortForwardManager'
+import { ServicesListScopeContext } from './context/servicesListScope'
 import { DockProvider, useDock, useDockInsetTransition, useDockReservedHeight, useOpenLocalTerminal } from './components/dock/DockContext'
 import { TerminalPreferences } from './components/dock/TerminalPreferences'
 import { DURATION_NORMAL, SIDE_PANEL_INSET_DURATION_VAR, overlayExitMs, sidePanelInsetTransition } from '@skyhook-io/k8s-ui/utils/animation'
@@ -1501,6 +1502,9 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         for (const k of f.structuralKinds) {
           queryClient.invalidateQueries({ queryKey: ['resources', k] }) // list membership changed
         }
+        if (f.structuralKinds.has('services')) {
+          queryClient.invalidateQueries({ queryKey: ['service-pod-counts'] })
+        }
         const hasStructural = f.structuralKinds.size > 0 || f.vpaEvents.some((e) => e.structural)
         if (hasStructural) {
           queryClient.invalidateQueries({ queryKey: ['resource-counts'] })
@@ -1571,6 +1575,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         const s = slowInvalidationRef.current
         for (const k of s.updatedKinds) {
           queryClient.invalidateQueries({ queryKey: ['resources', k] })
+        }
+        // A changed selector picks other pods.
+        if (s.updatedKinds.has('services')) {
+          queryClient.invalidateQueries({ queryKey: ['service-pod-counts'] })
         }
         if (s.vpaUpdates.size > 0) {
           vpaInvalidatorRef.current?.invalidateLists(queryClient, s.vpaUpdates, s.apiBase)
@@ -3249,6 +3257,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           onDismiss={closeDrawer}
           fallback={drawerExpandedProp ? <PaneLoader label="Loading…" className="absolute inset-0 z-40 bg-theme-base" /> : null}
         >
+        <ServicesListScopeContext.Provider value={/^\/resources\/services\/?$/.test(location.pathname) && !searchParams.get('apiGroup') ? namespaces : undefined}>
         <ResourceDetailDrawer
           resource={drawerResource}
           initialTab={drawerInitialTab}
@@ -3303,6 +3312,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             navigate({ pathname: `/resources/${pluralKind}`, search: p.toString() })
           }}
         />
+        </ServicesListScopeContext.Provider>
         </LazyOverlay>
       )}
 
@@ -3321,6 +3331,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           release={drawerHelmRelease}
           isOpen={helmDrawer.isOpen}
           isLeaving={helmDrawer.isLeaving}
+          headerHeight={embedded ? 0 : undefined}
           rightInset={contentGutter}
           onClose={closeHelmDrawer}
           onNavigateToResource={(resource) => {

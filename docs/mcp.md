@@ -297,7 +297,9 @@ release before retrying.
   echo chart text or values: Helm's own errors also mask the sensitive values
   stored in the release's revisions and those in the call's `values`.
 - A failure after Helm started may have changed resources; inspect before
-  retrying.
+  retrying. An uninstall that couldn't delete some resources says which and why, up to ten,
+  and ends with `(error_code: uninstall_incomplete)`. See
+  [When an uninstall can't delete everything](helm.md#when-an-uninstall-cant-delete-everything).
 
 ### Sources and setup
 
@@ -388,7 +390,7 @@ ownership on it without checking the current owner.
     release name and namespace. The message tells the agent to get approval for
     each takeover specifically.
   - `kept`: the part of `removed` whose live `helm.sh/resource-policy` is exactly
-    `keep`. Helm deletes the rest, except that retention is unknown for removed
+    `keep`. Helm tries to delete the rest, except that retention is unknown for removed
     objects in `liveUnknown`.
   - `liveUnknown`: objects that couldn't be read (denied, kind not served, past the
     cap).
@@ -397,6 +399,14 @@ Live reads are a snapshot. To execute, repeat with `dry_run: false` and
 `expected_revision` set to `currentRevision`; rollback without `dry_run` executes
 directly. A completed rollback returns `revision`, `targetRevision` and
 `chartVersion`.
+
+An upgrade or rollback that completes can still fail to delete resources the new
+revision dropped. The `state` stays `completed`, and `failedDeletions` lists up
+to 100 of them with `kind`, `apiVersion`, `namespace`, `name` and `error` (why it
+couldn't be deleted, or read to check whether to keep it), plus the total in
+`failedDeletionsCount`, and `failedDeletionsTruncated`. All three are absent when
+there are none. The release no longer tracks these resources, so neither
+repeating the operation nor uninstalling removes them.
 
 ### Uninstall
 
@@ -418,10 +428,11 @@ The preview follows Helm's own rules:
 - `historyOnly: true`: the release is already uninstalled with history kept, so
   uninstall only purges that history.
 
-History is purged once Helm has requested the deletions, even if a post-delete
-hook then fails, so rollback is impossible afterwards while deletion (finalizers)
-may still be running; the preview's `message` says so, and an error after that
-point says the release and its history are gone.
+Helm purges the history once every resource is gone or its deletion is accepted, even if a
+post-delete hook then fails, so rollback is impossible afterwards while deletion
+(finalizers) may still be running; the preview's `message` says so, and an error
+after the purge says the release and its history are gone. If Kubernetes refuses
+the purge, some history stays.
 
 The preview isn't a data-loss analysis: controller-created objects, StatefulSet
 PVCs and external data aren't listed, and hook contents aren't enumerated.
@@ -1895,6 +1906,15 @@ context's `serviceSummary.workloads` lists each workload with its Pod and ready
 counts, and `diagnose` adds the same breakdown to the Pods hop as an info finding,
 for example "Selects 2 pods from 2 workloads: frontend (1), search (1)". This is
 context only. Workloads the caller can't read are withheld, and `omitted` says so.
+
+Radar leaves out the "Selector matches no pods" issue and the matching audit finding when a
+Service selects no Pods, at least one DaemonSet matches its selector, and every matching
+DaemonSet currently wants none because no node matches it (a Windows or GPU agent on a cluster
+without such nodes). A matching Deployment, StatefulSet or Argo Rollout rules this out, and
+Radar must be able to read all of these kinds and Pods in the namespace. Resource context then
+reports `serviceSummary.selectedPods.total: 0` and
+`serviceSummary.daemonSetHasNoMatchingNodes: true` instead of the `no_selected_pods` warning,
+and a reachability trace or `diagnose` reports `svc:daemonset-no-nodes` on the Service.
 
 Radar raises a `service_mixed_backends` warning, never critical, and resource
 context adds the `mixed_backends` warning with the same sentence in

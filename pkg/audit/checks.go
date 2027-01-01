@@ -120,7 +120,7 @@ func RunChecks(input *CheckInput) *ScanResults {
 	// --- Cross-resource checks --- each needs BOTH sides of its relationship
 	// listed; a nil side would flag every subject as dangling.
 	if input.Services != nil && input.Pods != nil {
-		findings = append(findings, checkServiceNoMatchingPods(tr, input.Services, podsBySelector)...)
+		findings = append(findings, checkServiceNoMatchingPods(tr, input.Services, podsBySelector, input.ServiceBackedByIdleDaemonSet)...)
 	}
 	if input.Ingresses != nil && input.Services != nil {
 		findings = append(findings, checkIngressNoMatchingService(tr, input.Ingresses, servicesByName)...)
@@ -848,7 +848,7 @@ func checkPodSpecEfficiency(tr *evalTracker, kind, namespace, name string, spec 
 // Cross-resource checks (Radar-native)
 // ============================================================================
 
-func checkServiceNoMatchingPods(tr *evalTracker, services []*corev1.Service, podsBySelector map[string][]*corev1.Pod) []Finding {
+func checkServiceNoMatchingPods(tr *evalTracker, services []*corev1.Service, podsBySelector map[string][]*corev1.Pod, isIdle func(*corev1.Service) bool) []Finding {
 	var findings []Finding
 	for _, svc := range services {
 		if len(svc.Spec.Selector) == 0 {
@@ -866,7 +866,7 @@ func checkServiceNoMatchingPods(tr *evalTracker, services []*corev1.Service, pod
 				break
 			}
 		}
-		if !found {
+		if !found && (isIdle == nil || !isIdle(svc)) {
 			findings = append(findings, Finding{
 				Kind: "Service", Namespace: svc.Namespace, Name: svc.Name,
 				CheckID: "serviceNoMatchingPods", Category: CategoryReliability, Severity: SeverityWarning,

@@ -18,6 +18,7 @@ vi.mock('../../api/client', async (importOriginal) => ({
   },
   useRadarFeature: () => ({ support: state.support }),
 }))
+vi.mock('./HelmUninstallDialog', () => ({ HelmUninstallDialog: () => null }))
 vi.mock('./HelmDrawerFrame', () => ({ HelmDrawerFrame: ({ children }: { children: unknown }) => children }))
 vi.mock('./ObservedHelmReleaseDrawer', () => ({
   ObservedHelmReleaseDrawer: ({ notCollected }: { notCollected?: boolean }) => (notCollected ? 'observed drawer, not collected' : 'observed drawer'),

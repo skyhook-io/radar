@@ -1,5 +1,6 @@
 import { hasPrometheusCharts, metricsSourceChecking, metricsSourceUnavailable } from './prometheusCharts'
 import type { MetalLBAnnouncements } from '@skyhook-io/k8s-ui/components/resources/resource-utils-metallb'
+import type { ServicePodCounts } from '@skyhook-io/k8s-ui/components/resources/resource-utils'
 import type { RightsizingRow, WorkloadRightsizingEvidence } from '@skyhook-io/k8s-ui/types/rightsizing'
 import { followSwitch, switchFinished, switchInProgress, type ContextSwitchOperation } from './contextSwitch'
 import { createListRefetchInterval, normalizeResourceList, type ResourceListBody, type ResourceListResult } from './resourceLists'
@@ -2224,6 +2225,13 @@ function cachedContextName(queryClient: QueryClient): string | undefined {
     ?? queryClient.getQueryData<{ context: string }>(["connection-status"])?.context;
 }
 
+function onCurrentCluster(queryClient: QueryClient, resource: string): string {
+  const clusterId = /\/c\/([^/]+)$/.exec(getBasename())?.[1];
+  const context = cachedContextName(queryClient);
+  const cluster = clusterId ?? (context && context !== "in-cluster" ? parseContextName(context).clusterName : undefined);
+  return cluster ? `${resource} on ${cluster}` : resource;
+}
+
 // Version check
 export type InstallMethod =
   "homebrew" | "krew" | "scoop" | "direct" | "desktop";
@@ -4090,6 +4098,27 @@ export function useServiceEndpointSlices(namespace: string, name: string, enable
     if (support === "supported" && error instanceof RadarFeatureUnsupportedError) void refetch();
   }, [support, error, refetch]);
   return query;
+}
+
+// Ready and total pods behind every Service, for the Services list. Polled, since
+// pods change far more often than the list and events would refetch it constantly.
+export function useServicePodCounts(namespaces: string[] = [], enabled = true) {
+  const { guard, gatedKey, support, capabilitiesFailed } = useRadarFeature("servicePodCounts");
+  const apiBase = getApiBase();
+  const scope = [...namespaces].sort().join(",");
+  const params = scope ? `?namespaces=${scope}` : "";
+  return useQuery<ServicePodCounts>({
+    queryKey: ["service-pod-counts", apiBase, scope, ...gatedKey],
+    queryFn: ({ signal }) => guard(() => fetchJSON<ServicePodCounts>(`/services/pod-counts${params}`, signal, apiBase)),
+    retry: shouldRetryRadarQuery,
+    refetchInterval: ({ state }) => {
+      if (state.error instanceof RadarFeatureUnsupportedError) return false;
+      const loading = isStillLoadingError(state.error) ||
+        Object.values(state.data?.uncounted ?? {}).includes("kind_sync_pending");
+      return loading ? 3000 : 15000;
+    },
+    enabled: enabled && (support !== "unknown" || capabilitiesFailed),
+  });
 }
 
 // The nodes MetalLB reports as announcing one Service.
@@ -7803,6 +7832,17 @@ export function useHelmRollback() {
   });
 }
 
+// Radar's answer to an uninstall was lost, so it may still be running.
+export class UninstallUnconfirmedError extends Error {
+  constructor(reason: string) {
+    super(`Radar's answer didn't arrive (${reason}). The uninstall may still be running, so check the release before trying again.`);
+  }
+}
+
+export function uninstallErrorTitle(error: Error): string {
+  return error instanceof UninstallUnconfirmedError ? "Uninstall not confirmed" : "Uninstall failed";
+}
+
 // Uninstall a release
 export function useHelmUninstall() {
   const queryClient = useQueryClient();
@@ -7814,37 +7854,87 @@ export function useHelmUninstall() {
     }: {
       namespace: string;
       name: string;
+      isErrorShownInline: () => boolean;
     }) => {
+      const unconfirmed = (error: Error) => {
+        throw new UninstallUnconfirmedError(error.message);
+      };
       const response = await apiFetch(
         `${getApiBase()}/helm/releases/${namespace}/${name}`,
         {
           method: "DELETE",
         },
-      );
+      ).catch(unconfirmed);
       if (!response.ok) {
+        // Radar's own errors are JSON with the reason as text.
+        const fromRadar = await response.clone().json().then((body) => typeof body?.error === "string", () => false);
         const error = await readErrorBody(response);
-        throw new Error(error.error || `HTTP ${response.status}`);
+        const reason = typeof error.error === "string" && error.error ? error.error : `HTTP ${response.status}`;
+        // From a gateway that lost Radar, maybe after it passed the request on.
+        if (!error.error_code && ([408, 502, 504].includes(response.status) || (response.status === 503 && !fromRadar))) {
+          throw new UninstallUnconfirmedError(reason);
+        }
+        throw new Error(reason);
       }
-      return response.json();
+      return response.json().catch(unconfirmed);
     },
     meta: {
-      errorMessage: "Uninstall failed",
       successMessage: "Release uninstalled",
     },
-    onSuccess: () => {
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["helm-releases"] });
       queryClient.invalidateQueries({ queryKey: ["helm-batch-upgrade-info"] });
+    },
+    onError: (error, { namespace, name, isErrorShownInline }) => {
+      // A failed uninstall can still have deleted resources and changed the
+      // release's status.
+      queryClient.invalidateQueries({
+        queryKey: ["helm-release", namespace, name],
+      });
+      // The toast can appear over another release, so it names this one.
+      if (!isErrorShownInline()) {
+        showApiError(uninstallErrorTitle(error), `${namespace}/${name}: ${error.message}`);
+      }
     },
   });
 }
 
 export class HelmSourceSelectionError extends Error {}
 
+interface HelmFailedDeletion {
+  kind: string;
+  namespace?: string;
+  name: string;
+  error: string;
+}
+
+// An upgrade or rollback can succeed without deleting everything it dropped.
+// Nothing later removes or lists those resources, so the notice stays until
+// dismissed.
+function showFailedDeletions(release: string, failed: HelmFailedDeletion[]) {
+  const one = failed.length === 1;
+  showApiNotice(
+    `Helm couldn't delete ${one ? "1 resource" : `${failed.length} resources`}`,
+    [
+      `${release} is updated and no longer includes:`,
+      "",
+      ...failed.map((f) => `${f.kind} ${f.namespace ? `${f.namespace}/` : ""}${f.name}: ${f.error}`),
+      "",
+      one
+        ? "Helm won't try again, even on uninstall. If it's still there and nothing needs it, delete it or ask someone who can."
+        : "Helm won't try again, even on uninstall. If they're still there and nothing needs them, delete them or ask someone who can.",
+    ].join("\n"),
+    "warning",
+    { duration: 0 },
+  );
+}
+
 // Stream SSE progress events from a Helm operation endpoint.
 // Resolves on 'complete', rejects on 'error'. Returns the complete event data for install (which includes release).
 function streamHelmProgress(
   url: string,
   options: RequestInit,
+  release: string,
   onProgress: (event: InstallProgressEvent) => void,
   failureLabel: string,
 ): Promise<InstallProgressEvent> {
@@ -7883,6 +7973,7 @@ function streamHelmProgress(
                 onProgress(data);
 
                 if (data.type === "complete") {
+                  if (data.failedDeletions) showFailedDeletions(release, data.failedDeletions);
                   resolve(data);
                   return;
                 } else if (data.type === "error") {
@@ -7910,6 +8001,7 @@ function streamHelmProgress(
 // When `values` is provided, the upgrade applies exactly those edited values
 // instead of carrying the release's prior values over blindly.
 export function upgradeWithProgress(
+  queryClient: QueryClient,
   namespace: string,
   name: string,
   version: string,
@@ -7930,6 +8022,7 @@ export function upgradeWithProgress(
   return streamHelmProgress(
     `${getApiBase()}/helm/releases/${namespace}/${name}/${sourceUpgrade ? "source/upgrade-stream" : "upgrade-stream"}?${params.toString()}`,
     options,
+    onCurrentCluster(queryClient, `${namespace}/${name}`),
     onProgress,
     "Upgrade failed",
   ).then(() => {});
@@ -7937,6 +8030,7 @@ export function upgradeWithProgress(
 
 // Rollback a release with progress streaming via SSE
 export function rollbackWithProgress(
+  queryClient: QueryClient,
   namespace: string,
   name: string,
   revision: number,
@@ -7945,6 +8039,7 @@ export function rollbackWithProgress(
   return streamHelmProgress(
     `${getApiBase()}/helm/releases/${namespace}/${name}/rollback-stream?revision=${revision}`,
     { method: "POST" },
+    onCurrentCluster(queryClient, `${namespace}/${name}`),
     onProgress,
     "Rollback failed",
   ).then(() => {});
@@ -7997,6 +8092,7 @@ export function useHelmApplyValues() {
       name: string;
       values: Record<string, unknown>;
     }) => {
+      const release = onCurrentCluster(queryClient, `${namespace}/${name}`);
       const response = await apiFetch(
         `${getApiBase()}/helm/releases/${namespace}/${name}/values`,
         {
@@ -8009,13 +8105,17 @@ export function useHelmApplyValues() {
         const error = await readErrorBody(response);
         throw new Error(error.error || `HTTP ${response.status}`);
       }
-      return response.json();
+      return { ...(await response.json()), release };
     },
     meta: {
       errorMessage: "Failed to apply values",
-      successMessage: "Values applied",
     },
-    onSuccess: (_, variables) => {
+    onSuccess: (data: { release: string; failedDeletions?: HelmFailedDeletion[] }, variables) => {
+      if (data.failedDeletions) {
+        showFailedDeletions(data.release, data.failedDeletions);
+      } else {
+        showApiSuccess("Values applied");
+      }
       queryClient.invalidateQueries({ queryKey: ["helm-releases"] });
       queryClient.invalidateQueries({
         queryKey: ["helm-release", variables.namespace, variables.name],
@@ -8308,10 +8408,12 @@ export interface InstallProgressEvent {
   message?: string;
   detail?: string;
   release?: HelmRelease;
+  failedDeletions?: HelmFailedDeletion[];
 }
 
 // Install a chart with progress streaming via SSE
 export function installChartWithProgress(
+  queryClient: QueryClient,
   req: InstallChartRequest,
   onProgress: (event: InstallProgressEvent) => void,
 ): Promise<HelmRelease> {
@@ -8322,6 +8424,7 @@ export function installChartWithProgress(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(req),
     },
+    onCurrentCluster(queryClient, `${req.namespace}/${req.releaseName}`),
     onProgress,
     "Install failed",
   ).then((event) => event.release as HelmRelease);
@@ -8398,11 +8501,7 @@ type GitOpsConnection = { apiBase: string; connectionId?: string };
 type GitOpsTargetVars = ArgoAppVars & { kind?: string; expectedConnection?: GitOpsConnection };
 
 function gitOpsRequestTarget(queryClient: QueryClient, { namespace, name, kind }: GitOpsTargetVars): string {
-  const clusterId = /^\/c\/([^/]+)$/.exec(getBasename())?.[1];
-  const context = cachedContextName(queryClient);
-  const cluster = clusterId ?? (context && context !== "in-cluster" ? parseContextName(context).clusterName : undefined);
-  const resource = `${kind ? pluralToKind(kind) : "Application"} ${namespace}/${name}`;
-  return cluster ? `${resource} on ${cluster}` : resource;
+  return onCurrentCluster(queryClient, `${kind ? pluralToKind(kind) : "Application"} ${namespace}/${name}`);
 }
 
 const GITOPS_PERMISSION_MAX_AGE = 120_000;

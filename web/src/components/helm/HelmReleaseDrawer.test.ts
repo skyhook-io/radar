@@ -292,7 +292,7 @@ describe('upgrade failure banner', () => {
       act(() => button(label)!.click())
       drawer.rollback.mockRejectedValueOnce(new Error('Release changed'))
       await act(async () => button('Rollback')!.click())
-      expect(drawer.rollback).toHaveBeenCalledWith('storage', 'web', 7, expect.any(Function))
+      expect(drawer.rollback).toHaveBeenCalledWith(expect.anything(), 'storage', 'web', 7, expect.any(Function))
       expect(document.body.textContent).toContain('Release changed')
     } finally {
       act(() => root.unmount())

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/health"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
@@ -186,12 +187,12 @@ func TestScanSkipsDaemonSetsThatMatchNoNode(t *testing.T) {
 
 func TestDaemonSetZeroIsTrustedOnlyOnceObserved(t *testing.T) {
 	observed := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Generation: 3}, Status: appsv1.DaemonSetStatus{ObservedGeneration: 3}}
-	if !daemonSetMatchesNoNode(observed) {
+	if !health.DaemonSetMatchesNoNode(observed) {
 		t.Error("an observed zero means no node matches")
 	}
 	// The selector just changed to match nodes; the old zero is stale.
 	pending := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Generation: 4}, Status: appsv1.DaemonSetStatus{ObservedGeneration: 3}}
-	if daemonSetMatchesNoNode(pending) {
+	if health.DaemonSetMatchesNoNode(pending) {
 		t.Error("a zero the controller has not re-observed must not skip the DaemonSet")
 	}
 }

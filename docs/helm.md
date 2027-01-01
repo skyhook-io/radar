@@ -137,6 +137,34 @@ When the read covers several namespaces and only some fail, the issues from the 
 
 The Home Helm card makes the same split: it says access is restricted only when Kubernetes denied the caller's own read. Rejected credentials (401) and a missing `impersonate` permission show as a failed read, with the error.
 
+## When an upgrade can't delete everything
+
+An upgrade, a values change or a rollback deletes the resources that the new
+revision no longer includes. If Kubernetes refuses one of those deletions, Helm
+still records the revision as `deployed`. The operation succeeded, but the
+resource can still be in the cluster and no longer belongs to the release:
+repeating the change or uninstalling doesn't remove it.
+
+Radar shows such resources with the reasons in a notice that stays until it is
+dismissed. Check that each still exists and that nothing needs it, then delete
+it or ask someone who can. Going back to a revision that includes the resource
+makes it part of the release again.
+
+The REST answer stays a success and adds `failedDeletions`, the full list, with
+`kind`, `apiVersion`, `namespace` (empty for a cluster-scoped resource), `name`
+and `error` (why it couldn't be deleted). The field is absent when no deletion
+failed; older Radar versions never send it. Resources kept by
+`helm.sh/resource-policy` or already gone aren't listed; one that couldn't be
+read is, because Helm can't tell whether to keep it. The list isn't added to
+Radar's shared error log.
+
+The `complete` event of the streaming routes carries the field too. So does an
+install over a failed or superseded release, next to the release's own fields
+or, when streamed, next to `release`.
+
+If the operation itself fails, for example in a post-upgrade hook, the answer is
+that failure, without this list.
+
 ## Failed Upgrades And Rollback Inference
 
 Helm history does not persist whether `helm upgrade --atomic` was set. Radar infers an atomic-style rollback from the revision sequence:
@@ -258,6 +286,31 @@ MCP can't register sources. An MCP install needs a source already configured for
 Radar (locally, `helm repo add NAME URL`). A version change needs a confirmed
 source on the release; a same-version values change can reuse a complete stored
 chart.
+
+### When an uninstall can't delete everything
+
+Helm asks Kubernetes to delete every resource the chart doesn't tell it to keep,
+and only then checks the results. If one is refused, for example because your
+access doesn't cover its kind, Helm still deletes the others, then stops and
+keeps the release, normally as `uninstalling`, with its history.
+
+Radar's error says how many resources it couldn't delete, or couldn't confirm
+deleted after an error such as a lost connection, and why, for the first ten. To
+finish, fix the cause and uninstall again. Deleting the leftover by hand isn't
+enough when permission is what's missing: Kubernetes checks it even for an object
+that is already gone. Uninstalling again reruns any pre-delete hooks and
+deletes anything recreated under the same names.
+
+If Helm can't find a resource's kind in the cluster, usually because the CRD was
+removed, it stops before it deletes any of the release's resources, though
+pre-delete hooks may already have run.
+
+Both cases carry the code `uninstall_incomplete`: over REST in `error_code`, over
+MCP at the end of the error text. The REST status is 403 when every failure was a
+refusal, by Kubernetes or by Radar's own limits, and a 5xx otherwise. A 403 without
+that code means the uninstall was refused before Helm deleted any of the release's
+resources, or that a later step such as a post-delete hook was refused; the message
+says which.
 
 ## Workload health per release
 
