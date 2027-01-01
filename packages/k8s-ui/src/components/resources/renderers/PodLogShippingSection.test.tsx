@@ -76,6 +76,20 @@ describe('PodLogShippingSection', () => {
     expect(html).toContain('boom')
     expect(html).not.toContain('No Logging operator Flow selects')
   })
+  it('keeps no earlier answer after a failed refresh', () => {
+    const html = render(answer({ shipped: true, routes: [flow({ selected: true, delivers: true })] }), new Error('boom'))
+    expect(html).toContain('Could not read log shipping')
+    expect(html).not.toContain('Routed to an active output by')
+  })
+  it('calls an output several Loggings resolve differently neither found nor missing', () => {
+    const html = render(answer({ uncertain: true, routes: [flow({ uncertain: true, destinations: [{ kind: 'ClusterOutput', name: 'loki', found: false, unresolved: true }] })] }))
+    expect(html).toContain('differs by Logging')
+    expect(html).not.toContain('not found')
+  })
+  it('says when an unchecked Flow may stop the Logging', () => {
+    const routes = [flow({ selected: true, delivers: true, renderUnverified: true })]
+    expect(render(answer({ uncertain: true, routes }))).toContain('check every Flow its Logging may process')
+  })
   it('says an output of a kind Radar could not read is not read, not missing', () => {
     const html = render(answer({ readErrors: [{ group: 'logging.banzaicloud.io', resource: 'clusteroutputs' }], routes: [flow({ selected: true, destinations: [{ kind: 'ClusterOutput', namespace: 'logging-system', name: 'loki', found: false }] })] }))
     expect(html).toContain('not read')

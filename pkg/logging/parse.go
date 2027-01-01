@@ -106,13 +106,19 @@ func LoggingFrom(u *unstructured.Unstructured) Logging {
 	return l
 }
 
-// Owner is the Logging that processes the flow: the one with its loggingRef that
-// watches its namespace or, for a ClusterFlow, that takes cluster resources from
-// it. Several Loggings may share a loggingRef. nil: none does, so the operator
-// ignores the flow. certain is false when only a namespace selector, which Radar
-// doesn't evaluate, could admit it, or when several Loggings do: each renders it
-// with its own outputs. owner is then the first of them.
-func Owner(flow Flow, loggings []Logging) (owner *Logging, certain bool) {
+// FlowOwner is a Logging that processes a Flow. Certain is false when only a
+// namespace selector, which Radar doesn't evaluate, could admit the Flow.
+type FlowOwner struct {
+	*Logging
+	Certain bool
+}
+
+// Owners are the Loggings that process the flow: those with its loggingRef that
+// watch its namespace or, for a ClusterFlow, that take cluster resources from
+// it. None: the operator ignores the flow. Several Loggings may share a
+// loggingRef, and each renders the flow with its own outputs.
+func Owners(flow Flow, loggings []Logging) []FlowOwner {
+	var owners []FlowOwner
 	for i := range loggings {
 		l := &loggings[i]
 		if l.LoggingRef != flow.LoggingRef {
@@ -122,15 +128,29 @@ func Owner(flow Flow, loggings []Logging) (owner *Logging, certain bool) {
 		if !flow.Cluster {
 			watched, known = l.watches(flow.Namespace)
 		}
-		if !watched && known {
-			continue
+		if watched || !known {
+			owners = append(owners, FlowOwner{l, watched})
 		}
-		if owner != nil {
-			return owner, false
-		}
-		owner, certain = l, watched
 	}
-	return owner, certain || owner == nil
+	return owners
+}
+
+// ClusterOutputNamespace is where the Logging takes ClusterOutputs from; "" is
+// every namespace.
+func (l *Logging) ClusterOutputNamespace() string {
+	if l.ClusterResourcesFromAllNamespaces {
+		return ""
+	}
+	return l.ControlNamespace
+}
+
+// WatchesOnly reports that the Logging takes Flows from no other namespace.
+func (l *Logging) WatchesOnly(namespace string) bool {
+	watched := l.ResolvedWatchNamespaces
+	if len(watched) == 0 && !l.WatchSelector {
+		watched = l.WatchNamespaces
+	}
+	return len(watched) > 0 && !slices.ContainsFunc(watched, func(ns string) bool { return ns != namespace })
 }
 
 // watches prefers status.watchNamespaces, what the operator resolved, to

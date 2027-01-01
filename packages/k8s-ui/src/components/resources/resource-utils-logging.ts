@@ -71,7 +71,7 @@ export function getLoggingFlowInvalid(data: any): string | null {
 }
 
 export function getLoggingStatus(data: any): StatusBadge {
-  const problems = Number(data?.status?.problemsCount ?? 0)
+  const problems = Math.max(Number(data?.status?.problemsCount ?? 0), data?.status?.problems?.length ?? 0)
   const active = data?.status?.active
   let text = 'Not reported'
   let level: StatusBadge['level'] = 'unknown'
