@@ -2,7 +2,7 @@
 import { act, StrictMode, useState, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { DialogPortal } from './DialogPortal'
+import { DialogHostOpenContext, DialogPortal } from './DialogPortal'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -46,6 +46,21 @@ function Dialog({ open, onClose = () => {}, children }: { open: boolean; onClose
     </DialogPortal>
   )
 }
+
+describe('a dialog opened from a surface that closes', () => {
+  it('closes with it, though it renders outside it', async () => {
+    const view = (hostOpen: boolean) => (
+      <DialogHostOpenContext.Provider value={hostOpen}>
+        <Dialog open />
+      </DialogHostOpenContext.Provider>
+    )
+    const { render, opener } = await mount(view(true))
+    expect(dialog()?.closest('[inert]')).toBeNull()
+    await render(view(false))
+    expect(dialog()?.closest('[inert]')).not.toBeNull()
+    expect(document.activeElement).toBe(opener)
+  })
+})
 
 describe('DialogPortal accessibility', () => {
   it('moves focus into a dialog that was mounted closed and then opened', async () => {
