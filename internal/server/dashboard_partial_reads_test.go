@@ -221,10 +221,9 @@ func TestDashboardCertificateHealthPartialReads(t *testing.T) {
 			{"limited", "", false, true},
 			{"limited", "?namespaces=alpha,radar", true, true},
 		} {
-			resp := decodeDashboard(t, env.authGet(t, "/api/dashboard"+tc.query, tc.user, ""))
-			got := resp.CertificateHealth
-			if (got != nil) != tc.gap || got != nil && !got.Partial || resp.OnlyProtectedSecretsUnread != tc.onlyOwn {
-				t.Errorf("%s %q: certificateHealth = %+v, only the protected namespace unread %v; want partial %v, %v", tc.user, tc.query, got, resp.OnlyProtectedSecretsUnread, tc.gap, tc.onlyOwn)
+			got := decodeDashboard(t, env.authGet(t, "/api/dashboard"+tc.query, tc.user, "")).CertificateHealth
+			if (got != nil) != tc.gap || got != nil && (!got.Partial || got.OnlyProtectedUnread != tc.onlyOwn) {
+				t.Errorf("%s %q: certificateHealth = %+v, want partial %v, only the protected namespace unread %v", tc.user, tc.query, got, tc.gap, tc.onlyOwn)
 			}
 		}
 	})
@@ -242,9 +241,9 @@ func TestDashboardCertificateHealthPartialReads(t *testing.T) {
 		admin.SetCanI("list", "", "secrets", "alpha", true)
 		env.srv.seedUserPerms("admin", nil, admin)
 		for query, want := range map[string]bool{"": false, "?namespaces=alpha,radar": true} {
-			resp := decodeDashboard(t, env.authGet(t, "/api/dashboard"+query, "admin", ""))
-			if resp.CertificateHealth == nil || !resp.CertificateHealth.Partial || resp.OnlyProtectedSecretsUnread != want {
-				t.Errorf("%q: certificateHealth = %+v, only the protected namespace unread %v, want %v", query, resp.CertificateHealth, resp.OnlyProtectedSecretsUnread, want)
+			got := decodeDashboard(t, env.authGet(t, "/api/dashboard"+query, "admin", "")).CertificateHealth
+			if got == nil || !got.Partial || got.OnlyProtectedUnread != want {
+				t.Errorf("%q: certificateHealth = %+v, want only the protected namespace unread %v", query, got, want)
 			}
 		}
 	})

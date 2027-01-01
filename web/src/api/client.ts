@@ -737,6 +737,9 @@ export interface DashboardCertificateHealth {
   partial?: boolean;
   // No Secret and no cert-manager Certificate was read, so nothing was checked.
   unread?: boolean;
+  // Every Secret left unread is in the namespace Radar protects from everyone.
+  // An older Radar doesn't send it.
+  onlyProtectedUnread?: boolean;
   // Certificates counted from cert-manager where TLS Secrets weren't read;
   // other TLS Secrets there stay unknown.
   certManager?: number;
@@ -827,7 +830,6 @@ export interface DashboardResponse {
   nodesFailed?: boolean; // The Node read failed (not still loading); node figures are absent
   nodesUncollected?: boolean; // The caller may list Nodes, but Radar holds none to count
   accessRestricted?: boolean; // True when user has no namespace access (RBAC)
-  onlyProtectedSecretsUnread?: boolean; // Secrets went unread only in the namespace Radar protects; an older Radar doesn't send it
 }
 
 export function useDashboard(
