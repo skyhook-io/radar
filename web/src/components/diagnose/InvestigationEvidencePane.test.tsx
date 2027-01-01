@@ -69,7 +69,7 @@ describe("coverage already summarized by the assessment", () => {
     const html = renderStory([line]);
     expect(preview(html)).not.toContain(firstSummary);
     expect(preview(html)).toContain(groups[1].summary);
-    expect(html).toContain('aria-label="View result for Container logs"');
+    expect(html).toContain('aria-label="View result for Container logs: ');
     expect(html).toContain("Evidence coverage update:");
     const allSummarized = renderStory(
       groups.map((g) => `${g.label}: ${g.summary}`),
@@ -2215,6 +2215,34 @@ describe("InvestigationEvidencePane honest result states", () => {
     );
   });
 
+  it("names each result link after what was left out, not just the reason", () => {
+    const html = render(
+      project(
+        tool("resource", "get_resource", {
+          resource: {
+            apiVersion: "apps/v1",
+            kind: "Deployment",
+            metadata: { name: "api", namespace: "shop" },
+          },
+          resourceContext: {
+            tier: "basic",
+            omitted: [
+              { field: "managedBy", reason: "rbac_denied" },
+              { field: "runsOn", reason: "rbac_denied" },
+            ],
+          },
+        }),
+      ),
+    );
+    const names = [
+      ...html.matchAll(/aria-label="View result for (Permission[^"]*)"/g),
+    ].map((match) => match[1]);
+    expect(names).toEqual([
+      "Permission needed to read: what manages this resource",
+      "Permission needed to read: the node it runs on",
+    ]);
+  });
+
   it("summarizes incomplete coverage and points to Activity for review", () => {
     const projection = project(
       tool(
@@ -2233,7 +2261,7 @@ describe("InvestigationEvidencePane honest result states", () => {
     expect(html).toContain(
       "Only part of this investigation result was saved, so Radar could not summarize it here.",
     );
-    expect(html).toContain('aria-label="View result for Issue scan"');
+    expect(html).toContain('aria-label="View result for Issue scan: ');
     expect(source.primaryGroupId).toBeUndefined();
     expect(html).toContain(
       `id="${investigationEvidenceSourceDomId(source.id)}"`,
@@ -3066,13 +3094,13 @@ describe("cited broader cards and coverage rows", () => {
     const html = render(projection);
     const message =
       "Kubernetes events returned part of the matching results to keep this investigation fast. More may exist.";
-    // Live region, strip summary, the group row's label and its text: never
-    // a second identical detail row beneath it.
+    // Live region, strip summary, the group row's label, its text and its
+    // link's name: never a second identical detail row beneath it.
     expect(
       html.match(
         new RegExp(message.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g"),
       ),
-    ).toHaveLength(4);
+    ).toHaveLength(5);
     expect(html).toContain("View latest in Activity");
     expect(html).not.toContain('aria-controls=":r');
 

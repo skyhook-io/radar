@@ -452,7 +452,7 @@ function CoverageGroupRow({
         </p>
         {single.sources.at(-1) ? (
           <SourceButton
-            ariaLabel={`View result for ${group.label}`}
+            ariaLabel={`View result for ${group.label}: ${group.summary}`}
             buttonLabel={
               single.sources.length > 1 ? "View latest in Activity" : undefined
             }
@@ -532,7 +532,7 @@ function CoverageGroupRow({
                 </p>
                 {limitation.sources.at(-1) ? (
                   <SourceButton
-                    ariaLabel={`View result for ${limitation.source}`}
+                    ariaLabel={`View result for ${limitation.source}: ${limitation.message}`}
                     buttonLabel={
                       limitation.sources.length > 1
                         ? "View latest in Activity"
