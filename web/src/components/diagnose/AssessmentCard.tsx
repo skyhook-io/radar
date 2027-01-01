@@ -469,7 +469,7 @@ function RoutineLimits({ lines }: { lines: string[] }) {
       </button>
       <div id={id}>
         <Collapse open={open}>
-          <ul className="mt-1 max-w-[100ch] space-y-0.5 pl-4 text-[11px] text-theme-text-tertiary">
+          <ul className="mt-1 space-y-0.5 pl-4 text-[11px] text-theme-text-tertiary">
             {lines.map((line, index) => (
               <li key={`routine-${index}`} className="[overflow-wrap:anywhere]">
                 {line}

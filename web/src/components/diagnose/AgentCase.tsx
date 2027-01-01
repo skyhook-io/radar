@@ -83,7 +83,7 @@ export function AgentClaimNote({
         className,
       )}
     >
-      <span className="min-w-0 max-w-[100ch] flex-1 [overflow-wrap:anywhere]">
+      <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
         {/* The chip and its sparkle carry this visually; the word is what
             survives when colour and iconography do not. "Agent" rather than
             "Agent's note" because a role can arrive with no sentence. */}
