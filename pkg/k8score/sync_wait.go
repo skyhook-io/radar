@@ -18,24 +18,26 @@ const syncPollInterval = 10 * time.Millisecond
 // once that one passes all are checked again, because a kind can stop being synced
 // (syncedNow).
 func waitForSync(stopCh <-chan struct{}, synced ...cache.InformerSynced) bool {
+	pending := firstUnsynced(synced)
+	if pending < 0 {
+		return true
+	}
 	ticker := time.NewTicker(syncPollInterval)
 	defer ticker.Stop()
-	pending := 0
 	for {
-		if len(synced) == 0 {
-			return true
-		}
-		if synced[pending]() {
-			next := slices.IndexFunc(synced, func(fn cache.InformerSynced) bool { return !fn() })
-			if next < 0 {
-				return true
-			}
-			pending = next
-		}
 		select {
 		case <-stopCh:
 			return false
 		case <-ticker.C:
 		}
+		if synced[pending]() {
+			if pending = firstUnsynced(synced); pending < 0 {
+				return true
+			}
+		}
 	}
+}
+
+func firstUnsynced(synced []cache.InformerSynced) int {
+	return slices.IndexFunc(synced, func(fn cache.InformerSynced) bool { return !fn() })
 }
