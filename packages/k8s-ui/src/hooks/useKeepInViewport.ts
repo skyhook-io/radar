@@ -69,14 +69,17 @@ function place(el: HTMLElement, margin: number): void {
   const room = boundRight - boundLeft
   // Only a menu that can't fit gets resized; otherwise the caller's own
   // minimum and maximum widths stand.
-  if (el.offsetWidth > room) {
+  // Radar Desktop zooms the page on Windows: bounds are in screen pixels, while
+  // an element's own widths and translate are in the page's.
+  const zoom = el.currentCSSZoom ?? 1
+  if (el.offsetWidth * zoom > room) {
     sizedBy.set(el, { minWidth: el.style.minWidth, maxWidth: el.style.maxWidth })
     el.style.minWidth = '0'
-    el.style.maxWidth = `${room}px`
+    el.style.maxWidth = `${room / zoom}px`
   }
   const { left, right } = fullSizeEdges(el)
   const shift = keepInViewportShift(left, right, boundLeft, boundRight)
-  if (shift !== 0) el.style.translate = `${shift}px 0`
+  if (shift !== 0) el.style.translate = `${shift / zoom}px 0`
 }
 
 function visibleBounds(el: HTMLElement, margin: number): [number, number] {

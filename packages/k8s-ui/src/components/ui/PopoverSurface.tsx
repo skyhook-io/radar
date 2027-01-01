@@ -51,8 +51,8 @@ export const PopoverSurface = forwardRef<HTMLDivElement, PopoverSurfaceProps>(fu
   const box = useRef<HTMLDivElement | null>(null)
   const attach = useCallback((el: HTMLDivElement | null) => {
     box.current = el
-    if (typeof ref === 'function') ref(el)
-    else if (ref) ref.current = el
+    if (typeof ref === 'function') return ref(el) // may return its own cleanup
+    if (ref) ref.current = el
   }, [ref])
   // Let go of focus at once, as removing the element would: a caller that puts
   // focus back on its trigger looks for it on the page right after closing.

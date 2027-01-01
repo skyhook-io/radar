@@ -98,6 +98,16 @@ it('calls a callback ref once per opening, not on every render', () => {
   expect(calls).toEqual([true])
 })
 
+it('runs the cleanup a callback ref returns, once per opening', () => {
+  let live = 0
+  const onRef = () => { live++; return () => { live-- } }
+  const at = (open: boolean) => { act(() => root.render(<PopoverSurface ref={onRef} open={open} origin="top-left">x</PopoverSurface>)); act(() => { vi.advanceTimersByTime(400) }) }
+  for (const open of [true, false, true, false, true]) at(open)
+  expect(live).toBe(1)
+  at(false)
+  expect(live).toBe(0)
+})
+
 it('leaves at once under reduced motion', () => {
   show(true)
   wait(50)

@@ -99,6 +99,7 @@ it.each([
   const width = 300 * zoom
   const left = clientWidth - 8 + 4 - width
   Object.defineProperty(el, 'offsetWidth', { configurable: true, value: 300 })
+  Object.defineProperty(el, 'currentCSSZoom', { configurable: true, value: zoom })
   el.getBoundingClientRect = () => ({ left, right: left + width * 0.97, top: 0, bottom: 0, width: width * 0.97, height: 0, x: left, y: 0, toJSON: () => ({}) })
   const computed = window.getComputedStyle.bind(window)
   const spy = vi.spyOn(window, 'getComputedStyle').mockImplementation((target) => target === el
@@ -106,5 +107,17 @@ it.each([
     : computed(target))
   render(2)
   spy.mockRestore()
-  expect(parseFloat(el.style.translate)).toBeCloseTo(-4, 5)
+  expect(parseFloat(el.style.translate) * zoom).toBeCloseTo(-4, 5)
+})
+
+it('narrows a menu to what fits on screen in a zoomed desktop window', () => {
+  Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1024 })
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+  const el = render(1)
+  setMenuWidth(el, 600) // 1200 on screen
+  Object.defineProperty(el, 'currentCSSZoom', { configurable: true, value: 2 })
+  render(2)
+  expect(el.style.maxWidth).toBe('504px') // 1008 on screen
 })
