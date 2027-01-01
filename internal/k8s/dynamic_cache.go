@@ -120,7 +120,6 @@ func (conn *Connection) initDynamicResourceCache(changeCh chan k8score.ResourceC
 			Namespace:                   scope.target,
 			SyncStallAfter:              dynamicSyncStallAfter,
 			ObjectReadSyncWait:          dynamicObjectReadSyncWait,
-			FastSyncForTests:            conn.dynamicFastSync,
 			WatchEmptyKindsLazily:       true,
 			SkipEagerWatch:              isMetalLBAnnouncementStatus,
 			// Profiles and copies in summaries can carry inline values under the normal CRD read policy.

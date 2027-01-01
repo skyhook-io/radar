@@ -800,7 +800,7 @@ func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResour
 		syncCtx, syncCancel := context.WithTimeout(ctx, 30*time.Second)
 		defer syncCancel()
 
-		if !waitForSync(d.config.FastSyncForTests, syncCtx.Done(), informer.HasSynced) {
+		if !cache.WaitForCacheSync(syncCtx.Done(), informer.HasSynced) {
 			select {
 			case <-ctx.Done():
 				return
@@ -2451,7 +2451,7 @@ func (d *DynamicResourceCache) listBlocking(ctx context.Context, gvr schema.Grou
 	}
 	if len(pending) > 0 {
 		ctx, cancel := context.WithTimeout(ctx, timeout)
-		waitForSync(d.config.FastSyncForTests, ctx.Done(), pending...)
+		cache.WaitForCacheSync(ctx.Done(), pending...)
 		cancel()
 	}
 
@@ -2522,7 +2522,7 @@ func (d *DynamicResourceCache) get(gvr schema.GroupVersionResource, namespace, n
 	if !found && !entriesSynced(entries) {
 		ctx, cancel := context.WithTimeout(context.Background(), d.ObjectReadSyncWait())
 		for _, e := range entries {
-			waitForSync(d.config.FastSyncForTests, ctx.Done(), e.informer.HasSynced)
+			cache.WaitForCacheSync(ctx.Done(), e.informer.HasSynced)
 		}
 		cancel()
 
@@ -2713,7 +2713,7 @@ func (d *DynamicResourceCache) WarmupParallel(gvrs []schema.GroupVersionResource
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	if !waitForSync(d.config.FastSyncForTests, ctx.Done(), syncFuncs...) {
+	if !cache.WaitForCacheSync(ctx.Done(), syncFuncs...) {
 		log.Printf("Warning: not all dynamic caches synced within timeout")
 	} else {
 		log.Printf("All %d dynamic resources synced", len(syncFuncs))
@@ -3260,7 +3260,7 @@ func (d *DynamicResourceCache) WaitForSync(gvr schema.GroupVersionResource, time
 	for _, e := range entries {
 		syncFuncs = append(syncFuncs, e.informer.HasSynced)
 	}
-	return waitForSync(d.config.FastSyncForTests, ctx.Done(), syncFuncs...)
+	return cache.WaitForCacheSync(ctx.Done(), syncFuncs...)
 }
 
 // WaitForSyncContext waits, at most until ctx ends, for the watches covering
@@ -3274,7 +3274,7 @@ func (d *DynamicResourceCache) WaitForSyncContext(ctx context.Context, gvr schem
 	for _, e := range entries {
 		syncFuncs = append(syncFuncs, e.informer.HasSynced)
 	}
-	return waitForSync(d.config.FastSyncForTests, ctx.Done(), syncFuncs...)
+	return cache.WaitForCacheSync(ctx.Done(), syncFuncs...)
 }
 
 // IsSynced checks if a resource's cache(s) are synced (non-blocking). It

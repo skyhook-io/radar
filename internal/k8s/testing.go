@@ -32,7 +32,6 @@ func copyTestConnectionLocked() *Connection {
 	}
 	c := installedConnectionLocked(installedConn.Load().Config(), &clients)
 	c.discovery.Store(installedConn.Load().Discovery())
-	c.dynamicFastSync = true
 	// Partial fixture updates supply another dependency of the same cluster.
 	if prev := Current(); prev != nil {
 		c.cache.Store(prev.cacheState())
@@ -155,7 +154,6 @@ func InitTestPromotedSyncingCache(client kubernetes.Interface, syncTimeout, defe
 		Client:              client,
 		ResourceTypes:       allTestResourceTypes(),
 		DeferredTypes:       map[string]bool{},
-		FastSyncForTests:    true,
 		PatienceWindow:      20 * time.Millisecond,
 		MinimalSet:          map[string]bool{"services": true},
 		SyncTimeout:         syncTimeout,
@@ -240,7 +238,6 @@ func initTestResourceCache(client kubernetes.Interface, scopes map[string]k8scor
 		},
 		OnObservedChange: observedChangeHandler(client, secretWriteTimes.observeChange, workloadImageSetters.observeChange, cronJobScheduleObservations.observeChange, cache.notifyObservedChanges),
 		Clock:            testWatchClock,
-		FastSyncForTests: true,
 	}
 
 	core, err := k8score.NewResourceCache(cfg)
@@ -257,11 +254,11 @@ func initTestResourceCache(client kubernetes.Interface, scopes map[string]k8scor
 	return nil
 }
 
-// InitTestResourceCacheFromConfig installs a cache built from cfg with FastSyncForTests
-// on. It does not wait for the sync, for tests whose informers must stay loading
-// (a namespace that never answers, a deadline that has to fire).
+// InitTestResourceCacheFromConfig installs a cache built from cfg as given, for
+// tests whose informers must stay loading (a namespace that never answers, a
+// deadline that has to fire). NewResourceCache still waits for the kinds not in
+// DeferredTypes, forever unless cfg sets SyncTimeout.
 func InitTestResourceCacheFromConfig(cfg k8score.CacheConfig) error {
-	cfg.FastSyncForTests = true
 	state := testCacheState()
 	core, err := k8score.NewResourceCache(cfg)
 	if err != nil {
@@ -328,7 +325,7 @@ func waitForInformerStatuses(rc *ResourceCache) {
 // list and its watch, but not deletions, so a test that deletes an object right
 // after the cache syncs waits for this first. It counts any watch the client has
 // opened on resource, so the client must be new to this cache and the kind read
-// by one informer. Reports false when no watch opened in time.
+// by one informer. Reports false when no watch was asked for in time.
 func WaitForTestWatch(client interface{ Actions() []clienttesting.Action }, resource string) bool {
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {

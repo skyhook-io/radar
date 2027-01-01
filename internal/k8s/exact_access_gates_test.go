@@ -213,8 +213,8 @@ func TestExactAccessGates(t *testing.T) {
 					t.Errorf("gate(%q, %q) = %v, %v; want resource %q", r.kind, r.group, gvr, ok, r.want)
 				}
 				group, resource := ExactNamespaceAccessResource(disc, r.kind, r.group)
-				if (resource != "") != (r.want != "") || r.want != "" && group != gate.group {
-					t.Errorf("ExactNamespaceAccessResource(%q, %q) = %s/%s, want gated %v", r.kind, r.group, group, resource, r.want != "")
+				if resource != r.want || r.want != "" && group != gate.group {
+					t.Errorf("ExactNamespaceAccessResource(%q, %q) = %s/%s, want resource %q", r.kind, r.group, group, resource, r.want)
 				}
 			}
 		})

@@ -109,7 +109,6 @@ func TestServiceAccountInventoryOutsideCollectedNamespaces(t *testing.T) {
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "credentials", Namespace: "collected"}},
 	)
 	core, err := k8score.NewResourceCache(k8score.CacheConfig{
-		FastSyncForTests:        true,
 		Client:                  client,
 		ResourceScopes:          scopes,
 		ResourceScopeNamespaces: map[string][]string{k8score.ServiceAccounts: {"collected"}},
