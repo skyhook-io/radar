@@ -78,6 +78,10 @@ vi.mock('../../api/substrateWorkspace', () => ({
   useSubstrateConnection: () => ({ data: undefined, isFetched: true }),
 }))
 
+vi.mock('./LokiStatusCard', () => ({
+  LokiStatusCard: () => null,
+}))
+
 vi.mock('./MyPermissionsDialog', () => ({
   MyPermissionsContent: () => <div data-testid="my-permissions" />,
 }))

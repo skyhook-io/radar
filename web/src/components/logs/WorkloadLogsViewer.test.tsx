@@ -18,6 +18,10 @@ vi.mock('../../api/client', () => ({
   fetchJSON: vi.fn(async () => ({ pods: [], logs: [] })),
   createWorkloadLogStream: vi.fn(() => ({ close: vi.fn() })),
 }))
+vi.mock('../../api/loki', async (original) => ({
+  ...await original<typeof import('../../api/loki')>(),
+  useLokiJobRunsReady: () => false,
+}))
 vi.mock('./WithStoredLogs', () => ({ StoredLogsAction: () => null }))
 vi.mock('../../hooks/useDesktopDownload', () => ({ useDesktopDownload: () => undefined }))
 vi.mock('../../context/ThemeContext', () => ({ useTheme: () => ({ theme: 'light' }) }))

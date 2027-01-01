@@ -25,6 +25,7 @@ const (
 	OwnerTraffic    Owner = "traffic"
 	OwnerCost       Owner = "cost"
 	OwnerArgoCD     Owner = "argocd"
+	OwnerLoki       Owner = "loki"
 	OwnerSubstrate  Owner = "substrate"
 	OwnerVelero     Owner = "velero"
 	// EstablishTimeout lets compound discovery flows budget for each managed tunnel attempt.
