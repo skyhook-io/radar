@@ -34,9 +34,11 @@ function unwrap(node) {
   return node
 }
 
-// 'smooth' itself, or either side of a ternary that picks it.
+// 'smooth' itself, cast or in parentheses, or as either result of a ternary, ?? or ||.
 function canBeSmooth(value) {
   if (ts.isConditionalExpression(value)) return canBeSmooth(value.whenTrue) || canBeSmooth(value.whenFalse)
+  if (ts.isBinaryExpression(value)) return /^(\?\?|\|\|)$/.test(value.operatorToken.getText()) && (canBeSmooth(value.left) || canBeSmooth(value.right))
+  if (ts.isParenthesizedExpression(value) || ts.isAsExpression(value) || ts.isSatisfiesExpression(value)) return canBeSmooth(value.expression)
   return ts.isStringLiteralLike(value) && value.text === 'smooth'
 }
 
