@@ -44,7 +44,7 @@ func targetNamespaceActionConfig(t *testing.T) (*action.Configuration, *[]string
 	cfg := memoryActionConfig(t)
 	cfg.Releases = storage.Init(driver.NewSecrets(fake.NewClientset().CoreV1().Secrets("store")))
 	objects := map[string]*corev1.ConfigMap{}
-	for _, name := range []string{"update", "remove", "retained", "explicit", "locked", "hidden", "broken"} {
+	for _, name := range []string{"update", "remove", "retained", "explicit", "locked", "hidden", "broken", "flaky", "no-dry-run"} {
 		ns := "app"
 		if name == "explicit" {
 			ns = "explicit"
@@ -106,14 +106,30 @@ func targetNamespaceActionConfig(t *testing.T) (*action.Configuration, *[]string
 			writeK8sStatus(t, w, 404, "NotFound", "absent")
 			return
 		}
+		dryRun := false
+		if r.Method == "DELETE" {
+			var options metav1.DeleteOptions
+			if err := json.NewDecoder(r.Body).Decode(&options); err != nil {
+				t.Error(err)
+			}
+			dryRun = slices.Equal(options.DryRun, []string{metav1.DryRunAll})
+			if name := path.Base(key); name == "flaky" && !dryRun || name == "no-dry-run" {
+				writeK8sStatus(t, w, 400, "BadRequest", `admission webhook "policy" does not support dry run`)
+				return
+			}
+		}
 		if (key == "app/locked" && r.Method == "DELETE") || (key == "app/hidden" && r.Method == "GET") || (key == "app/broken" && r.Method == "PATCH") {
 			writeK8sStatus(t, w, 403, "Forbidden", r.Method+" refused")
 			return
 		}
 		switch r.Method {
 		case "DELETE":
-			writes = append(writes, "DELETE "+key)
-			delete(objects, key)
+			if dryRun {
+				writes = append(writes, "DRY RUN "+key)
+			} else {
+				writes = append(writes, "DELETE "+key)
+				delete(objects, key)
+			}
 			writeTestJSON(t, w, metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: "Success"})
 			return
 		case "PATCH":
@@ -140,7 +156,7 @@ func assertTargetNamespaceStorage(t *testing.T, cfg *action.Configuration) {
 	}
 	client, ok := cfg.KubeClient.(*kube.Client)
 	if !ok {
-		client = cfg.KubeClient.(*droppedResourceDeleter).Client
+		client = cfg.KubeClient.(*deletionChecker).Client
 	}
 	if client.Namespace != "app" {
 		t.Fatal("object builder does not target app")
@@ -182,7 +198,7 @@ func TestReleaseTargetNamespaceAndLiveRollbackEffects(t *testing.T) {
 			current.Namespace = "app"
 			current.Manifest = targetNamespaceManifest("update", "remove", "retained", "absent", "explicit")
 			if operation != "uninstall" {
-				current.Manifest = targetNamespaceManifest("update", "locked", "hidden", "remove", "retained", "absent", "explicit")
+				current.Manifest = targetNamespaceManifest("update", "locked", "hidden", "flaky", "no-dry-run", "remove", "retained", "absent", "explicit")
 			}
 			current.Chart = target.Chart
 			if err := cfg.Releases.Update(current); err != nil {
@@ -215,8 +231,8 @@ func TestReleaseTargetNamespaceAndLiveRollbackEffects(t *testing.T) {
 					t.Fatalf("missing %q: %v", want, *writes)
 				}
 			}
-			if slices.Contains(*writes, "DELETE app/retained") {
-				t.Fatalf("deleted retained resource: %v", *writes)
+			if slices.ContainsFunc(*writes, func(w string) bool { return strings.HasSuffix(w, " app/retained") }) {
+				t.Fatalf("touched retained resource: %v", *writes)
 			}
 			stored, err := cfg.Releases.Last("demo")
 			if operation == "uninstall" {
@@ -227,7 +243,8 @@ func TestReleaseTargetNamespaceAndLiveRollbackEffects(t *testing.T) {
 				if err != nil || stored.Version != 3 || stored.Namespace != "app" || stored.Info.Status != release.StatusDeployed {
 					t.Fatalf("stored rollback: %+v %v", stored, err)
 				}
-				assertFailedDeletions(t, cfg, droppedConfigMap("locked", "DELETE refused"), droppedConfigMap("hidden", "couldn't check whether to keep it: GET refused"))
+				assertFailedDeletions(t, cfg, droppedConfigMap("locked", "DELETE refused"), droppedConfigMap("hidden", "couldn't check whether it was removed or kept on purpose: GET refused"),
+					droppedConfigMap("flaky", "reason unknown"), droppedConfigMap("no-dry-run", "reason unknown"))
 			}
 		})
 	}

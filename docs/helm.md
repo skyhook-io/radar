@@ -146,11 +146,14 @@ makes it part of the release again.
 
 The REST answer stays a success and adds `failedDeletions`, the full list, with
 `kind`, `apiVersion`, `namespace` (empty for a cluster-scoped resource), `name`
-and `error` (why it couldn't be deleted). The field is absent when no deletion
-failed; older Radar versions never send it. Resources kept by
-`helm.sh/resource-policy` or already gone aren't listed; one that couldn't be
-read is, because Helm can't tell whether to keep it. The list isn't added to
-Radar's shared error log.
+and `error` (why it wasn't deleted, or that the reason is unknown). The field is
+absent when there is nothing to report; older Radar versions never send it.
+Resources kept by `helm.sh/resource-policy` or already gone aren't listed. One
+that Radar can't read is listed, because it may have been removed or kept. The
+list isn't added to Radar's shared error log.
+
+Helm does every deletion itself. Afterwards Radar only reads what is left and
+asks Kubernetes for the reason with a dry run, which deletes nothing.
 
 The `complete` event of the streaming routes carries the field too. So does an
 install over a failed or superseded release, next to the release's own fields
