@@ -148,9 +148,10 @@ The REST answer stays a success and adds `failedDeletions`, the full list, with
 `kind`, `apiVersion`, `namespace` (empty for a cluster-scoped resource), `name`
 and `error` (why it wasn't deleted, or that the reason is unknown). The field is
 absent when there is nothing to report; older Radar versions never send it.
-Resources kept by `helm.sh/resource-policy` or already gone aren't listed. One
-that Radar can't read is listed, because it may have been removed or kept. The
-list isn't added to Radar's shared error log.
+Resources already gone, already being deleted or kept by
+`helm.sh/resource-policy` aren't listed. One that Radar can't read is listed,
+because it may have been removed or kept. The list isn't added to Radar's shared
+error log.
 
 Helm does every deletion itself. Afterwards Radar only reads what is left and
 asks Kubernetes for the reason with a dry run, which deletes nothing.
