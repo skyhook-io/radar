@@ -7805,6 +7805,10 @@ export class UninstallUnconfirmedError extends Error {
   }
 }
 
+export function uninstallErrorTitle(error: Error): string {
+  return error instanceof UninstallUnconfirmedError ? "Uninstall not confirmed" : "Uninstall failed";
+}
+
 // Uninstall a release
 export function useHelmUninstall() {
   const queryClient = useQueryClient();
@@ -7813,54 +7817,48 @@ export function useHelmUninstall() {
     mutationFn: async ({
       namespace,
       name,
-      isErrorShownInline,
     }: {
       namespace: string;
       name: string;
-      isErrorShownInline?: () => boolean;
+      isErrorShownInline: () => boolean;
     }) => {
-      try {
-        const response = await apiFetch(
-          `${getApiBase()}/helm/releases/${namespace}/${name}`,
-          {
-            method: "DELETE",
-          },
-        ).catch((error: Error) => {
-          throw new UninstallUnconfirmedError(error.message);
-        });
-        if (!response.ok) {
-          const error = await readErrorBody(response);
-          // A gateway that gives up sends its own 502 or 504, without Radar's error_code.
-          if (response.status === 502 || response.status === 504) {
-            throw new UninstallUnconfirmedError(`HTTP ${response.status}`);
-          }
-          throw new Error(error.error || `HTTP ${response.status}`);
+      const unconfirmed = (error: Error) => {
+        throw new UninstallUnconfirmedError(error.message);
+      };
+      const response = await apiFetch(
+        `${getApiBase()}/helm/releases/${namespace}/${name}`,
+        {
+          method: "DELETE",
+        },
+      ).catch(unconfirmed);
+      if (!response.ok) {
+        const error = await readErrorBody(response);
+        const reason = error.error || `HTTP ${response.status}`;
+        // A gateway that gave up waiting, not Radar.
+        if ([502, 504].includes(response.status) && !error.error_code) {
+          throw new UninstallUnconfirmedError(reason);
         }
-        return await response.json().catch((error: Error) => {
-          throw new UninstallUnconfirmedError(error.message);
-        });
-      } catch (error) {
-        const reason = error instanceof Error ? error : new Error(String(error));
-        // The toast can appear over another release.
-        if (!isErrorShownInline?.()) throw new Error(`${namespace}/${name}: ${reason.message}`, { cause: error });
-        markShownInline(reason);
-        throw reason;
+        throw new Error(reason);
       }
+      return response.json().catch(unconfirmed);
     },
     meta: {
-      errorMessage: "Uninstall failed",
       successMessage: "Release uninstalled",
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["helm-releases"] });
       queryClient.invalidateQueries({ queryKey: ["helm-batch-upgrade-info"] });
     },
-    // A failed uninstall can still have deleted resources and changed the
-    // release's status.
-    onError: (_error, { namespace, name }) => {
+    onError: (error, { namespace, name, isErrorShownInline }) => {
+      // A failed uninstall can still have deleted resources and changed the
+      // release's status.
       queryClient.invalidateQueries({
         queryKey: ["helm-release", namespace, name],
       });
+      // The toast can appear over another release, so it names this one.
+      if (!isErrorShownInline()) {
+        showApiError(uninstallErrorTitle(error), `${namespace}/${name}: ${error.message}`);
+      }
     },
   });
 }

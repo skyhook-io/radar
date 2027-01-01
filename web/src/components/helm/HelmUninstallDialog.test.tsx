@@ -10,7 +10,7 @@ import { HelmReleaseDrawer } from './HelmReleaseDrawer'
 const toasts = vi.hoisted(() => ({ errors: [] as string[] }))
 vi.mock('@skyhook-io/k8s-ui/components/ui/Toast', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@skyhook-io/k8s-ui/components/ui/Toast')>()),
-  showApiError: (_title: string, detail?: string) => toasts.errors.push(detail ?? ''),
+  showApiError: (title: string, detail?: string) => toasts.errors.push(`${title} / ${detail}`),
 }))
 vi.mock('../../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/client')>()),
@@ -97,6 +97,7 @@ it.each([
   await fail(failure())
   expect(dialog()?.querySelector('[role="alert"]')?.textContent).toContain(shown)
   expect(dialog()?.textContent).toContain('cannot be undone')
+  expect(button(dialog()!, 'Uninstall').disabled).toBe(shown === 'Uninstall not confirmed')
   expect(toasts.errors).toEqual([])
   expect(detailReads).toBeGreaterThan(before)
 })
@@ -105,7 +106,15 @@ it('shows a toast when the drawer closed before the answer', async () => {
   await startUninstall()
   show('demo', false)
   await fail(refusal())
-  expect(toasts.errors).toEqual([`team-a/demo: ${REASON}`])
+  expect(toasts.errors).toEqual([`Uninstall failed / team-a/demo: ${REASON}`])
+})
+
+it("doesn't call a lost answer a failure", async () => {
+  await startUninstall()
+  show('demo', false)
+  await fail(new TypeError('Failed to fetch'))
+  expect(toasts.errors).toHaveLength(1)
+  expect(toasts.errors[0]).toMatch(/^Uninstall not confirmed \/ team-a\/demo: .*may still be running/)
 })
 
 it("never shows one release's failure on another", async () => {
@@ -117,7 +126,7 @@ it("never shows one release's failure on another", async () => {
   await settle()
   expect(dialog()?.textContent).toContain('other')
   expect(document.body.textContent).not.toContain(REASON)
-  expect(toasts.errors).toEqual([`team-a/demo: ${REASON}`])
+  expect(toasts.errors).toEqual([`Uninstall failed / team-a/demo: ${REASON}`])
 })
 
 it('reports a failure that arrives after leaving the release and coming back', async () => {
@@ -126,7 +135,7 @@ it('reports a failure that arrives after leaving the release and coming back', a
   show('demo')
   await openDialog()
   await fail(refusal())
-  expect(toasts.errors).toEqual([`team-a/demo: ${REASON}`])
+  expect(toasts.errors).toEqual([`Uninstall failed / team-a/demo: ${REASON}`])
 })
 
 it('keeps the failure when the uninstall took away access to the release', async () => {

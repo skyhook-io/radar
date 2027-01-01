@@ -14,17 +14,20 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 // UninstallIncompleteError is an uninstall Helm gave up on because it couldn't
-// delete all of the release's resources. Helm tries every resource before it
-// gives up, so the others may be gone while the release and its history stay.
+// delete all of the release's resources. Once Helm starts deleting, it tries
+// every resource before it gives up, so the others may be gone while the
+// release and its history stay.
 type UninstallIncompleteError struct {
 	// Requested counts the resources Helm asked Kubernetes to delete. Zero
 	// means it stopped before the first one; pre-delete hooks may have run.
 	Requested int
-	Failures  []error
+	// Failures holds one error per failed delete, or why Helm never started.
+	Failures []error
 }
 
 // UninstallIncompleteCode marks these failures over REST and MCP. One refusal's
@@ -45,7 +48,7 @@ func (e *UninstallIncompleteError) Error() string {
 // tells Helm to keep.
 func (e *UninstallIncompleteError) headline() string {
 	verb := "delete"
-	if !e.Refused() {
+	if !e.AllForbidden() {
 		verb = "confirm deleting"
 	}
 	if e.Requested == 1 {
@@ -68,9 +71,9 @@ func (e *UninstallIncompleteError) reasons(separator string) string {
 	return strings.Join(reasons, separator)
 }
 
-// Others says what happened to the resources that didn't fail, or is empty when
+// OtherResources says what happened to the resources that didn't fail, or is empty when
 // there are none.
-func (e *UninstallIncompleteError) Others() string {
+func (e *UninstallIncompleteError) OtherResources() string {
 	switch others := e.Requested - len(e.Failures); {
 	case others > 1:
 		return fmt.Sprintf("The other %d are deleted or being deleted", others)
@@ -80,9 +83,9 @@ func (e *UninstallIncompleteError) Others() string {
 	return ""
 }
 
-// Refused reports whether every failed delete was denied. Any other
+// AllForbidden reports whether every failed delete was denied. Any other
 // failure, such as a lost response, can follow a delete that went through.
-func (e *UninstallIncompleteError) Refused() bool {
+func (e *UninstallIncompleteError) AllForbidden() bool {
 	for _, failure := range e.Failures {
 		if !apierrors.IsForbidden(failure) {
 			return false
@@ -92,7 +95,7 @@ func (e *UninstallIncompleteError) Refused() bool {
 }
 
 func (e *UninstallIncompleteError) status() int {
-	if e.Refused() {
+	if e.AllForbidden() {
 		return http.StatusForbidden
 	}
 	return http.StatusInternalServerError
@@ -107,11 +110,11 @@ func (e *UninstallIncompleteError) browserMessage() string {
 			"Reason:\n" + reasons + "\n\nFix this, then uninstall again. Pre-delete hooks will run again."
 	}
 	state := "Helm still has the release and its history."
-	if others := e.Others(); others != "" {
+	if others := e.OtherResources(); others != "" {
 		state = others + ", and " + state
 	}
-	next := "Fix this, then uninstall again. If permission is missing, use an account that has it."
-	if !e.Refused() {
+	next := "Fix this, then uninstall again."
+	if !e.AllForbidden() {
 		next = "Fix this and check what's left, then uninstall again."
 	}
 	next += " Uninstalling again reruns pre-delete hooks and deletes anything recreated under the same names."
@@ -148,11 +151,7 @@ func (d *resourceDeleter) DeleteWithPropagationPolicy(resources kube.ResourceLis
 				result.Deleted = append(result.Deleted, one.Deleted...)
 			}
 			for _, err := range errs {
-				var status apierrors.APIStatus
-				if !errors.As(err, &status) || status.Status().Details == nil || status.Status().Details.Name != info.Name {
-					err = fmt.Errorf("%s %s: %w", kind, strings.TrimPrefix(info.Namespace+"/"+info.Name, "/"), err)
-				}
-				failures = append(failures, err)
+				failures = append(failures, fmt.Errorf("%s %s: %w", kind, strings.TrimPrefix(info.Namespace+"/"+info.Name, "/"), err))
 			}
 		})
 	}
@@ -169,18 +168,18 @@ func (d *resourceDeleter) DeleteWithPropagationPolicy(resources kube.ResourceLis
 func runUninstall(cfg *action.Configuration, name string) error {
 	run := *cfg
 	var hidden []error
-	run.Log = func(format string, args ...any) {
-		for _, arg := range args {
-			if errs, ok := arg.([]error); ok {
-				hidden = errs
-			}
-		}
-		cfg.Log("%s", redaction.RedactKnownSecrets(fmt.Sprintf(format, args...)))
-	}
 	deleter := &resourceDeleter{}
 	if client, ok := cfg.KubeClient.(*kube.Client); ok {
 		deleter.Client = client
 		run.KubeClient = deleter
+		run.Log = func(format string, args ...any) {
+			for _, arg := range args {
+				if errs, ok := arg.([]error); ok {
+					hidden = errs
+				}
+			}
+			cfg.Log("%s", redaction.RedactKnownSecrets(fmt.Sprintf(format, args...)))
+		}
 	}
 	uninstall := action.NewUninstall(&run)
 	uninstall.Timeout = 120 * time.Second
@@ -195,12 +194,13 @@ func runUninstall(cfg *action.Configuration, name string) error {
 // one apart from a refusal that changed nothing, which can also be a 403.
 func writeUninstallError(w http.ResponseWriter, err error) {
 	var incomplete *UninstallIncompleteError
-	switch {
-	case errors.As(err, &incomplete):
+	if errors.As(err, &incomplete) {
 		writeErrorCode(w, incomplete.status(), UninstallIncompleteCode, incomplete.browserMessage())
-	case IsForbiddenError(err), apierrors.IsForbidden(err):
+	} else if msg, ok := k8s.BlockedRefusalIn(err.Error()); ok {
+		writeError(w, http.StatusForbidden, msg)
+	} else if IsForbiddenError(err) {
 		writeHelmForbidden(w, "uninstall Helm release", err)
-	default:
+	} else {
 		writeError(w, http.StatusInternalServerError, err.Error())
 	}
 }

@@ -168,8 +168,18 @@ func TestUninstallOverRESTRetriesOnceAllowed(t *testing.T) {
 		t.Fatalf("%d %v", code, body)
 	}
 	delete(api.Deny, "httproutes")
+	var mu sync.Mutex
+	var retried []string
+	api.OnDelete = func(resource string) {
+		mu.Lock()
+		defer mu.Unlock()
+		retried = append(retried, resource)
+	}
 	if code, body := uninstallOverREST(t); code != http.StatusOK || api.Stored() != nil {
 		t.Fatalf("retry: %d %v, stored %v", code, body, api.Stored())
+	}
+	if want := []string{"configmaps", "httproutes", "secrets"}; !slices.Equal(retried, want) {
+		t.Errorf("retry deleted %v, want %v", retried, want)
 	}
 	if want := []string{"configmaps/settings", "httproutes/web"}; !slices.Equal(api.Deleted(), want) {
 		t.Errorf("deleted %v, want %v", api.Deleted(), want)

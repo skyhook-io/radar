@@ -261,21 +261,22 @@ access doesn't cover its kind, Helm still deletes the others, then stops and
 keeps the release, normally as `uninstalling`, with its history.
 
 Radar's error says how many resources it couldn't delete, or couldn't confirm
-deleted after an error such as a lost connection, and why. To finish, fix the
-cause and uninstall again, with an account that may delete every resource.
-Deleting the leftover by hand isn't enough if your account lacks the permission:
-Kubernetes checks it even for an object that is already gone. Uninstalling again
-runs the release's pre-delete hooks again, and deletes anything recreated since
-under the same names.
+deleted after an error such as a lost connection, and why, for the first ten. To
+finish, fix the cause and uninstall again. Deleting the leftover by hand isn't
+enough when permission is what's missing: Kubernetes checks it even for an object
+that is already gone. Uninstalling again reruns the release's pre-delete hooks and
+deletes anything recreated under the same names.
 
-If Helm can't find a resource's kind in the cluster, usually because the CRD was removed,
-it stops before it deletes any of the release's resources, though pre-delete hooks may
-already have run.
+If Helm can't find a resource's kind in the cluster, usually because the CRD was
+removed, it stops before it deletes any of the release's resources, though
+pre-delete hooks may already have run.
 
-Over REST and MCP, both cases carry `error_code: uninstall_incomplete`. The REST status is 403
-when Kubernetes answered every failed delete with Forbidden and a 5xx otherwise. A 403 without that code means
-the uninstall was refused before Helm deleted any of the release's resources, or
-that a later step such as a post-delete hook was refused; the message says which.
+Both cases carry the code `uninstall_incomplete`: over REST in `error_code`, over
+MCP at the end of the error text. The REST status is 403 when every failure was a
+refusal, by Kubernetes or by Radar's own limits, and a 5xx otherwise. A 403 without
+that code means the uninstall was refused before Helm deleted any of the release's
+resources, or that a later step such as a post-delete hook was refused; the message
+says which.
 
 ## Workload health per release
 
