@@ -1,5 +1,6 @@
 import { hasPrometheusCharts, metricsSourceChecking, metricsSourceUnavailable } from './prometheusCharts'
 import type { MetalLBAnnouncements } from '@skyhook-io/k8s-ui/components/resources/resource-utils-metallb'
+import type { ServicePodCounts } from '@skyhook-io/k8s-ui/components/resources/resource-utils'
 import type { RightsizingRow, WorkloadRightsizingEvidence } from '@skyhook-io/k8s-ui/types/rightsizing'
 import { followSwitch, switchFinished, switchInProgress, type ContextSwitchOperation } from './contextSwitch'
 import { createListRefetchInterval, normalizeResourceList, type ResourceListBody, type ResourceListResult } from './resourceLists'
@@ -4086,6 +4087,22 @@ export function useServiceEndpointSlices(namespace: string, name: string, enable
     if (support === "supported" && error instanceof RadarFeatureUnsupportedError) void refetch();
   }, [support, error, refetch]);
   return query;
+}
+
+// Ready and total pods behind every Service, for the Services list. Polled, since
+// pods change far more often than the list and events would refetch it constantly.
+export function useServicePodCounts(namespaces: string[] = [], enabled = true) {
+  const { guard, gatedKey } = useRadarFeature("servicePodCounts");
+  const connected = useClusterConnected();
+  const params = namespaces.length > 0 ? `?namespaces=${namespaces.join(",")}` : "";
+  return useQuery<ServicePodCounts>({
+    queryKey: ["service-pod-counts", namespaces, ...gatedKey],
+    queryFn: ({ signal }) => guard(() => fetchJSON<ServicePodCounts>(`/services/pod-counts${params}`, signal)),
+    retry: shouldRetryRadarQuery,
+    refetchInterval: (query) =>
+      query.state.error instanceof RadarFeatureUnsupportedError ? false : 15000,
+    enabled: enabled && connected,
+  });
 }
 
 // The nodes MetalLB reports as announcing one Service.

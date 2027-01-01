@@ -1,7 +1,7 @@
 import { useState, useMemo, useCallback } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { fetchJSON, useNamespaceScope, isForbiddenError, isKindSyncFailed, isStillLoadingError, useCapabilities, useNamespaceCapabilities, useResources, useSecretCertExpiry, useTopPodMetrics, useTopNodeMetrics, useBulkDeleteResources, useBulkRestartWorkloads, useBulkRestartPods, useBulkRerunJobs, useBulkScaleWorkloads, useAuditBadges, useIssues, fetchResourceList, isListTooLargeError, isUnretryableReadError, useRadarFeature } from '../../api/client'
+import { fetchJSON, useNamespaceScope, isForbiddenError, isKindSyncFailed, isStillLoadingError, useCapabilities, useNamespaceCapabilities, useResources, useSecretCertExpiry, useTopPodMetrics, useTopNodeMetrics, useBulkDeleteResources, useBulkRestartWorkloads, useBulkRestartPods, useBulkRerunJobs, useBulkScaleWorkloads, useAuditBadges, useIssues, useServicePodCounts, fetchResourceList, isListTooLargeError, isUnretryableReadError, useRadarFeature } from '../../api/client'
 import { useResourceActionAdapter } from '../../api/resourceActions'
 import { isBadgeWorthy } from '../../utils/auditBadges'
 import { ISSUE_SEVERITY_RANK } from '@skyhook-io/k8s-ui'
@@ -264,6 +264,8 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   const viewingSecrets = selectedKind?.kind === 'Secret' && !selectedKind.group
   const selectedKindReadLive = secretsReadLive && viewingSecrets
 
+  const servicePodCounts = useServicePodCounts(namespaces, selectedKind?.name === 'services' && !selectedKind.group)
+
   // Certificate expiry for the Secrets list. Read live, it is only fetched
   // while that list is open, so elsewhere it waits to learn how it is read.
   const certExpiryQuery = useSecretCertExpiry(namespaces, viewingSecrets || (!capabilitiesPending && !secretsReadLive), secretsReadLive)
@@ -492,6 +494,9 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       operationalIssues={operationalIssues}
       operationalIssuesIncomplete={Boolean(issuesData && (issuesData.total_matched ?? issuesData.total ?? issuesData.issues.length) > issuesData.issues.length)}
       auditBadges={auditBadges}
+      // After a failed refresh the old numbers would pass for current ones.
+      servicePodCounts={servicePodCounts.isError ? undefined : servicePodCounts.data}
+      servicePodCountsError={servicePodCounts.error?.message}
       // Pinned kinds
       pinned={pinned}
       togglePin={togglePin}

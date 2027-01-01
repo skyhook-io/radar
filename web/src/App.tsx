@@ -1501,6 +1501,9 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         for (const k of f.structuralKinds) {
           queryClient.invalidateQueries({ queryKey: ['resources', k] }) // list membership changed
         }
+        if (f.structuralKinds.has('services')) {
+          queryClient.invalidateQueries({ queryKey: ['service-pod-counts'] })
+        }
         const hasStructural = f.structuralKinds.size > 0 || f.vpaEvents.some((e) => e.structural)
         if (hasStructural) {
           queryClient.invalidateQueries({ queryKey: ['resource-counts'] })

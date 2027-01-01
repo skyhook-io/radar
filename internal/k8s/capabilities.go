@@ -308,6 +308,7 @@ type FeatureCapabilities struct {
 	RolloutPromoteGate       bool `json:"rolloutPromoteGate"`
 	ResourceActions          bool `json:"resourceActions"`          // GET /api/resource-actions and POST /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute,observe}
 	ServiceEndpointSlices    bool `json:"serviceEndpointSlices"`    // GET /api/services/{namespace}/{name}/endpointslices
+	ServicePodCounts         bool `json:"servicePodCounts"`         // GET /api/services/pod-counts
 	MetalLBAnnouncements     bool `json:"metalLBAnnouncements"`     // GET /api/services/{namespace}/{name}/metallb-announcements
 	GatewayRoutes            bool `json:"gatewayRoutes"`            // GET /api/gateways/{namespace}/{name}/routes
 	TrafficRecords           bool `json:"trafficRecords"`           // GET /api/traffic/flows/records
