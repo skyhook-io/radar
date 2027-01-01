@@ -4092,7 +4092,7 @@ export function useServiceEndpointSlices(namespace: string, name: string, enable
 // Ready and total pods behind every Service, for the Services list. Polled, since
 // pods change far more often than the list and events would refetch it constantly.
 export function useServicePodCounts(namespaces: string[] = [], enabled = true) {
-  const { guard, gatedKey, support } = useRadarFeature("servicePodCounts");
+  const { guard, gatedKey, support, capabilitiesFailed } = useRadarFeature("servicePodCounts");
   const apiBase = getApiBase();
   const params = namespaces.length > 0 ? `?namespaces=${namespaces.join(",")}` : "";
   return useQuery<ServicePodCounts>({
@@ -4101,7 +4101,7 @@ export function useServicePodCounts(namespaces: string[] = [], enabled = true) {
     retry: shouldRetryRadarQuery,
     refetchInterval: (query) =>
       query.state.error instanceof RadarFeatureUnsupportedError ? false : 15000,
-    enabled: enabled && support !== "unknown",
+    enabled: enabled && (support !== "unknown" || capabilitiesFailed),
   });
 }
 
