@@ -1320,15 +1320,29 @@ function DiagnosisResult({
   );
 }
 
-/** The banner line and the clipboard line for one adverse Radar card must be the same words. */
-function healthFlagSentence(flag: {
-  status: string;
-  title: string;
-  role?: string;
-}): string {
+/** The banner line and the clipboard line for adverse Radar cards must be the same words. */
+function healthFlagSentence(flags: InvestigationHealthSignal[]): string {
+  const [flag] = flags;
+  if (flags.length > 1)
+    return `Radar also flagged ${flags.length} findings · check that the answer covers them`;
   return flag.status === "contradiction"
     ? `The agent calls ${flag.title} a ${flag.role} and still reports healthy`
     : `Radar also flagged ${flag.title} · check that the answer covers it`;
+}
+
+/** Findings can share a title, such as the same crash in two Pods. */
+function numberRepeatedTitles(
+  flags: InvestigationHealthSignal[],
+): InvestigationHealthSignal[] {
+  return flags.map((flag) => {
+    const same = flags.filter((other) => other.title === flag.title);
+    return same.length === 1
+      ? flag
+      : {
+          ...flag,
+          title: `${flag.title} (${same.indexOf(flag) + 1} of ${same.length})`,
+        };
+  });
 }
 
 export function AllClearCard({
@@ -1390,38 +1404,60 @@ export function AllClearCard({
   // Radar cards the agent explained become lines in Still open, and only a
   // card the agent's verdict never addressed (or contradicts) keeps a notice
   // that names it. A contradiction undercuts the answer, so it comes first; an
-  // unaddressed card often just means the agent cited nothing, so it follows.
+  // unaddressed card often just means the agent cited nothing, so those follow,
+  // together in one notice.
   const signals = healthSignals ?? [];
-  const flagged = signals.filter(
-    (signal) =>
-      signal.status === "unaddressed" || signal.status === "contradiction",
-  );
-  const renderFlag = (flag: InvestigationHealthSignal) => (
+  const flagged = numberRepeatedTitles([
+    ...signals.filter((signal) => signal.status === "contradiction"),
+    ...signals.filter((signal) => signal.status === "unaddressed"),
+  ]);
+  const contradictions = flagged
+    .filter((flag) => flag.status === "contradiction")
+    .map((flag) => [flag]);
+  const unaddressed = flagged.filter((flag) => flag.status === "unaddressed");
+  const unaddressedGroup = unaddressed.length > 0 ? [unaddressed] : [];
+  const viewCard = (flag: InvestigationHealthSignal) =>
+    flag.sourceId && onRevealSource ? (
+      <button
+        type="button"
+        aria-label={`View the card for ${flag.title}`}
+        onClick={() => onRevealSource(flag.sourceId!, flag.groupId)}
+        className="font-medium text-accent-text hover:underline"
+      >
+        View the card
+      </button>
+    ) : null;
+  const renderFlags = (flags: InvestigationHealthSignal[]) => (
     <div
-      key={`${flag.groupId ?? flag.title}-${flag.status}`}
-      data-health-flag={flag.status}
+      key={`${flags[0].groupId ?? flags[0].title}-${flags[0].status}`}
+      data-health-flag={flags[0].status}
       className="rounded-md border border-amber-500/40 bg-amber-500/5 px-2.5 py-2 text-xs text-theme-text-primary"
     >
-      <div className="flex items-center gap-1.5 font-semibold text-warning-text">
-        <AlertTriangle className="h-3.5 w-3.5" aria-hidden />
-        {healthFlagSentence(flag)}
+      <div className="flex items-center gap-1.5 font-semibold text-warning-text [overflow-wrap:anywhere]">
+        <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden />
+        {healthFlagSentence(flags)}
       </div>
+      {flags.length > 1 ? (
+        <ul className="mt-1 space-y-0.5">
+          {flags.map((flag) => (
+            <li key={flag.groupId ?? flag.title} className="flex gap-1.5">
+              <span aria-hidden className="text-theme-text-tertiary">
+                –
+              </span>
+              <span className="[overflow-wrap:anywhere]">
+                {flag.title} {viewCard(flag)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
       <p className="mt-1 text-theme-text-secondary">
-        {flag.status === "contradiction"
+        {flags[0].status === "contradiction"
           ? "Read the card before treating this as an all-clear."
-          : "Radar couldn't tell whether the agent explained it. If not, this isn't an all-clear."}
-        {flag.sourceId && onRevealSource ? (
-          <>
-            {" "}
-            <button
-              type="button"
-              onClick={() => onRevealSource(flag.sourceId!, flag.groupId)}
-              className="font-medium text-accent-text hover:underline"
-            >
-              View the card
-            </button>
-          </>
-        ) : null}
+          : flags.length > 1
+            ? "Radar couldn't tell whether the agent explained them. If it missed any, this isn't an all-clear."
+            : "Radar couldn't tell whether the agent explained it. If not, this isn't an all-clear."}{" "}
+        {flags.length === 1 ? viewCard(flags[0]) : null}
       </p>
     </div>
   );
@@ -1463,21 +1499,22 @@ export function AllClearCard({
   if (storyShape) {
     return (
       <div className={`mt-3 space-y-2 ${animate ? "animate-result-in" : ""}`}>
-        {flagged
-          .filter((flag) => flag.status === "contradiction")
-          .map(renderFlag)}
+        {contradictions.map(renderFlags)}
         <AssessmentHeadline
           diagnosis={diagnosis}
           tone="healthy"
           revisedAfter={revisedAfter}
-          flags={flagged.map(healthFlagSentence)}
+          flags={[...contradictions, ...unaddressedGroup].map((flags) =>
+            [
+              healthFlagSentence(flags),
+              ...(flags.length > 1 ? flags.map((flag) => flag.title) : []),
+            ].join("\n  - "),
+          )}
           limits={assessmentLimits}
           routineLimits={assessmentRoutineLimits}
           copy={assessmentCopy}
           signals={stillOpenSignals}
-          notice={flagged
-            .filter((flag) => flag.status === "unaddressed")
-            .map(renderFlag)}
+          notice={unaddressedGroup.map(renderFlags)}
         />
         {trailing}
       </div>
