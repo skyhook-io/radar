@@ -15,11 +15,13 @@ afterEach(() => {
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
 
-it('never shows one cluster\'s counts for another, and stops asking a Radar without them', async () => {
+it('never shows one cluster\'s counts for another, and never asks a Radar without them', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   setApiBase('/c/east/api')
+  const asked: string[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: string) => {
     const url = new URL(input, 'http://localhost')
+    if (url.pathname.endsWith('/pod-counts')) asked.push(url.pathname + url.search)
     const east = url.pathname.startsWith('/c/east/')
     if (url.pathname.endsWith('/capabilities')) return json({ features: east ? { servicePodCounts: true } : {} })
     if (url.pathname.endsWith('/version')) return json({ currentVersion: 'v1.25.0' })
@@ -45,6 +47,7 @@ it('never shows one cluster\'s counts for another, and stops asking a Radar with
     await render()
     await vi.waitFor(() => expect(result.error?.message).toMatch(/Radar/))
     expect(seen.every(data => data === undefined)).toBe(true)
+    expect(asked).toEqual(['/c/east/api/services/pod-counts?namespaces=shop'])
   } finally {
     act(() => root.unmount())
     client.clear()

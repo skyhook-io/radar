@@ -1,6 +1,7 @@
 package server
 
 import (
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -40,19 +41,21 @@ func (s *Server) handleServicePodCounts(w http.ResponseWriter, r *http.Request) 
 		s.writeCollectionFailure(w, "services", readFailuref(code, "Radar can't read Services for you here"))
 		return
 	}
-	services, gaps := readPlanned(cache, "services", selection.Namespaces)
-	if gap, unreadable := gaps[""]; unreadable {
-		s.writeCollectionFailure(w, "services", readFailuref(gap, "Radar can't read Services yet"))
+	services, uncounted := readPlanned(cache, "services", selection.Namespaces)
+	if len(services) == 0 && len(uncounted) > 0 {
+		gap := readreason.Primary(slices.Collect(maps.Values(uncounted)))
+		s.writeCollectionFailure(w, "services", readFailuref(gap, "Radar can't read Services here"))
 		return
 	}
 
 	namespaces := k8s.ServicePodNamespaces(services)
 	allowed, denied, unchecked := s.computeSearchKindRBAC(r)(namespaces, "", "pods")
 	var pods []runtime.Object
-	uncounted := map[string]readreason.Code{}
 	// A nil plan target would mean every namespace.
 	if len(allowed) > 0 {
-		pods, uncounted = readPlanned(cache, "pods", allowed)
+		var gaps map[string]readreason.Code
+		pods, gaps = readPlanned(cache, "pods", allowed)
+		maps.Copy(uncounted, gaps)
 	}
 	for _, ns := range denied {
 		uncounted[ns] = readreason.UserForbidden
@@ -75,8 +78,8 @@ func (s *Server) handleServicePodCounts(w http.ResponseWriter, r *http.Request) 
 }
 
 // readPlanned reads a kind in the namespaces Radar's cache can answer for, nil
-// meaning all of them, and says why each other namespace was left out. The key
-// "" stands for the whole kind.
+// meaning all of them, and says why each other namespace was left out, under ""
+// when that is all of them.
 func readPlanned(cache *k8s.ResourceCache, resource string, namespaces []string) ([]runtime.Object, map[string]readreason.Code) {
 	var out []runtime.Object
 	left := map[string]readreason.Code{}

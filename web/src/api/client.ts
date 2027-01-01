@@ -4094,20 +4094,16 @@ export function useServiceEndpointSlices(namespace: string, name: string, enable
 export function useServicePodCounts(namespaces: string[] = [], enabled = true) {
   const { guard, gatedKey, support } = useRadarFeature("servicePodCounts");
   const connected = useClusterConnected();
+  const apiBase = getApiBase();
   const params = namespaces.length > 0 ? `?namespaces=${namespaces.join(",")}` : "";
-  const query = useQuery<ServicePodCounts>({
-    queryKey: ["service-pod-counts", getApiBase(), namespaces, ...gatedKey],
-    queryFn: ({ signal }) => guard(() => fetchJSON<ServicePodCounts>(`/services/pod-counts${params}`, signal)),
+  return useQuery<ServicePodCounts>({
+    queryKey: ["service-pod-counts", apiBase, namespaces, ...gatedKey],
+    queryFn: ({ signal }) => guard(() => fetchJSON<ServicePodCounts>(`/services/pod-counts${params}`, signal, apiBase)),
     retry: shouldRetryRadarQuery,
     refetchInterval: (query) =>
       query.state.error instanceof RadarFeatureUnsupportedError ? false : 15000,
-    enabled: enabled && connected,
+    enabled: enabled && connected && support !== "unknown",
   });
-  const { error, refetch } = query;
-  useEffect(() => {
-    if (support === "supported" && error instanceof RadarFeatureUnsupportedError) void refetch();
-  }, [support, error, refetch]);
-  return query;
 }
 
 // The nodes MetalLB reports as announcing one Service.
