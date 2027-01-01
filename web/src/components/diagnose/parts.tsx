@@ -7,6 +7,7 @@ export {
   upsertTool,
   TurnView,
   Timeline,
+  visibleTimeline,
   runningElapsedLabel,
   toolDurationLabel,
   toolErrorReason,

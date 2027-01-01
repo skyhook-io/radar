@@ -539,6 +539,43 @@ describe("Timeline reasoning density", () => {
   });
 });
 
+describe("Timeline and the agent's own tool loading", () => {
+  const toolSearch = {
+    kind: "tool" as const,
+    id: "loading",
+    tool: "ToolSearch",
+    status: "done",
+  };
+
+  it("leaves the row out, and out of the running label", () => {
+    const html = renderToStaticMarkup(
+      <Timeline
+        items={[
+          { ...toolSearch, status: "running" },
+          { kind: "tool", id: "logs", tool: "get_pod_logs", status: "done" },
+        ]}
+        running
+      />,
+    );
+    expect(html).not.toMatch(/tool ?search/i);
+    expect(html).toContain("Working…");
+  });
+
+  it("still shows the startup status when nothing else has happened", () => {
+    const html = renderToStaticMarkup(
+      <Timeline items={[toolSearch]} running agentLabel="Claude Code" />,
+    );
+    expect(html).toContain("Starting investigation…");
+  });
+
+  it("keeps a failed one", () => {
+    const html = renderToStaticMarkup(
+      <Timeline items={[{ ...toolSearch, isError: true }]} running={false} />,
+    );
+    expect(html).toMatch(/tool ?search/i);
+  });
+});
+
 describe("Timeline startup signals", () => {
   const readyEvent: Pick<
     DiagnoseStreamEvent,

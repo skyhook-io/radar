@@ -443,9 +443,20 @@ function QuestionBubble({ text, actor }: { text: string; actor?: string }) {
   );
 }
 
+// ToolSearch is the agent CLI loading its own tool definitions, not a step of
+// the investigation. A failed one stays: it can explain missing tool calls.
+export function visibleTimeline(items: TimelineItem[]): TimelineItem[] {
+  return items.filter(
+    (item) =>
+      item.kind !== "tool" ||
+      item.tool !== "ToolSearch" ||
+      item.isError === true,
+  );
+}
+
 export function Timeline({
   progress,
-  items,
+  items: recorded,
   running,
   applyMode,
   followup,
@@ -472,6 +483,7 @@ export function Timeline({
     excerpt?: InvestigationSourceExcerpt;
   };
 }) {
+  const items = visibleTimeline(recorded);
   const heading = applyMode
     ? "Applying fix"
     : followup

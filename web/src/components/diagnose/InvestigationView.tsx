@@ -100,6 +100,7 @@ import {
   AssessmentSources,
   ApplyDialog,
   appendThinking,
+  visibleTimeline,
   mergeStartupSignal,
   upsertTool,
   type Turn,
@@ -1738,7 +1739,9 @@ export function InvestigationView({
   );
   const toolCallCount = turns.reduce(
     (count, turn) =>
-      count + turn.timeline.filter((item) => item.kind === "tool").length,
+      count +
+      visibleTimeline(turn.timeline).filter((item) => item.kind === "tool")
+        .length,
     0,
   );
   const latestVerification = [...turns].reverse().find((turn) => turn.verify);
@@ -1935,8 +1938,9 @@ export function InvestigationView({
       ? Date.now() - observedAt.current
       : now - lastProgressAt.current,
   );
+  const lastTimeline = visibleTimeline(lastTurn?.timeline ?? []);
   const calls = turnRunning
-    ? lastTurn.timeline.filter((item) => item.kind === "tool")
+    ? lastTimeline.filter((item) => item.kind === "tool")
     : [];
   const investigatingLabel = investigationRunningLabel({
     lastTool:
@@ -1944,7 +1948,7 @@ export function InvestigationView({
         .slice()
         .reverse()
         .find((call) => call.status === "running") ?? calls.at(-1),
-    reasoning: lastTurn?.timeline.at(-1)?.kind === "thinking",
+    reasoning: lastTimeline.at(-1)?.kind === "thinking",
     calls: calls.length,
     untimed: lastProgressAt.current === undefined,
     quietFor: turnRunning ? quietFor : 0,
@@ -2584,7 +2588,7 @@ export function InvestigationView({
                         />
                         {showSidePanes &&
                         index === currentAssessmentIdx &&
-                        turn.timeline.length === 0 ? (
+                        visibleTimeline(turn.timeline).length === 0 ? (
                           <p className="hidden text-sm text-theme-text-tertiary @min-[1000px]/investigation:block">
                             No reasoning or tool activity was recorded for this
                             assessment. See Findings.
