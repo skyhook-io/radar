@@ -73,6 +73,12 @@ describe('SealedSecretRenderer controller section', () => {
     expect(html).toContain('re-seal it with the scope shown above')
   })
 
+  it('names only what the scope ties a sealed value to', () => {
+    const scoped = (scope: string) => renderToString(<SealedSecretRenderer data={{ ...sealed('False'), metadata: { name: 'db', namespace: 'team', annotations: { [`sealedsecrets.bitnami.com/${scope}`]: 'true' } } }} controller={controller()} />).replace(/<!-- -->/g, '')
+    expect(scoped('cluster-wide')).toContain('sealed with a different scope, for another cluster')
+    expect(scoped('namespace-wide')).toContain('sealed with a different scope or namespace, for another cluster')
+  })
+
   it('never calls a key expired or compromised', () => {
     const html = render('False', controller()).toLowerCase()
     expect(html).not.toContain('xpired')

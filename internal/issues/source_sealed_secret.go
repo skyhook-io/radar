@@ -49,12 +49,17 @@ func explainSealedSecretDecrypt(iss *Issue, u *unstructured.Unstructured) {
 		names = fmt.Sprintf("%s and %d more", strings.Join(failed[:maxNamedSealedKeys], ", "), extra)
 		target = "the failing keys"
 	}
-	mismatch, sealWith := sealedSecretScope(u)
+	scope, mismatch, tiedTo := sealedSecretScope(u)
 	failing := fmt.Sprintf("decrypt %d of %d keys: %s", len(failed), len(encrypted), names)
-	lostKey, restore := "an older sealing key", ""
+	lostKey, next := "an older sealing key", ""
 	if len(failed) == len(encrypted) {
 		lostKey = "the sealing key"
-		restore = " If the controller lost its sealing key and you have a backup, restore it and restart the controller instead."
+		if scope != "strict" {
+			// Re-sealing to match an annotation added by mistake would leave
+			// the values usable in more places than intended.
+			tiedTo += ", if that is the scope you want"
+		}
+		next = " If the controller lost its sealing key and you have a backup, restore it and restart the controller instead."
 		if len(encrypted) == 1 {
 			failing = "decrypt the only key, " + names
 		} else {
@@ -62,29 +67,29 @@ func explainSealedSecretDecrypt(iss *Issue, u *unstructured.Unstructured) {
 			target = "every key"
 		}
 	}
-	cause := fmt.Sprintf("The controller can't %s. Likely causes: sealed with a different %s; sealed for another cluster; or %s is gone from the controller.", failing, mismatch, lostKey)
-	cause += " Nothing in the Secret updates until this is fixed; if the Secret already exists, it keeps its old values."
+	failing += "."
 	if match[0] != message {
-		cause += " The controller reported another error too; see its full message."
+		failing += " It reported another error too."
+		next += " Fix the other error in the controller's message as well."
 	}
 
 	iss.RawMessage = message
-	iss.Message, iss.MessageSource = fmt.Sprintf("Can't %s. Nothing in the Secret updates until this is fixed.", failing), issuesapi.MessageSourceRadar
-	iss.Cause = cause
-	iss.Action = fmt.Sprintf("Re-seal %s with %s, using the controller's current certificate.%s Before merging, check the file with kubeseal --validate against this controller.", target, sealWith, restore)
+	iss.Message, iss.MessageSource = fmt.Sprintf("The controller can't %s Nothing in the Secret updates until this is fixed.", failing), issuesapi.MessageSourceRadar
+	iss.Cause = fmt.Sprintf("The controller can't %s Likely causes: sealed with a different %s; sealed for another cluster; or %s is gone from the controller. Nothing in the Secret updates until this is fixed; if the Secret already exists, it keeps its old values.", failing, mismatch, lostKey)
+	iss.Action = fmt.Sprintf("Re-seal %s with this SealedSecret's scope (%s)%s, using the controller's current certificate.%s Before merging, check the final manifest with kubeseal --validate against this controller.", target, scope, tiedTo, next)
 }
 
-// sealedSecretScope words the scope the controller decrypts with, which it
-// takes from the SealedSecret's own annotations and not the template's:
-// mismatch is what may differ from when a value was sealed, sealWith what to
-// seal it with. A wider scope ties the value to less.
-func sealedSecretScope(u *unstructured.Unstructured) (mismatch, sealWith string) {
+// sealedSecretScope returns the scope the controller decrypts with, which it
+// takes from the SealedSecret's own annotations and not the template's, with
+// what may differ from when a value was sealed and what else the scope ties
+// the value to. A wider scope ties it to less.
+func sealedSecretScope(u *unstructured.Unstructured) (scope, mismatch, tiedTo string) {
 	annotations := u.GetAnnotations()
 	switch {
 	case annotations["sealedsecrets.bitnami.com/cluster-wide"] == "true":
-		return "scope", "this SealedSecret's scope (cluster-wide)"
+		return "cluster-wide", "scope", ""
 	case annotations["sealedsecrets.bitnami.com/namespace-wide"] == "true":
-		return "scope or namespace", "this SealedSecret's scope (namespace-wide) and namespace"
+		return "namespace-wide", "scope or namespace", " and namespace"
 	}
-	return "scope, name or namespace", "this SealedSecret's scope (strict), name and namespace"
+	return "strict", "scope, name or namespace", ", name and namespace"
 }

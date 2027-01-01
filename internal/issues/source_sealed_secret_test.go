@@ -51,8 +51,9 @@ func sealedSecretTestIssue(t *testing.T, u *unstructured.Unstructured) Issue {
 
 func TestSealedSecretDecryptGuidance(t *testing.T) {
 	const blocked = " Nothing in the Secret updates until this is fixed; if the Secret already exists, it keeps its old values."
-	const validate = " Before merging, check the file with kubeseal --validate against this controller."
+	const validate = " Before merging, check the final manifest with kubeseal --validate against this controller."
 	const restoreKey = " If the controller lost its sealing key and you have a backup, restore it and restart the controller instead."
+	const otherError = " Fix the other error in the controller's message as well."
 	cases := []struct {
 		name, message, scope string
 		keys                 []string
@@ -83,16 +84,22 @@ func TestSealedSecretDecryptGuidance(t *testing.T) {
 			action: "Re-seal API_TOKEN with this SealedSecret's scope (strict), name and namespace, using the controller's current certificate." + restoreKey + validate,
 		},
 		{
+			name: "all keys under a wider scope", message: "no key could decrypt secret (API_TOKEN, DB_USER)", scope: "cluster-wide",
+			keys:   []string{"API_TOKEN", "DB_USER"},
+			cause:  "The controller can't decrypt any of the 2 keys: API_TOKEN, DB_USER. Likely causes: sealed with a different scope; sealed for another cluster; or the sealing key is gone from the controller." + blocked,
+			action: "Re-seal every key with this SealedSecret's scope (cluster-wide), if that is the scope you want, using the controller's current certificate." + restoreKey + validate,
+		},
+		{
 			name: "another error beside it, before v0.25.0", message: "illegal base64 data at input byte 2 (DB_USER); no key could decrypt secret (API_TOKEN)", scope: "cluster-wide",
 			keys:   []string{"API_TOKEN", "DB_USER"},
-			cause:  "The controller can't decrypt 1 of 2 keys: API_TOKEN. Likely causes: sealed with a different scope; sealed for another cluster; or an older sealing key is gone from the controller." + blocked + " The controller reported another error too; see its full message.",
-			action: "Re-seal API_TOKEN with this SealedSecret's scope (cluster-wide), using the controller's current certificate." + validate,
+			cause:  "The controller can't decrypt 1 of 2 keys: API_TOKEN. It reported another error too. Likely causes: sealed with a different scope; sealed for another cluster; or an older sealing key is gone from the controller." + blocked,
+			action: "Re-seal API_TOKEN with this SealedSecret's scope (cluster-wide), using the controller's current certificate." + otherError + validate,
 		},
 		{
 			name: "another error after it, since v0.25.0", message: "no key could decrypt secret (API_TOKEN)\nillegal base64 data at input byte 2 (DB_USER)", scope: "cluster-wide",
 			keys:   []string{"API_TOKEN", "DB_USER"},
-			cause:  "The controller can't decrypt 1 of 2 keys: API_TOKEN. Likely causes: sealed with a different scope; sealed for another cluster; or an older sealing key is gone from the controller." + blocked + " The controller reported another error too; see its full message.",
-			action: "Re-seal API_TOKEN with this SealedSecret's scope (cluster-wide), using the controller's current certificate." + validate,
+			cause:  "The controller can't decrypt 1 of 2 keys: API_TOKEN. It reported another error too. Likely causes: sealed with a different scope; sealed for another cluster; or an older sealing key is gone from the controller." + blocked,
+			action: "Re-seal API_TOKEN with this SealedSecret's scope (cluster-wide), using the controller's current certificate." + otherError + validate,
 		},
 	}
 	for _, tc := range cases {
@@ -108,8 +115,8 @@ func TestSealedSecretDecryptGuidance(t *testing.T) {
 				t.Errorf("the controller's own report is not kept: %+v", got)
 			}
 			// The one-line summary states the same failure as the cause.
-			failing, _, _ := strings.Cut(strings.TrimPrefix(tc.cause, "The controller can't "), ". ")
-			if want := "Can't " + failing + ". Nothing in the Secret updates until this is fixed."; got.Message != want {
+			failing, _, _ := strings.Cut(tc.cause, " Likely causes")
+			if want := failing + " Nothing in the Secret updates until this is fixed."; got.Message != want {
 				t.Errorf("message\n got %s\nwant %s", got.Message, want)
 			}
 		})
