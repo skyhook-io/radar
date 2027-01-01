@@ -198,6 +198,11 @@ describe('Helm releases found from labels', () => {
     expect(text).toContain('some namespaces weren’t read')
   })
 
+  it('still says another namespace is unread when only Radar’s own release was found', async () => {
+    inventory.value = { releases: [], observed: [observed('radar', { namespace: 'radar' })], ...ownNamespace, storageDenied: { count: 2, names: ['radar', 'team-b'] } }
+    expect(await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)).toContain('release status not read')
+  })
+
   it('still counts an unhealthy release in Radar’s own namespace', async () => {
     inventory.value = { releases: [], observed: [observed('radar', { namespace: 'radar', resourceHealth: 'unhealthy', healthIssue: 'CrashLoopBackOff' })], ...ownNamespace }
     const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)

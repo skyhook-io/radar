@@ -266,8 +266,8 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   const observed = inventory?.observed ?? []
   const storageUnread = unexpectedStorageGap(inventory)
   const onlyProtectedUnread = !!inventory?.storageDenied && !storageUnread
-  // Listed from objects, and not because Radar protects the namespace its records are in.
-  const statusNotRead = observed.some((r) => !storedInProtectedNamespace(r, inventory))
+  // Records went unread for more than Radar protecting its own namespace.
+  const statusNotRead = !!storageUnread || observed.some((r) => !storedInProtectedNamespace(r, inventory))
   const noneFound = !!inventory && all.length === 0 && observed.length === 0
   // Only once every readable object was searched for Helm's labels does "none" mean none here.
   // No namespace's records were read: refused everywhere in scope, or the picked

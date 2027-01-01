@@ -493,7 +493,7 @@ describe('Helm list when Radar protects its own namespace', () => {
     const container = renderView({ data: { ...ownOnly, observed: [{ ...observed, storageNamespace: 'flux-system' }] } })
     expect(callouts(container)).toHaveLength(0)
     expect(row(container, 'api')).toContain('Limited details')
-    expect(markReason(container)).toBe('Helm records this in its release Secret, which Radar can’t read here.')
+    expect(markReason(container)).toBe('Helm records this in its release Secret, which wasn’t read here.')
   })
 
   it('keeps the callout for another unread namespace, and the mark only on the protected one', () => {

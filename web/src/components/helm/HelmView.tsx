@@ -579,7 +579,7 @@ function ReleaseHealthBadge({ release, observed }: { release: Pick<HelmRelease, 
   )
 }
 
-const UNREAD_FROM_HELM = 'Helm records this in its release Secret, which Radar can’t read here.'
+const UNREAD_FROM_HELM = 'Helm records this in its release Secret, which wasn’t read here.'
 
 function observedChartLabel(release: ObservedHelmRelease): { text: string; tooltip: string; known: boolean } {
   if (release.chart) {
