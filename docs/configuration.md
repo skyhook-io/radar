@@ -1472,6 +1472,17 @@ contribute neither findings nor passing/evaluated counts. Scan-level
 `missingInputs` reports `configmap-references` or `secret-references` when this
 prevents an evaluation; zero findings alone do not establish a complete scan.
 
+`secrets` is also missing when Radar skips the Secrets in
+[its own namespace](helm.md#radars-own-namespace). When that is the only Secret
+gap, `onlyProtectedSecretsUnread` is `true` beside `missingInputs`, and Radar's
+Checks page and Home's Best practices card don't warn about it, since nobody can
+act on it. Radar Cloud's fleet Checks doesn't read the field. `/api/resource-counts`
+sends it for the Secret count too, and then Secrets alone don't put `≥` on
+Configuration in Home's All resources card. The APIs still report the gap itself
+(`missingInputs`, and the Secret count's coverage, or `forbidden` when that is
+the only namespace in scope), and so do the MCP tools. The field is absent when
+Radar isn't certain or predates it, and then every gap it reports still warns.
+
 The namespace picker selects audit subjects. For Reflector-annotated subjects,
 authorized visible consumers of remote mirrors can still establish source use.
 Unreadable cross-namespace consumers can prevent proving a Secret unused even

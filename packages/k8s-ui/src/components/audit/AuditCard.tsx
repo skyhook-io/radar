@@ -3,8 +3,18 @@ import { clsx } from 'clsx'
 import { SEVERITY_TEXT, SEVERITY_DOT } from '../../utils/badge-colors'
 import { SEVERITY_FILL_CLASS, SEVERITY_TEXT_CLASS } from '../checks/severity'
 
-export interface AuditCardData {
+export interface AuditInputGaps {
   missingInputs?: string[]
+  /** "secrets" is missing only because Radar reads none in its own namespace. An older Radar doesn't send it. */
+  onlyProtectedSecretsUnread?: boolean
+}
+
+/** The missing inputs worth a warning. Nobody can act on Radar's own namespace, so that gap alone isn't one. */
+export function missingInputsToShow({ missingInputs = [], onlyProtectedSecretsUnread }: AuditInputGaps): string[] {
+  return onlyProtectedSecretsUnread ? missingInputs.filter((input) => input !== 'secrets') : missingInputs
+}
+
+export interface AuditCardData extends AuditInputGaps {
   passing: number
   /** Raw compatibility counts; warning renders as Medium and danger as High. */
   warning: number
@@ -37,7 +47,7 @@ interface AuditCardProps {
 type SeverityLevel = 'success' | 'high' | 'medium' | 'neutral'
 
 function getSeverityLevel(data: AuditCardData): SeverityLevel {
-  if (data.warning + data.danger === 0) return data.missingInputs?.length || data.passing === 0 ? 'neutral' : 'success'
+  if (data.warning + data.danger === 0) return missingInputsToShow(data).length || data.passing === 0 ? 'neutral' : 'success'
   const highRatio = data.danger / (data.warning + data.danger)
   if (highRatio > 0.2) return 'high'
   return 'medium'
@@ -53,7 +63,7 @@ const ACCENT_BG: Record<SeverityLevel, string> = {
 export function AuditCard({ data, onNavigate, vulnerabilities }: AuditCardProps) {
   const total = data.passing + data.warning + data.danger
   const issueCount = data.warning + data.danger
-  const incomplete = (data.missingInputs?.length ?? 0) > 0
+  const incomplete = missingInputsToShow(data).length > 0
   const allPassing = issueCount === 0 && total > 0 && !incomplete
   const level = getSeverityLevel(data)
   const accentColor = level === 'neutral' ? 'text-theme-text-secondary' : level === 'success' ? SEVERITY_TEXT.success : SEVERITY_TEXT_CLASS[level]

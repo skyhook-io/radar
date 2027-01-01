@@ -2,7 +2,7 @@ import { useState, useCallback } from 'react'
 import { useLocation } from 'react-router-dom'
 import { useAudit, useAuditSettings, useUpdateAuditSettings, useCloudRole } from '../../api/client'
 import type { SelectedResource } from '../../types'
-import { ChecksView, PaneLoader, PageHeader, FreshnessControl, type CheckResourceRef } from '@skyhook-io/k8s-ui'
+import { ChecksView, PaneLoader, PageHeader, FreshnessControl, missingInputsToShow, type CheckResourceRef } from '@skyhook-io/k8s-ui'
 import { ShieldCheck, Settings } from 'lucide-react'
 import { AuditSettingsDialog } from './AuditSettingsDialog'
 import { Tooltip } from '../ui/Tooltip'
@@ -149,7 +149,7 @@ function BestPracticesView({ namespaces, onNavigateToResource }: AuditViewProps)
         catalog={data.checks ?? {}}
         anyData
         evaluated={data.summary.passing + data.summary.warning + data.summary.danger}
-        missingInputs={data.missingInputs}
+        missingInputs={missingInputsToShow(data)}
         onResourceClick={onResourceClick}
         onHideCheck={canEdit ? hideCheck : undefined}
         onHideCategory={canEdit ? hideCategory : undefined}

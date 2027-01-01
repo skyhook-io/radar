@@ -9,6 +9,8 @@ export interface ResourceCountsResponse {
   forbidden?: string[]
   reasons?: Record<string, string>
   unavailable?: string[]
+  /** Secrets went uncounted only in the namespace Radar protects. An older Radar doesn't send it. */
+  onlyProtectedSecretsUnread?: boolean
 }
 
 // Lightweight per-kind counts for the Resources sidebar badges. Shared by the

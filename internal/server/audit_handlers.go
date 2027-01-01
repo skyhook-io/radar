@@ -127,6 +127,25 @@ func getCachedResults(cache *k8s.ResourceCache, namespaces []string, opts *audit
 	return results.(*bp.ScanResults)
 }
 
+// auditResults is the cached scan for a request. A namespace the request asked
+// for but access checks dropped was never part of the scan, so then the scan
+// can't say that only Radar's own namespace went unread. The scan's scope is
+// resolved apart from namespaces, so either can have dropped it.
+func (s *Server) auditResults(r *http.Request, cache *k8s.ResourceCache, namespaces []string) *bp.ScanResults {
+	opts := s.auditOptions(r)
+	results := getCachedResults(cache, namespaces, opts)
+	asked := parseNamespaces(r.URL.Query())
+	if asked == nil {
+		asked = namespaces
+	}
+	if results != nil && results.OnlyProtectedSecretsUnread && !(readsAll(namespaces, asked) && readsAll(opts.Scope.Namespaces, asked)) {
+		scoped := *results
+		scoped.OnlyProtectedSecretsUnread = false
+		return &scoped
+	}
+	return results
+}
+
 // applyAuditSettings filters results based on user settings.
 func applyAuditSettings(results *bp.ScanResults, cfg settings.AuditConfig) *bp.ScanResults {
 	return bp.ApplySettings(results, cfg.IgnoredNamespaces, cfg.DisabledChecks)
@@ -158,7 +177,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, empty)
 		return
 	}
-	results := getCachedResults(cache, namespaces, s.auditOptions(r))
+	results := s.auditResults(r, cache, namespaces)
 	// `?raw=true` returns the unfiltered scan, skipping the local
 	// ~/.radar/settings.json audit filters. Radar Cloud's Hub requests raw so
 	// it can own the effective Checks config (org policy) centrally rather than

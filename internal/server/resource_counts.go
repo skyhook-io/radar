@@ -27,6 +27,10 @@ type ResourceCountsResponse struct {
 	//      isn't installed, the SA lacks RBAC, or the feature is off (e.g.
 	//      rbac.viewRBAC). A user-level grant won't help.
 	Reasons map[string]string `json:"reasons,omitempty"`
+	// OnlyProtectedSecretsUnread: every Secret in scope is counted except those
+	// in the namespace Radar protects, its own, which it reads for no one.
+	// Absent when that isn't certain.
+	OnlyProtectedSecretsUnread bool `json:"onlyProtectedSecretsUnread,omitempty"`
 }
 
 const (
@@ -61,6 +65,15 @@ func isCRDDefinitionKind(group, kind string) bool {
 func isFeaturedKubernetesAPI(group, kind string) bool {
 	_, ok := featuredKubernetesAPIs[group+"/"+kind]
 	return ok
+}
+
+// readsAll reports whether read holds every namespace in described. Nil is every
+// namespace.
+func readsAll(read, described []string) bool {
+	if read == nil || described == nil {
+		return read == nil
+	}
+	return !slices.ContainsFunc(described, func(ns string) bool { return !slices.Contains(read, ns) })
 }
 
 func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
@@ -186,6 +199,19 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 		countCoverage[endpointSliceCountKey] = countTarget(nil, false).coverage(nil, nil)
 	}
 
+	// Only Secrets ever carry this gap.
+	onlyProtected := func(gaps []resourceapi.Gap) bool {
+		return len(gaps) > 0 && !slices.ContainsFunc(gaps, func(g resourceapi.Gap) bool { return g.Code != readreason.RadarNamespaceProtected })
+	}
+	onlyProtectedSecretsUnread := false
+	// Access is resolved once for the counts and once for what the coverage
+	// describes, and can change in between. With every namespace in scope, the
+	// ones to count are those Radar knows of, which is all of them only once the
+	// connected cache has loaded the cluster's Namespaces and Secrets.
+	wholeScope := readsAll(namespaces, requestTarget.namespaces) &&
+		(namespaces != nil || cache == conn.ResourceCache() && cache.IsKindReady(k8score.Secrets) &&
+			cache.IsKindReady(k8score.Namespaces) && cache.IsKindClusterWide(k8score.Namespaces))
+
 	permissions := cache.PermissionResult()
 	for _, kl := range k8score.AllKindListers() {
 		if cache.KindReadinessForKindName(kl.Kind()) == k8score.KindUnavailable {
@@ -200,6 +226,7 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 				reasons[kl.CountKey()] = string(failure.code)
 			} else if failure.code == readreason.RadarNamespaceProtected {
 				markForbidden(kl.CountKey(), "blocked-in-radar")
+				onlyProtectedSecretsUnread = wholeScope && onlyProtected(countTarget(authz.gaps, clusterScoped).gaps)
 			} else {
 				markForbidden(kl.CountKey(), reasonRBACDenied)
 			}
@@ -247,7 +274,11 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 			n = count
 		}
 		markCounted(kl.CountKey(), n)
-		countCoverage[kl.CountKey()] = target.coverage(plan.read, plan.gaps)
+		coverage := target.coverage(plan.read, plan.gaps)
+		countCoverage[kl.CountKey()] = coverage
+		if wholeScope && onlyProtected(coverage.Gaps) && !slices.Contains(coverage.NarrowedBy, resourceapi.NarrowedByNamespaceCollection) {
+			onlyProtectedSecretsUnread = true
+		}
 	}
 
 	// 2. Discovery-backed resources.
@@ -470,5 +501,7 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 		Forbidden:   forbidden,
 		Unavailable: unavailable,
 		Reasons:     reasons,
+
+		OnlyProtectedSecretsUnread: onlyProtectedSecretsUnread,
 	})
 }
