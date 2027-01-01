@@ -556,6 +556,72 @@ export function addUncheckedIssueLimitations(
     builder.limit(source, "Issue scan", line, "unknown");
   }
 }
+// What each field Radar can leave out of a resource's context is about, named
+// by its first segment: "uses.secrets" and "uses.pvcs" both read as what the
+// resource uses.
+const OMITTED_FIELD_SUBJECTS: Readonly<Record<string, string>> = {
+  managedBy: "what manages this resource",
+  owner: "what owns this resource",
+  children: "what this resource owns",
+  exposes: "the Services and routes around it",
+  exposedBy: "the Services and routes around it",
+  backends: "the Services and routes around it",
+  serviceSummary: "the workloads behind the Service",
+  selectedBy: "the policies that apply to it",
+  stagedPolicies: "policies for it that are not enforced yet",
+  policySummary: "policy results",
+  scaledBy: "its autoscaler",
+  protects: "what it protects",
+  healthChecks: "its health checks",
+  monitors: "its monitoring",
+  monitorTargets: "its monitoring",
+  dependencies: "what it depends on",
+  dependents: "what depends on it",
+  referencedBy: "what refers to it",
+  ruleReferrers: "what refers to it",
+  ruleReferences: "what it refers to",
+  uses: "the config, Secrets and storage it uses",
+  appReferences: "what its settings refer to",
+  runsOn: "the node it runs on",
+  reflection: "its original or copies in other namespaces",
+  scheduling: "its scheduling queue",
+  history: "its history",
+  subgraph: "related resources",
+};
+const OMITTED_REASON_LABELS: Readonly<Record<string, string>> = {
+  rbac_denied: "Permission needed to read",
+  user_forbidden: "Permission needed to read",
+  budget_exceeded: "Not listed in full",
+  cache_cold: "Still loading when Radar checked",
+  not_installed: "Not installed in this cluster",
+};
+/**
+ * One limit per omitted field, labelled by why it is missing, so fields missing
+ * for the same reason group into one line. Only a size cap is routine; whether
+ * a denied or failed read matters to the answer is not something Radar knows.
+ */
+export function addOmittedFieldLimitations(
+  builder: ProjectionBuilder,
+  source: InvestigationEvidenceSource,
+  omissions: unknown,
+): void {
+  for (const value of Array.isArray(omissions) ? omissions : []) {
+    const omitted = record(value);
+    if (
+      !omitted ||
+      !nonEmptyString(omitted.field) ||
+      !nonEmptyString(omitted.reason)
+    )
+      continue;
+    builder.limit(
+      source,
+      OMITTED_REASON_LABELS[omitted.reason] ?? "Radar couldn't read",
+      OMITTED_FIELD_SUBJECTS[omitted.field.split(".")[0]] ??
+        "other details about this resource",
+      omitted.reason === "budget_exceeded" ? "truncated" : "unknown",
+    );
+  }
+}
 function addResourceContextLimitations(
   builder: ProjectionBuilder,
   source: InvestigationEvidenceSource,
@@ -567,21 +633,7 @@ function addResourceContextLimitations(
     source,
     context.issueSummary?.unchecked,
   );
-  for (const value of Array.isArray(context.omitted) ? context.omitted : []) {
-    const omitted = record(value);
-    if (
-      !omitted ||
-      !nonEmptyString(omitted.field) ||
-      !nonEmptyString(omitted.reason)
-    )
-      continue;
-    builder.limit(
-      source,
-      omitted.field,
-      `Radar left out part of the resource context (${omitted.reason.replaceAll("_", " ")}).`,
-      omitted.reason === "budget_exceeded" ? "truncated" : "unknown",
-    );
-  }
+  addOmittedFieldLimitations(builder, source, context.omitted);
   if (context.referencedBy?.truncated) {
     const shown = context.referencedBy.items?.length ?? 0;
     builder.limit(

@@ -1808,7 +1808,7 @@ export function InvestigationView({
       lines.push("No evidence was recorded for this assessment");
     else if (gaps.noTargetDiagnosis)
       lines.push(
-        "Radar's full diagnose of this workload was not collected, so this check is partial",
+        "Radar's full check of this workload is missing, so this answer may be incomplete",
       );
     return { assessmentLimits: lines, assessmentRoutineLimits: routine };
   }, [currentAssessmentProjection, kind]);

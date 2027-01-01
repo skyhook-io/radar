@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { projectInvestigationEvidence } from "./index";
+import { assessmentLimitLines } from "../investigationEvidencePresentation";
 import { failedStepMessage } from "./builder";
 import {
   completeLogProof,
@@ -2422,6 +2423,43 @@ describe("honest zero and partial-result states", () => {
       "unknown",
       "truncated",
     ]);
+    expect(
+      result.limitations
+        .slice(1)
+        .map((item) => `${item.source}: ${item.message}`),
+    ).toEqual([
+      "Permission needed to read: the config, Secrets and storage it uses",
+      "Not listed in full: what refers to it",
+    ]);
+  });
+
+  it("names what a resource context left out in plain words, grouped by why", () => {
+    const result = project([
+      tool("resource", "get_resource", {
+        resource: {
+          apiVersion: "apps/v1",
+          kind: "Deployment",
+          metadata: { name: "api", namespace: "shop" },
+        },
+        resourceContext: {
+          tier: "basic",
+          omitted: [
+            { field: "managedBy", reason: "rbac_denied" },
+            { field: "uses.secrets", reason: "rbac_denied" },
+            { field: "uses.pvcs", reason: "rbac_denied" },
+            { field: "somethingNew.nested", reason: "unavailable" },
+            { field: "referencedBy", reason: "budget_exceeded" },
+          ],
+        },
+      }),
+    ]);
+    expect(assessmentLimitLines(result.limitations)).toEqual({
+      open: [
+        "Permission needed to read: what manages this resource · the config, Secrets and storage it uses",
+        "Radar couldn't read: other details about this resource",
+      ],
+      routine: ["Not listed in full: what refers to it"],
+    });
   });
 
   it("projects the bounded get_topology summary without inventing causality", () => {
