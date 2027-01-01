@@ -9,25 +9,10 @@ import { Tooltip } from '../ui/Tooltip'
 import { ErrorBoundary } from '../ui/ErrorBoundary'
 import { McpCloudLine } from './McpCloudLine'
 
-const loadMcpSetupDialog = () => import('./MCPSetupDialog')
-const MCPSetupDialog = lazyNamed(loadMcpSetupDialog, 'MCPSetupDialog')
-const preloadMcpSetupDialog = () => {
-  void loadMcpSetupDialog().catch(() => {})
-}
-
-function PendingMcpDialog({ onCancel }: { onCancel: () => void }) {
-  return (
-    <DialogPortal
-      open
-      onClose={onCancel}
-      ariaLabel="Loading MCP setup"
-      className="w-full max-w-md rounded-xl border border-theme-border bg-theme-surface p-8 shadow-theme-lg"
-    >
-      <div className="flex min-h-[160px] items-center justify-center">
-        <Loader2 className="h-5 w-5 animate-spin text-theme-text-tertiary" aria-label="Loading" />
-      </div>
-    </DialogPortal>
-  )
+const loadMcpSetup = () => import('./MCPSetupDialog')
+const MCPSetup = lazyNamed(loadMcpSetup, 'MCPSetup')
+const preloadMcpSetup = () => {
+  void loadMcpSetup().catch(() => {})
 }
 
 // The Home card's AI entry, one row: start an investigation with the user's own
@@ -53,7 +38,7 @@ export function HomeAgentBlock({
   applicationEvidenceAvailable?: boolean
 }) {
   const [mcpDialogOpen, setMcpDialogOpen] = useState(false)
-  const [mcpDialogMounted, setMcpDialogMounted] = useState(false)
+  const closeMcp = () => setMcpDialogOpen(false)
   const d = useDiagnose()
   const { embedded } = useNavCustomization()
   const showInvestigate = !embedded && d.setupState !== 'off' && d.setupState !== 'unknown'
@@ -74,24 +59,21 @@ export function HomeAgentBlock({
         </Tooltip>
         <button
           type="button"
-          onPointerEnter={preloadMcpSetupDialog}
-          onFocus={preloadMcpSetupDialog}
-          onClick={() => {
-            setMcpDialogMounted(true)
-            setMcpDialogOpen(true)
-          }}
+          onPointerEnter={preloadMcpSetup}
+          onFocus={preloadMcpSetup}
+          onClick={() => setMcpDialogOpen(true)}
           aria-label="Connect your agent"
           className="ml-auto shrink-0 whitespace-nowrap font-medium text-purple-600 hover:underline dark:text-purple-400"
         >
           Connect
         </button>
       </div>
-      {mcpDialogMounted && (
-        <ErrorBoundary resetKey="mcp" overlay active={mcpDialogOpen} onDismiss={() => setMcpDialogOpen(false)}>
-          <Suspense fallback={mcpDialogOpen ? <PendingMcpDialog onCancel={() => { setMcpDialogOpen(false); setMcpDialogMounted(false) }} /> : null}>
-            <MCPSetupDialog
-              open={mcpDialogOpen}
-              onClose={() => setMcpDialogOpen(false)}
+      {/* Full height from the start, so it doesn't grow when its content arrives. */}
+      <DialogPortal open={mcpDialogOpen} onClose={closeMcp} ariaLabel="MCP Server" className="flex h-[85vh] w-full max-w-3xl flex-col">
+        <ErrorBoundary resetKey="mcp" onDismiss={closeMcp}>
+          <Suspense fallback={<LoadingMcpSetup />}>
+            <MCPSetup
+              onClose={closeMcp}
               mcpUrl={mcpUrl}
               readOnly={readOnly}
               execTools={execTools}
@@ -100,11 +82,20 @@ export function HomeAgentBlock({
               vulnerabilityTools={vulnerabilityTools}
               onInvestigate={showInvestigate && d.available ? () => openComposer(d) : undefined}
               applicationEvidenceAvailable={applicationEvidenceAvailable}
-              cloudLine={<McpCloudLine onBeforeOpen={() => setMcpDialogOpen(false)} />}
+              cloudLine={<McpCloudLine onBeforeOpen={closeMcp} />}
             />
           </Suspense>
         </ErrorBoundary>
-      )}
+      </DialogPortal>
+    </div>
+  )
+}
+
+function LoadingMcpSetup() {
+  return (
+    <div className="flex flex-1 items-center justify-center">
+      <span className="sr-only">Loading MCP setup</span>
+      <Loader2 className="h-5 w-5 animate-spin text-theme-text-tertiary" aria-hidden />
     </div>
   )
 }

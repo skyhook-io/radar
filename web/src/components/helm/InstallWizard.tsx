@@ -1,6 +1,7 @@
-import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
+import { useState, useCallback, useEffect, useId, useMemo, useRef } from 'react'
 import { X, Package, ChevronRight, ChevronLeft, Play, Loader2, AlertTriangle, CheckCircle, User, BookOpen, Link as LinkIcon, Star, BadgeCheck, Shield, Globe, Building2, Plus, Minus, Terminal } from 'lucide-react'
 import { PaneLoader, Input, useDebouncedValue, usePhoneLayout } from '@skyhook-io/k8s-ui'
+import { DialogPortal } from '@skyhook-io/k8s-ui/components/ui/DialogPortal'
 import { clsx } from 'clsx'
 import yaml from 'yaml'
 import { createPatch } from 'diff'
@@ -59,12 +60,24 @@ export function InstallWizard({ repo, chartName, version, source, repoUrl, defau
   const [valuesYaml, setValuesYaml] = useState('')
   const [yamlError, setYamlError] = useState<string | null>(null)
   const [showReadme, setShowReadme] = useState(false)
+  const titleId = useId()
 
   // Install progress state
   const [progressLogs, setProgressLogs] = useState<ProgressEntry[]>([])
   const [installError, setInstallError] = useState<string | null>(null)
   const [isInstalling, setIsInstalling] = useState(false)
   const progressEndRef = useRef<HTMLDivElement>(null)
+  // An install outlives the wizard. Once dismissed, its result must not close
+  // or navigate away from whatever is open by then.
+  const dismissed = useRef(false)
+  useEffect(() => {
+    dismissed.current = false
+    return () => { dismissed.current = true }
+  }, [])
+  const close = () => {
+    dismissed.current = true
+    onClose()
+  }
 
   const queryClient = useQueryClient()
 
@@ -180,7 +193,7 @@ export function InstallWizard({ repo, chartName, version, source, repoUrl, defau
 
       // Wait a moment to show success, then close
       setTimeout(() => {
-        onSuccess(trimmedNamespace, trimmedReleaseName)
+        if (!dismissed.current) onSuccess(trimmedNamespace, trimmedReleaseName)
       }, 1500)
     } catch (err) {
       setInstallError(err instanceof Error ? err.message : 'Install failed')
@@ -224,228 +237,223 @@ export function InstallWizard({ repo, chartName, version, source, repoUrl, defau
   ]
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
-      {/* Backdrop */}
-      <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
-
-      {/* Dialog */}
-      <div className="relative dialog max-w-3xl w-full mx-4 max-h-[90vh] flex flex-col">
-        {/* Header */}
-        <div className="flex items-center justify-between px-4 py-3 border-b border-theme-border shrink-0">
-          <div className="flex items-center gap-3">
-            {(isLocal ? (chartDetail as ChartDetail)?.icon : (chartDetail as ArtifactHubChartDetail)?.logoUrl) ? (
-              <img
-                src={isLocal ? (chartDetail as ChartDetail)?.icon : (chartDetail as ArtifactHubChartDetail)?.logoUrl}
-                alt=""
-                className="w-8 h-8 rounded object-contain bg-theme-elevated p-1"
-              />
-            ) : (
-              <Package className="w-8 h-8 text-purple-400" />
-            )}
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-lg font-semibold text-theme-text-primary">Install {chartName}</h2>
-                {!isLocal && (
-                  <Tooltip content="From ArtifactHub">
-                    <Globe className="w-4 h-4 text-accent" />
-                  </Tooltip>
-                )}
-              </div>
-              <div className="flex items-center gap-2 text-sm text-theme-text-tertiary">
-                <span>{repo} / {version}</span>
-                {!isLocal && (chartDetail as ArtifactHubChartDetail)?.repository?.official && (
-                  <Tooltip content="Official">
-                    <BadgeCheck className="w-3.5 h-3.5 text-accent" />
-                  </Tooltip>
-                )}
-                {!isLocal && (chartDetail as ArtifactHubChartDetail)?.repository?.verifiedPublisher && (
-                  <Tooltip content="Verified Publisher">
-                    <Shield className="w-3.5 h-3.5 text-green-400" />
-                  </Tooltip>
-                )}
-              </div>
+    <DialogPortal open onClose={close} closable={!isInstalling} ariaLabelledBy={titleId} className="max-w-3xl w-full max-h-[90vh] flex flex-col">
+      {/* Header */}
+      <div className="flex items-center justify-between px-4 py-3 border-b border-theme-border shrink-0">
+        <div className="flex items-center gap-3">
+          {(isLocal ? (chartDetail as ChartDetail)?.icon : (chartDetail as ArtifactHubChartDetail)?.logoUrl) ? (
+            <img
+              src={isLocal ? (chartDetail as ChartDetail)?.icon : (chartDetail as ArtifactHubChartDetail)?.logoUrl}
+              alt=""
+              className="w-8 h-8 rounded object-contain bg-theme-elevated p-1"
+            />
+          ) : (
+            <Package className="w-8 h-8 text-purple-400" />
+          )}
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 id={titleId} className="text-lg font-semibold text-theme-text-primary">Install {chartName}</h2>
+              {!isLocal && (
+                <Tooltip content="From ArtifactHub">
+                  <Globe className="w-4 h-4 text-accent" />
+                </Tooltip>
+              )}
+            </div>
+            <div className="flex items-center gap-2 text-sm text-theme-text-tertiary">
+              <span>{repo} / {version}</span>
+              {!isLocal && (chartDetail as ArtifactHubChartDetail)?.repository?.official && (
+                <Tooltip content="Official">
+                  <BadgeCheck className="w-3.5 h-3.5 text-accent" />
+                </Tooltip>
+              )}
+              {!isLocal && (chartDetail as ArtifactHubChartDetail)?.repository?.verifiedPublisher && (
+                <Tooltip content="Verified Publisher">
+                  <Shield className="w-3.5 h-3.5 text-green-400" />
+                </Tooltip>
+              )}
             </div>
           </div>
-          <button
-            onClick={onClose}
-            className="p-1.5 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded"
-          >
-            <X className="w-5 h-5" />
-          </button>
         </div>
+        <button
+          onClick={close}
+          aria-label="Close"
+          className="p-1.5 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded"
+        >
+          <X className="w-5 h-5" />
+        </button>
+      </div>
 
-        {/* Step indicator - hidden during install */}
-        {step !== 'installing' && (
-          <div className="flex items-center justify-center gap-2 px-4 py-3 border-b border-theme-border bg-theme-surface/50">
-            {steps.map((s, i) => (
-              <div key={s.id} className="flex items-center">
-                {i > 0 && <ChevronRight className="w-4 h-4 text-theme-text-disabled mx-2" />}
-                <button
-                  onClick={() => {
-                    if (s.id === 'info' || (s.id === 'values' && canProceedFromInfo) || (s.id === 'review' && canInstall)) {
-                      setStep(s.id)
-                    }
-                  }}
-                  className={clsx(
-                    'flex items-center gap-2 px-3 py-1.5 rounded-full text-sm transition-colors',
-                    step === s.id
-                      ? SEVERITY_BADGE.info
-                      : 'text-theme-text-secondary hover:text-theme-text-primary'
-                  )}
-                >
-                  <span className={clsx(
-                    'w-5 h-5 rounded-full flex items-center justify-center text-xs font-medium',
-                    step === s.id ? 'bg-accent text-on-brand' : 'bg-theme-elevated text-theme-text-secondary'
-                  )}>
-                    {i + 1}
-                  </span>
-                  {s.label}
-                </button>
-              </div>
-            ))}
-          </div>
+      {/* Step indicator - hidden during install */}
+      {step !== 'installing' && (
+        <div className="flex items-center justify-center gap-2 px-4 py-3 border-b border-theme-border bg-theme-surface/50">
+          {steps.map((s, i) => (
+            <div key={s.id} className="flex items-center">
+              {i > 0 && <ChevronRight className="w-4 h-4 text-theme-text-disabled mx-2" />}
+              <button
+                onClick={() => {
+                  if (s.id === 'info' || (s.id === 'values' && canProceedFromInfo) || (s.id === 'review' && canInstall)) {
+                    setStep(s.id)
+                  }
+                }}
+                className={clsx(
+                  'flex items-center gap-2 px-3 py-1.5 rounded-full text-sm transition-colors',
+                  step === s.id
+                    ? SEVERITY_BADGE.info
+                    : 'text-theme-text-secondary hover:text-theme-text-primary'
+                )}
+              >
+                <span className={clsx(
+                  'w-5 h-5 rounded-full flex items-center justify-center text-xs font-medium',
+                  step === s.id ? 'bg-accent text-on-brand' : 'bg-theme-elevated text-theme-text-secondary'
+                )}>
+                  {i + 1}
+                </span>
+                {s.label}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Content */}
+      <div className="flex-1 overflow-auto p-4">
+        {chartLoading ? (
+          <PaneLoader label="Loading chart details…" className="h-80" />
+        ) : (
+          <>
+            {step === 'info' && (
+              <InfoStep
+                chartDetail={chartDetail}
+                source={source}
+                releaseName={releaseName}
+                setReleaseName={setReleaseName}
+                releaseNameError={releaseNameError}
+                namespace={namespace}
+                setNamespace={setNamespace}
+                namespaceError={namespaceError}
+                namespaces={namespaces || []}
+                createNamespace={createNamespace}
+                setCreateNamespace={setCreateNamespace}
+                showReadme={showReadme}
+                setShowReadme={setShowReadme}
+              />
+            )}
+
+            {step === 'values' && (
+              <ValuesStep
+                valuesYaml={valuesYaml}
+                setValuesYaml={setValuesYaml}
+                yamlError={yamlError}
+                setYamlError={setYamlError}
+                chartDetail={chartDetail}
+                source={source}
+              />
+            )}
+
+            {step === 'review' && (
+              <ReviewStep
+                releaseName={releaseName}
+                namespace={namespace}
+                chartName={chartName}
+                version={version}
+                repo={repo}
+                source={source}
+                artifactHubRepoUrl={!isLocal ? (chartDetail as ArtifactHubChartDetail)?.repository?.url : undefined}
+                createNamespace={createNamespace}
+                valuesYaml={valuesYaml}
+                defaultValuesYaml={
+                  isLocal
+                    ? (localChartDetail?.values ? yaml.stringify(localChartDetail.values, { lineWidth: 0 }) : '')
+                    : (artifactHubDetail?.values || '')
+                }
+              />
+            )}
+
+            {step === 'installing' && (
+              <InstallingStep
+                releaseName={releaseName}
+                namespace={namespace}
+                chartName={chartName}
+                progressLogs={progressLogs}
+                isInstalling={isInstalling}
+                installError={installError}
+                progressEndRef={progressEndRef}
+              />
+            )}
+          </>
         )}
+      </div>
 
-        {/* Content */}
-        <div className="flex-1 overflow-auto p-4">
-          {chartLoading ? (
-            <PaneLoader label="Loading chart details…" className="h-32" />
+      {/* Footer */}
+      <div className="flex items-center justify-between px-4 py-3 border-t border-theme-border shrink-0">
+        <div>
+          {step !== 'info' && step !== 'installing' && (
+            <button
+              onClick={() => setStep(step === 'review' ? 'values' : 'info')}
+              className="flex items-center gap-1 px-4 py-2 text-sm text-theme-text-secondary hover:text-theme-text-primary transition-colors"
+            >
+              <ChevronLeft className="w-4 h-4" />
+              Back
+            </button>
+          )}
+        </div>
+        <div className="flex items-center gap-3">
+          {step === 'installing' ? (
+            // Installing step - only show close if done or error
+            <>
+              {!isInstalling && installError && (
+                <button
+                  onClick={() => setStep('review')}
+                  className="flex items-center gap-1 px-4 py-2 text-sm text-theme-text-secondary hover:text-theme-text-primary transition-colors"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  Back to Review
+                </button>
+              )}
+              {isInstalling && (
+                <span className="text-sm text-theme-text-tertiary">
+                  Installing...
+                </span>
+              )}
+            </>
           ) : (
             <>
-              {step === 'info' && (
-                <InfoStep
-                  chartDetail={chartDetail}
-                  source={source}
-                  releaseName={releaseName}
-                  setReleaseName={setReleaseName}
-                  releaseNameError={releaseNameError}
-                  namespace={namespace}
-                  setNamespace={setNamespace}
-                  namespaceError={namespaceError}
-                  namespaces={namespaces || []}
-                  createNamespace={createNamespace}
-                  setCreateNamespace={setCreateNamespace}
-                  showReadme={showReadme}
-                  setShowReadme={setShowReadme}
-                />
-              )}
-
-              {step === 'values' && (
-                <ValuesStep
-                  valuesYaml={valuesYaml}
-                  setValuesYaml={setValuesYaml}
-                  yamlError={yamlError}
-                  setYamlError={setYamlError}
-                  chartDetail={chartDetail}
-                  source={source}
-                />
-              )}
-
-              {step === 'review' && (
-                <ReviewStep
-                  releaseName={releaseName}
-                  namespace={namespace}
-                  chartName={chartName}
-                  version={version}
-                  repo={repo}
-                  source={source}
-                  artifactHubRepoUrl={!isLocal ? (chartDetail as ArtifactHubChartDetail)?.repository?.url : undefined}
-                  createNamespace={createNamespace}
-                  valuesYaml={valuesYaml}
-                  defaultValuesYaml={
-                    isLocal
-                      ? (localChartDetail?.values ? yaml.stringify(localChartDetail.values, { lineWidth: 0 }) : '')
-                      : (artifactHubDetail?.values || '')
-                  }
-                />
-              )}
-
-              {step === 'installing' && (
-                <InstallingStep
-                  releaseName={releaseName}
-                  namespace={namespace}
-                  chartName={chartName}
-                  progressLogs={progressLogs}
-                  isInstalling={isInstalling}
-                  installError={installError}
-                  progressEndRef={progressEndRef}
-                />
+              <button
+                onClick={close}
+                className="px-4 py-2 text-sm text-theme-text-secondary hover:text-theme-text-primary transition-colors"
+              >
+                Cancel
+              </button>
+              {step === 'review' ? (
+                <Tooltip content={!canHelmWrite ? helmActReason : ''}>
+                <button
+                  onClick={handleInstall}
+                  disabled={!canInstall || isInstalling || !canHelmWrite}
+                  className="flex items-center gap-2 px-4 py-2 text-sm font-medium btn-brand rounded-lg disabled:cursor-not-allowed disabled:pointer-events-none"
+                >
+                  {isInstalling ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Play className="w-4 h-4" />
+                  )}
+                  Install
+                </button>
+                </Tooltip>
+              ) : (
+                <button
+                  onClick={() => setStep(step === 'info' ? 'values' : 'review')}
+                  disabled={step === 'info' && !canProceedFromInfo}
+                  className="flex items-center gap-1 px-4 py-2 text-sm font-medium btn-brand rounded-lg disabled:cursor-not-allowed"
+                >
+                  Next
+                  <ChevronRight className="w-4 h-4" />
+                </button>
               )}
             </>
           )}
         </div>
-
-        {/* Footer */}
-        <div className="flex items-center justify-between px-4 py-3 border-t border-theme-border shrink-0">
-          <div>
-            {step !== 'info' && step !== 'installing' && (
-              <button
-                onClick={() => setStep(step === 'review' ? 'values' : 'info')}
-                className="flex items-center gap-1 px-4 py-2 text-sm text-theme-text-secondary hover:text-theme-text-primary transition-colors"
-              >
-                <ChevronLeft className="w-4 h-4" />
-                Back
-              </button>
-            )}
-          </div>
-          <div className="flex items-center gap-3">
-            {step === 'installing' ? (
-              // Installing step - only show close if done or error
-              <>
-                {!isInstalling && installError && (
-                  <button
-                    onClick={() => setStep('review')}
-                    className="flex items-center gap-1 px-4 py-2 text-sm text-theme-text-secondary hover:text-theme-text-primary transition-colors"
-                  >
-                    <ChevronLeft className="w-4 h-4" />
-                    Back to Review
-                  </button>
-                )}
-                {isInstalling && (
-                  <span className="text-sm text-theme-text-tertiary">
-                    Installing...
-                  </span>
-                )}
-              </>
-            ) : (
-              <>
-                <button
-                  onClick={onClose}
-                  className="px-4 py-2 text-sm text-theme-text-secondary hover:text-theme-text-primary transition-colors"
-                >
-                  Cancel
-                </button>
-                {step === 'review' ? (
-                  <Tooltip content={!canHelmWrite ? helmActReason : ''}>
-                  <button
-                    onClick={handleInstall}
-                    disabled={!canInstall || isInstalling || !canHelmWrite}
-                    className="flex items-center gap-2 px-4 py-2 text-sm font-medium btn-brand rounded-lg disabled:cursor-not-allowed disabled:pointer-events-none"
-                  >
-                    {isInstalling ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Play className="w-4 h-4" />
-                    )}
-                    Install
-                  </button>
-                  </Tooltip>
-                ) : (
-                  <button
-                    onClick={() => setStep(step === 'info' ? 'values' : 'review')}
-                    disabled={step === 'info' && !canProceedFromInfo}
-                    className="flex items-center gap-1 px-4 py-2 text-sm font-medium btn-brand rounded-lg disabled:cursor-not-allowed"
-                  >
-                    Next
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                )}
-              </>
-            )}
-          </div>
-        </div>
       </div>
-    </div>
+    </DialogPortal>
   )
 }
 
@@ -767,15 +775,18 @@ function ValuesStep({ valuesYaml, setValuesYaml, yamlError, setYamlError, chartD
             )}
 
             {hasValues ? (
-              <YamlEditor
-                value={valuesYaml}
-                onChange={setValuesYaml}
-                showProblems={false}
-                height="300px"
-                onValidate={(isValid, errors) => {
-                  setYamlError(isValid ? null : errors[0] || 'Invalid YAML')
-                }}
-              />
+              // Escape in the editor closes its own find or suggestions, not the wizard.
+              <div onKeyDown={e => { if (e.key === 'Escape') e.stopPropagation() }}>
+                <YamlEditor
+                  value={valuesYaml}
+                  onChange={setValuesYaml}
+                  showProblems={false}
+                  height="300px"
+                  onValidate={(isValid, errors) => {
+                    setYamlError(isValid ? null : errors[0] || 'Invalid YAML')
+                  }}
+                />
+              </div>
             ) : (
               <div className="flex flex-col items-center justify-center py-8 text-theme-text-tertiary bg-theme-well/30 rounded-lg">
                 <p className="text-sm">No default values available for this chart</p>

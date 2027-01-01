@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { resourcePath } from "../../utils/navigation";
 import { Info } from "lucide-react";
+import { DialogPresence } from "@skyhook-io/k8s-ui/components/ui/DialogPresence";
 import { SEVERITY_TEXT } from "@skyhook-io/k8s-ui/utils/badge-colors";
 import {
   AreaChart,
@@ -71,7 +72,9 @@ export function WorkloadMetricsSection(props: Props) {
         </button>
         {props.controls}
       </div>
-      {helpOpen && <WorkloadMetricsHelpDialog kind={props.kind} namespace={props.namespace} name={props.name} range={props.range} data={data} pending={isLoading || isPlaceholderData} error={error} onClose={() => setHelpOpen(false)} />}
+      <DialogPresence>
+        {helpOpen && <WorkloadMetricsHelpDialog kind={props.kind} namespace={props.namespace} name={props.name} range={props.range} data={data} pending={isLoading || isPlaceholderData} error={error} onClose={() => setHelpOpen(false)} />}
+      </DialogPresence>
       {data?.scopeNotice && <p role="status" className={`text-xs ${SEVERITY_TEXT.warning}`}>{data.scopeNotice}</p>}
       {(data?.state === 'partial' || (gke && (data?.state === 'unavailable' || data?.state === 'error'))) && data.reason && <p role="status" className={`text-xs ${SEVERITY_TEXT.warning}`}>{data.reason}</p>}
       {isPlaceholderData && <p role="status" className="text-xs text-theme-text-secondary">Loading selected request source… Resources show previous samples.</p>}

@@ -1,6 +1,6 @@
-import { useLayoutEffect, useId, useRef } from 'react'
-import { createPortal } from 'react-dom'
+import { useId } from 'react'
 import { ExternalLink, X } from 'lucide-react'
+import { DialogPortal } from '@skyhook-io/k8s-ui/components/ui/DialogPortal'
 import { Disclosure } from '@skyhook-io/k8s-ui/components/ui/Disclosure'
 import type { WorkloadMetrics } from '../../api/workloadMetrics'
 import type { PrometheusTimeRange } from '../../api/client'
@@ -17,33 +17,9 @@ interface Props {
 }
 
 export function WorkloadMetricsHelpDialog({ onClose, ...props }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  const backdropPointerDown = useRef(false)
   const titleId = useId()
-  useLayoutEffect(() => {
-    const element = dialog.current!
-    element.showModal()
-    return () => element.close()
-  }, [])
-
-  return createPortal(
-    <dialog
-      ref={dialog}
-      aria-labelledby={titleId}
-      className="dialog m-auto w-[800px] max-w-[calc(100vw-2rem)] max-h-[85dvh] p-0 text-theme-text-primary open:flex open:flex-col backdrop:bg-black/60 backdrop:backdrop-blur-sm"
-      onCancel={(event) => { event.preventDefault(); onClose() }}
-      onKeyDown={(event) => event.stopPropagation()}
-      onPointerDown={(event) => {
-        const bounds = event.currentTarget.getBoundingClientRect()
-        backdropPointerDown.current = event.target === event.currentTarget && (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom)
-      }}
-      onClick={(event) => {
-        if (!backdropPointerDown.current || event.target !== event.currentTarget) return
-        backdropPointerDown.current = false
-        const bounds = event.currentTarget.getBoundingClientRect()
-        if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) onClose()
-      }}
-    >
+  return (
+    <DialogPortal open onClose={onClose} ariaLabelledBy={titleId} className="flex max-h-[85dvh] w-[800px] max-w-[calc(100vw-2rem)] flex-col text-theme-text-primary">
       <header className="flex shrink-0 items-start justify-between gap-4 border-b border-theme-border px-6 py-4">
         <div className="min-w-0">
           <h2 id={titleId} className="text-lg font-semibold">Metrics sources &amp; coverage</h2>
@@ -61,7 +37,7 @@ export function WorkloadMetricsHelpDialog({ onClose, ...props }: Props) {
           What each chart needs <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
         </a>
       </footer>
-    </dialog>, document.body,
+    </DialogPortal>
   )
 }
 

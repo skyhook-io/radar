@@ -28,31 +28,37 @@ it('keeps keys on for a table row checkbox, and off for one in a dialog', () => 
   expect(onKey).toHaveBeenCalledOnce()
 })
 
-function Table({ onRow, onGlobal }: { onRow: () => void; onGlobal: () => void }) {
+function Table({ onRow, onDrawer, onGlobal }: { onRow: () => void; onDrawer: () => void; onGlobal: () => void }) {
+  useRegisterShortcut({ id: 'drawer', keys: 'y', description: 'YAML', category: 'Drawer', scope: 'drawer', handler: onDrawer })
   useRegisterShortcut({ id: 'row', keys: 'x', description: 'Select', category: 'Table', scope: 'resources', handler: onRow })
   useRegisterShortcut({ id: 'global', keys: '?', description: 'Help', category: 'General', scope: 'global', handler: onGlobal })
   return null
 }
 
-it('turns the page keys off behind an open modal dialog, and back on once it closes', () => {
+it('turns the page and drawer keys off behind an open modal dialog, and back on once it closes', () => {
   const onRow = vi.fn()
+  const onDrawer = vi.fn()
   const onGlobal = vi.fn()
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
   const press = (key: string) => act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })) })
   const show = (dialog: ReactNode) => act(() => root.render(
-    <KeyboardShortcutProvider><Table onRow={onRow} onGlobal={onGlobal} />{dialog}</KeyboardShortcutProvider>,
+    <KeyboardShortcutProvider><Table onRow={onRow} onDrawer={onDrawer} onGlobal={onGlobal} />{dialog}</KeyboardShortcutProvider>,
   ))
 
   show(<div role="dialog" aria-modal="true" />)
   press('x')
+  press('y')
   expect(onRow).not.toHaveBeenCalled()
+  expect(onDrawer).not.toHaveBeenCalled()
   press('?')
   expect(onGlobal).toHaveBeenCalledOnce()
 
   // Closed, but still animating out.
   show(<div inert><div role="dialog" aria-modal="true" /></div>)
   press('x')
+  press('y')
   expect(onRow).toHaveBeenCalledOnce()
+  expect(onDrawer).toHaveBeenCalledOnce()
 
   // A popover or corner card doesn't cover the page.
   show(<div role="dialog" />)

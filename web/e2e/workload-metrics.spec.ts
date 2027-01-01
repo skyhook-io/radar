@@ -103,7 +103,7 @@ test('non-HTTP metrics keep explanations collapsed and keyboard accessible', asy
   await expect(dialog.getByRole('button', { name: 'Close metrics help' })).toBeFocused()
   for (let index = 0; index < 6; index++) {
     await page.keyboard.press('Tab')
-    expect(await page.evaluate(() => document.activeElement === document.body || !!document.activeElement?.closest('dialog'))).toBe(true)
+    expect(await page.evaluate(() => document.activeElement === document.body || !!document.activeElement?.closest('[role="dialog"]'))).toBe(true)
   }
   await dialog.getByRole('button', { name: 'Close metrics help' }).focus()
   await page.keyboard.press('Escape')

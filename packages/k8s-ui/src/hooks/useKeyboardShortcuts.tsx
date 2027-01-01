@@ -176,13 +176,15 @@ export function KeyboardShortcutProvider({ children }: { children: ReactNode }) 
       const suppressed = suppression !== 'none'
 
       // Get all enabled shortcuts, sorted by scope priority (highest first).
-      // While a fullscreen overlay or a modal dialog covers the page, drop the
-      // view-level scopes (the hidden page's keys) but keep `global` (⌘K, the
-      // overlay's Escape) and `drawer` so the overlay still works.
-      const pageCovered = baseSuppressedRef.current || isModalOpen()
+      // While a fullscreen overlay covers the page, drop the view-level scopes
+      // (the hidden page's keys) but keep `global` (⌘K, the overlay's Escape)
+      // and `drawer` so the overlay still works. A modal dialog covers the
+      // drawer too.
+      const modalOpen = isModalOpen()
+      const pageCovered = baseSuppressedRef.current || modalOpen
       const shortcuts = Array.from(shortcutsRef.current.values())
         .filter(s => s.enabled !== false)
-        .filter(s => !pageCovered || s.scope === 'global' || s.scope === 'drawer')
+        .filter(s => !pageCovered || s.scope === 'global' || (s.scope === 'drawer' && !modalOpen))
         .sort((a, b) => SCOPE_PRIORITY[b.scope] - SCOPE_PRIORITY[a.scope])
 
       // Check for multi-key sequence completion

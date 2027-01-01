@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
 import { clsx } from 'clsx'
 import { Crosshair, X } from 'lucide-react'
-import { Badge, Input } from '@skyhook-io/k8s-ui'
+import { Badge, Input, SearchOverlay } from '@skyhook-io/k8s-ui'
 import { useNavCustomization } from '../../context/NavCustomization'
 import { useRegisterShortcut } from '../../hooks/useKeyboardShortcuts'
 import { formatRate, searchEndpoints, type EndpointSummary, type TrafficFocus } from './trafficFilters'
@@ -60,11 +59,6 @@ export function TrafficFocusSearch({ endpoints, onFocus, isRateBased, overlayCon
   })
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      e.preventDefault()
-      close()
-      return
-    }
     if (results.length === 0) return
     if (e.key === 'ArrowDown') {
       e.preventDefault()
@@ -77,8 +71,6 @@ export function TrafficFocusSearch({ endpoints, onFocus, isRateBased, overlayCon
       if (results[selectedIndex]) choose(results[selectedIndex])
     }
   }
-
-  const portalTarget = overlayContainer ?? (typeof document !== 'undefined' ? document.body : null)
 
   return (
     <>
@@ -103,70 +95,64 @@ export function TrafficFocusSearch({ endpoints, onFocus, isRateBased, overlayCon
         </button>
       )}
 
-      {isOpen && portalTarget && createPortal(
-        <div className={clsx(overlayContainer ? 'absolute' : 'fixed', 'inset-0 z-50 flex items-start justify-center pt-[10vh]')}>
-          <div className="absolute inset-0 bg-theme-base/60 backdrop-blur-sm" onClick={close} />
-          <div role="dialog" aria-label="Focus on a workload" className="relative w-full max-w-lg mx-4 bg-theme-raised border border-theme-border rounded-xl shadow-theme-lg overflow-hidden">
-            <div className="flex items-center gap-3 px-4 py-3 border-b border-theme-border">
-              <Crosshair className="w-5 h-5 text-theme-text-secondary" />
-              <Input
-                ref={inputRef}
-                value={query}
-                onChange={e => setQuery(e.target.value)}
-                onKeyDown={onKeyDown}
-                placeholder="Workload, service or external name…"
-                className="flex-1 bg-transparent text-theme-text-primary placeholder-theme-text-disabled outline-none text-sm"
-                autoFocus
-              />
-              {query && (
-                <button type="button" onClick={() => setQuery('')} aria-label="Clear" className="p-1 text-theme-text-secondary hover:text-theme-text-primary">
-                  <X className="w-4 h-4" />
-                </button>
+      <SearchOverlay open={isOpen} onClose={close} ariaLabel="Focus on a workload" container={overlayContainer}>
+        <div className="flex items-center gap-3 px-4 py-3 border-b border-theme-border">
+          <Crosshair className="w-5 h-5 text-theme-text-secondary" />
+          <Input
+            ref={inputRef}
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+            onKeyDown={onKeyDown}
+            placeholder="Workload, service or external name…"
+            className="flex-1 bg-transparent text-theme-text-primary placeholder-theme-text-disabled outline-none text-sm"
+            autoFocus
+          />
+          {query && (
+            <button type="button" onClick={() => setQuery('')} aria-label="Clear" className="p-1 text-theme-text-secondary hover:text-theme-text-primary">
+              <X className="w-4 h-4" />
+            </button>
+          )}
+          <kbd className="px-1.5 py-0.5 text-xs text-theme-text-tertiary bg-theme-elevated rounded border border-theme-border-light">ESC</kbd>
+        </div>
+        <div ref={resultsRef} className="max-h-[50vh] overflow-y-auto">
+          {results.map((e, index) => (
+            <button
+              key={e.id}
+              type="button"
+              onClick={() => choose(e)}
+              // Not onMouseEnter: results re-rendering under a resting
+              // pointer would move the highlight away from what was typed.
+              onMouseMove={() => { if (index !== selectedIndex) setSelectedIndex(index) }}
+              className={clsx(
+                'w-full flex items-center gap-3 px-4 py-2 text-left transition-colors',
+                index === selectedIndex ? 'bg-theme-elevated/60' : 'hover:bg-theme-elevated/30',
               )}
-              <kbd className="px-1.5 py-0.5 text-xs text-theme-text-tertiary bg-theme-elevated rounded border border-theme-border-light">ESC</kbd>
-            </div>
-            <div ref={resultsRef} className="max-h-[50vh] overflow-y-auto">
-              {results.map((e, index) => (
-                <button
-                  key={e.id}
-                  type="button"
-                  onClick={() => choose(e)}
-                  // Not onMouseEnter: results re-rendering under a resting
-                  // pointer would move the highlight away from what was typed.
-                  onMouseMove={() => { if (index !== selectedIndex) setSelectedIndex(index) }}
-                  className={clsx(
-                    'w-full flex items-center gap-3 px-4 py-2 text-left transition-colors',
-                    index === selectedIndex ? 'bg-theme-elevated/60' : 'hover:bg-theme-elevated/30',
-                  )}
-                >
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-medium text-theme-text-primary truncate">{e.name}</span>
-                      <span className="px-1.5 py-0.5 text-[10px] rounded bg-theme-elevated text-theme-text-secondary">{e.workloadKind || e.kind}</span>
-                    </div>
-                    {e.namespace && <div className="text-xs text-theme-text-tertiary truncate">{e.namespace}</div>}
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0 text-[10px] tabular-nums">
-                    {e.drops > 0 && <Badge severity="error" size="sm">{e.drops.toLocaleString()} dropped</Badge>}
-                    {e.errors > 0 && <Badge severity="error" size="sm">{isRateBased ? `${formatRate(e.errors)}/s` : e.errors.toLocaleString()} 5xx</Badge>}
-                  </div>
-                </button>
-              ))}
-              {results.length === 0 && (
-                <div className="px-4 py-6 text-center text-sm text-theme-text-tertiary">
-                  {query
-                    ? <>No traffic for &ldquo;{query}&rdquo; in this view</>
-                    : 'Nothing in this view has traffic yet'}
+            >
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-medium text-theme-text-primary truncate">{e.name}</span>
+                  <span className="px-1.5 py-0.5 text-[10px] rounded bg-theme-elevated text-theme-text-secondary">{e.workloadKind || e.kind}</span>
                 </div>
-              )}
+                {e.namespace && <div className="text-xs text-theme-text-tertiary truncate">{e.namespace}</div>}
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0 text-[10px] tabular-nums">
+                {e.drops > 0 && <Badge severity="error" size="sm">{e.drops.toLocaleString()} dropped</Badge>}
+                {e.errors > 0 && <Badge severity="error" size="sm">{isRateBased ? `${formatRate(e.errors)}/s` : e.errors.toLocaleString()} 5xx</Badge>}
+              </div>
+            </button>
+          ))}
+          {results.length === 0 && (
+            <div className="px-4 py-6 text-center text-sm text-theme-text-tertiary">
+              {query
+                ? <>No traffic for &ldquo;{query}&rdquo; in this view</>
+                : 'Nothing in this view has traffic yet'}
             </div>
-            <div className="px-4 py-2 border-t border-theme-border text-xs text-theme-text-tertiary">
-              Shows the workload and everything it talks to. Only endpoints with traffic in this view are listed.
-            </div>
-          </div>
-        </div>,
-        portalTarget,
-      )}
+          )}
+        </div>
+        <div className="px-4 py-2 border-t border-theme-border text-xs text-theme-text-tertiary">
+          Shows the workload and everything it talks to. Only endpoints with traffic in this view are listed.
+        </div>
+      </SearchOverlay>
     </>
   )
 }
