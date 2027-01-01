@@ -16,6 +16,7 @@ import (
 	"github.com/skyhook-io/radar/internal/helm/helmtest"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"helm.sh/helm/v3/pkg/release"
+	authv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -185,64 +186,61 @@ func TestRefusedHelmWriteNamesTheResource(t *testing.T) {
 	}
 }
 
-func TestUninstallPreviewChecksDeleteAccess(t *testing.T) {
+func TestUninstallPreviewReportsOnlyNamedRefusals(t *testing.T) {
 	maps := helmtest.ConfigMap("one") + helmtest.ConfigMap("two")
-	namespaces := strings.ReplaceAll(maps, "kind: ConfigMap", "kind: Namespace")
-	many := ""
-	for i := range maxUninstallAccessReviews + 5 {
-		many += helmtest.ConfigMap(fmt.Sprintf("m%03d", i))
-	}
+	namespace := strings.ReplaceAll(helmtest.ConfigMap("shop"), "kind: ConfigMap", "kind: Namespace")
 	for _, tt := range []struct {
-		name                       string
-		manifest                   string
-		setup                      func(*helmtest.API)
-		denied, unknown, unchecked string
-		reviews                    int
+		name, manifest string
+		setup          func(*helmtest.API)
+		refused        []string
+		reviewed       []string
 	}{
-		{name: "allowed: one review per kind", manifest: many, reviews: 1},
-		{name: "one kind denied", manifest: maps + helmtest.Route("web"), setup: func(a *helmtest.API) { a.Deny["httproutes"] = true }, denied: "web", reviews: 2},
-		{name: "allowed by name only", manifest: maps, setup: func(a *helmtest.API) { a.Deny["configmaps"], a.Allow["configmaps/two"] = true, true }, denied: "one", reviews: 3},
-		{name: "one Namespace protected by name", manifest: namespaces, setup: func(a *helmtest.API) { a.Deny["namespaces/two"] = true }, denied: "two", reviews: 2},
-		{name: "review fails", manifest: maps, setup: func(a *helmtest.API) { a.FailReviews = true }, unchecked: "one,two", reviews: 1},
-		{name: "kind no longer served", manifest: maps + helmtest.Route("web"), setup: func(a *helmtest.API) { a.WithoutRoutes = true }, unknown: "web", reviews: 1},
+		{name: "one review per kind", manifest: maps, reviewed: []string{"team-a/configmaps/one"}},
+		{name: "a kind refused", manifest: maps + helmtest.Route("web"), setup: func(a *helmtest.API) { a.Deny["httproutes"] = true }, refused: []string{"web"}, reviewed: []string{"team-a/configmaps/one", "team-a/httproutes/web"}},
+		{name: "a Namespace is authorized inside itself", manifest: namespace, reviewed: []string{"shop/namespaces/shop"}},
+		{name: "no answer is no refusal", manifest: maps, setup: func(a *helmtest.API) { a.FailReviews = true }, reviewed: []string{"team-a/configmaps/one"}},
+		{name: "an unknown kind isn't reviewed", manifest: helmtest.Route("web"), setup: func(a *helmtest.API) { a.WithoutRoutes = true }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			api := helmtest.New(t, tt.manifest)
-			api.OnReview = func(h http.Header) {
+			var reviewed []string
+			api.OnReview = func(h http.Header, attrs *authv1.ResourceAttributes) {
 				if got := h.Get("Impersonate-User"); got != helmtest.User {
-					t.Errorf("delete access reviewed as %q, want the caller", got)
+					t.Errorf("reviewed as %q, want the caller", got)
 				}
+				reviewed = append(reviewed, attrs.Namespace+"/"+attrs.Resource+"/"+attrs.Name)
 			}
 			if tt.setup != nil {
 				tt.setup(api)
 			}
-			got := previewAsCaller(t)
-			if refNames(got.CannotDelete) != tt.denied || refNames(got.UnknownKind) != tt.unknown || refNames(got.Unchecked) != tt.unchecked {
-				t.Errorf("cannotDelete=%s unknownKind=%s unchecked=%s", refNames(got.CannotDelete), refNames(got.UnknownKind), refNames(got.Unchecked))
+			Initialize(nil)
+			t.Cleanup(ResetTestClient)
+			preview, err := GetClient(t.Context()).UninstallPreviewAsUser(t.Context(), helmtest.Namespace, helmtest.Release, &auth.User{Username: helmtest.User})
+			if err != nil {
+				t.Fatal(err)
 			}
-			if api.Reviews() != tt.reviews {
-				t.Errorf("%d reviews, want %d", api.Reviews(), tt.reviews)
+			var refused []string
+			for _, r := range preview.Refused {
+				refused = append(refused, r.Name)
+			}
+			slices.Sort(reviewed)
+			if !slices.Equal(refused, tt.refused) || !slices.Equal(reviewed, tt.reviewed) {
+				t.Errorf("refused %v, want %v; reviewed %v, want %v", refused, tt.refused, reviewed, tt.reviewed)
 			}
 		})
 	}
-
-	t.Run("reviews are capped", func(t *testing.T) {
-		api := helmtest.New(t, many)
-		api.Deny["configmaps"] = true
-		got := previewAsCaller(t)
-		if api.Reviews() != maxUninstallAccessReviews || len(got.CannotDelete) != maxUninstallAccessReviews-1 || len(got.Unchecked) != 6 {
-			t.Fatalf("%d reviews, %d denied, %d unchecked", api.Reviews(), len(got.CannotDelete), len(got.Unchecked))
-		}
-	})
 }
 
-func previewAsCaller(t *testing.T) *MCPUninstallPreview {
-	t.Helper()
-	Initialize(nil)
-	t.Cleanup(ResetTestClient)
-	got, err := GetClient(t.Context()).UninstallPreviewAsUser(t.Context(), helmtest.Namespace, helmtest.Release, &auth.User{Username: helmtest.User})
-	if err != nil {
-		t.Fatal(err)
+// Without the release's Secrets a caller can't see what the release holds, so
+// neither can an error.
+func TestUninstallTellsNothingAboutAnUnreadableRelease(t *testing.T) {
+	api := helmtest.New(t, helmtest.ConfigMap("private-settings")+helmtest.Route("private-web"))
+	api.DenySecrets = true
+	code, body := uninstallOverREST(t)
+	if message := fmt.Sprint(body); code != http.StatusForbidden || strings.Contains(message, "private-") || body["error_code"] != nil {
+		t.Errorf("%d %v", code, body)
 	}
-	return got
+	if deleted := api.Deleted(); len(deleted) > 0 {
+		t.Errorf("deleted %v", deleted)
+	}
 }

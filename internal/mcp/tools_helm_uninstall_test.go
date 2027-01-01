@@ -29,7 +29,7 @@ func TestManageHelmUninstallWithADeniedResource(t *testing.T) {
 	}
 	preview := decodeToolResult(t, result)
 	message := preview["message"].(string)
-	if preview["cannotDeleteCount"] != float64(1) || preview["cannotDelete"].([]any)[0].(map[string]any)["name"] != "web" || !strings.HasPrefix(message, "WARNING: this caller may not delete 1 of the 3 resources") {
+	if !strings.HasPrefix(message, "WARNING: this uninstall can't finish. This caller may not delete HTTPRoute team-a/web;") {
 		t.Fatalf("the preview must lead with the denied resource: %v", preview)
 	}
 	if len(api.Deleted()) != 0 {
@@ -67,37 +67,27 @@ func TestManageHelmUninstallWithADeniedResource(t *testing.T) {
 	}
 }
 
-func TestUninstallAccessSummary(t *testing.T) {
-	refs := func(names ...string) []helm.ResourceRef {
-		out := []helm.ResourceRef{}
-		for _, name := range names {
-			out = append(out, helm.ResourceRef{Kind: "ConfigMap", Name: name})
-		}
-		return out
+func TestUninstallWarningSaysWhoRefuses(t *testing.T) {
+	if got := uninstallWarning(nil); got != "" {
+		t.Errorf("no refusal must claim nothing, got %q", got)
 	}
-	for _, tt := range []struct {
-		name    string
-		preview helm.MCPUninstallPreview
-		want    []string
-		not     string
-	}{
-		{"nothing to delete", helm.MCPUninstallPreview{}, nil, "permission"},
-		{"nothing missing", helm.MCPUninstallPreview{Delete: refs("a")}, []string{"No missing delete permission", "weren't checked"}, "WARNING"},
-		{"unchecked", helm.MCPUninstallPreview{Delete: refs("a", "b"), Unchecked: refs("b")}, []string{"1 of the 2 resources couldn't be checked"}, "No missing"},
-		{"unreadable documents", helm.MCPUninstallPreview{Delete: refs("a"), ParseErrors: 2}, []string{"2 documents in the release's manifest couldn't be read"}, "No missing"},
-		{"denied and unchecked", helm.MCPUninstallPreview{Delete: refs("a", "b"), CannotDelete: refs("a"), Unchecked: refs("b")}, []string{"still try to delete the others", "1 of the 2 resources couldn't be checked"}, "would delete"},
-		{"everything denied", helm.MCPUninstallPreview{Delete: refs("a"), CannotDelete: refs("a")}, []string{"may not delete 1 of the 1"}, "try to delete the others"},
-		{"unknown kind deletes nothing", helm.MCPUninstallPreview{Delete: refs("a", "b"), UnknownKind: refs("a"), CannotDelete: refs("b")}, []string{"fails without deleting any resource", "can't finish"}, "try to delete the others"},
-	} {
-		got := uninstallAccessSummary(&tt.preview)
-		for _, want := range tt.want {
-			if !strings.Contains(got, want) {
-				t.Errorf("%s: missing %q in %q", tt.name, want, got)
-			}
-		}
-		if strings.Contains(got, tt.not) {
-			t.Errorf("%s: unexpected %q in %q", tt.name, tt.not, got)
-		}
+	role := helm.RefusedDelete{ResourceRef: helm.ResourceRef{Kind: "ClusterRole", Name: "web"}, ByRadar: true}
+	got := uninstallWarning([]helm.RefusedDelete{role})
+	if !strings.Contains(got, "Radar isn't allowed to delete ClusterRole web") || strings.Contains(got, "This caller") {
+		t.Errorf("Radar's own limit blamed on the caller: %q", got)
+	}
+}
+
+func TestManageHelmTellsNothingAboutAnUnreadableRelease(t *testing.T) {
+	api := helmtest.New(t, helmtest.ConfigMap("private-settings")+helmtest.Route("private-web"))
+	api.DenySecrets = true
+	api.Deny["httproutes"] = true
+	helm.Initialize(nil)
+	t.Cleanup(helm.ResetTestClient)
+	ctx := auth.ContextWithUser(t.Context(), &auth.User{Username: helmtest.User})
+	result, _, err := handleManageHelm(ctx, nil, manageHelmInput{Action: "uninstall", Namespace: helmtest.Namespace, Name: helmtest.Release})
+	if err == nil || strings.Contains(err.Error(), "private-") {
+		t.Errorf("result %v, error %v", result, err)
 	}
 }
 

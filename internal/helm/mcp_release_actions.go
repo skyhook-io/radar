@@ -232,15 +232,9 @@ type MCPUninstallPreview struct {
 	HistoryOnly bool
 	Delete      []ResourceRef
 	Kept        []ResourceRef
-	// CannotDelete, UnknownKind and Unchecked are the parts of Delete that
-	// would or might stop the uninstall: the caller may not delete them,
-	// Helm can't find their kind and version in the cluster (it then deletes
-	// none of the release's resources), or the check got no answer.
-	CannotDelete []ResourceRef
-	UnknownKind  []ResourceRef
-	Unchecked    []ResourceRef
-	Hooks        []MCPHookPreview
-	ParseErrors  int
+	Refused     []RefusedDelete
+	Hooks       []MCPHookPreview
+	ParseErrors int
 }
 
 // MCPHookPreview is a hook an action runs, with its effective delete policies
@@ -267,7 +261,7 @@ func (c *Client) UninstallPreviewAsUser(ctx context.Context, namespace, name str
 	if err != nil {
 		return nil, err
 	}
-	preview.checkUninstallAccess(ctx, cfg)
+	preview.Refused = refusedDeletes(ctx, cfg, preview.Delete)
 	return preview, nil
 }
 

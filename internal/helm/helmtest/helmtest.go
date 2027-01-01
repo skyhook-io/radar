@@ -39,24 +39,23 @@ type API struct {
 	secrets typedcorev1.SecretInterface
 	// Deny refuses deleting "<resource>" or "<resource>/<name>".
 	Deny map[string]bool
-	// Allow overrides Deny for "<resource>/<name>", as a Role's resourceNames do.
-	Allow map[string]bool
 	// Break answers deleting "<resource>/<name>" with a 500 and this message.
 	Break map[string]string
+	// DenySecrets hides Helm's release Secrets, and so the release, from the caller.
+	DenySecrets bool
 	// FailReviews makes every delete access review error.
 	FailReviews bool
-	// OnReview sees the headers of every delete access review.
-	OnReview func(http.Header)
+	// OnReview sees every delete access review.
+	OnReview func(http.Header, *authv1.ResourceAttributes)
 	// WithoutRoutes drops the HTTPRoute kind, as if its CRD was removed.
 	WithoutRoutes bool
 	deleted       []string
-	reviews       int
 }
 
 // New connects Radar to a fake cluster holding one release with manifest.
 func New(t *testing.T, manifest string, hooks ...*release.Hook) *API {
 	t.Helper()
-	a := &API{t: t, secrets: fake.NewClientset().CoreV1().Secrets(Namespace), Deny: map[string]bool{}, Allow: map[string]bool{}, Break: map[string]string{}}
+	a := &API{t: t, secrets: fake.NewClientset().CoreV1().Secrets(Namespace), Deny: map[string]bool{}, Break: map[string]string{}}
 	rel := release.Mock(&release.MockReleaseOptions{Name: Release, Namespace: Namespace, Version: 1, Status: release.StatusDeployed})
 	rel.Manifest, rel.Hooks = manifest, hooks
 	if err := driver.NewSecrets(a.secrets).Create("sh.helm.release.v1."+Release+".v1", rel); err != nil {
@@ -96,17 +95,7 @@ func (a *API) Deleted() []string {
 	return slices.Sorted(slices.Values(a.deleted))
 }
 
-// Reviews counts the delete access reviews answered so far.
-func (a *API) Reviews() int {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.reviews
-}
-
 func (a *API) refuses(resource, name string) bool {
-	if a.Allow[resource+"/"+name] {
-		return false
-	}
 	return a.Deny[resource] || a.Deny[resource+"/"+name]
 }
 
@@ -159,9 +148,8 @@ func (a *API) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		attrs := review.Spec.ResourceAttributes
 		if attrs != nil && attrs.Verb == "delete" {
-			a.reviews++
 			if a.OnReview != nil {
-				a.OnReview(r.Header)
+				a.OnReview(r.Header, attrs)
 			}
 			if a.FailReviews {
 				fail(http.StatusInternalServerError, metav1.StatusReasonInternalError, "authorizer unavailable", nil)
@@ -177,6 +165,10 @@ func (a *API) serve(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	name := parts[len(parts)-1]
 	if strings.Contains(r.URL.Path, "/namespaces/"+Namespace+"/secrets") {
+		if a.DenySecrets {
+			fail(http.StatusForbidden, metav1.StatusReasonForbidden, fmt.Sprintf("secrets is forbidden: User %q cannot %s resource \"secrets\" in API group \"\" in the namespace %q", User, strings.ToLower(r.Method), Namespace), nil)
+			return
+		}
 		a.serveSecret(r, name, write, fail)
 		return
 	}
