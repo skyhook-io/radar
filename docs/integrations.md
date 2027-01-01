@@ -135,6 +135,9 @@ A Deployment target is normally scaled to zero between analyses while its primar
 continues serving. Generated primary resources appear through existing ownership
 in Related Resources; Radar does not manufacture primary links from naming guesses.
 DaemonSet targets are parked using a node selector rather than zero replicas.
+The `<name>-canary` Service is then empty on purpose, so it is not an Issue or a Checks
+finding. The warning stays during a release, when a failed promotion left the traffic on the
+canary (`status.canaryWeight` above 0), and while Radar can't read the Canary.
 
 **Issues:** collected Canaries in the caller-visible namespace scope with `status.phase=Failed` produce a warning
 for the last recorded rollout. The onset comes from the matching failed `Promoted` condition’s last-transition

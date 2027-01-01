@@ -1916,6 +1916,12 @@ reports `serviceSummary.selectedPods.total: 0` and
 `serviceSummary.daemonSetHasNoMatchingNodes: true` instead of the `no_selected_pods` warning,
 and a reachability trace or `diagnose` reports `svc:daemonset-no-nodes` on the Service.
 
+The same goes for the `<name>-canary` Service of a Flagger Canary between releases, while
+Flagger keeps its target Deployment at 0 and sends it no traffic. Resource context then sets
+`serviceSummary.flaggerCanaryAtRest: true`, and a trace or `diagnose` still reports
+`svc:scaled-to-zero`. The warning stays during a release, and while Radar can't read the
+Canary.
+
 Radar raises a `service_mixed_backends` warning, never critical, and resource
 context adds the `mixed_backends` warning with the same sentence in
 `serviceSummary.mixedBackends`, only when the workloads that receive traffic don't

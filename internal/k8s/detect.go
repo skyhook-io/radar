@@ -1376,7 +1376,9 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 		message := selectorMessage(svc.Spec.Selector)
 		fingerprint := ""
 		zero, noneMatch, rolloutLookup := scanBackingWorkloads(cache, svc)
-		if zero {
+		if zero && ServiceOfRestingFlaggerCanary(cache, svc) {
+			return nil
+		} else if zero {
 			reason = ScaledToZeroReason
 			message = "selector matches a workload (Deployment/StatefulSet/Rollout) intentionally scaled to 0 replicas"
 			fingerprint = ScaledToZeroFingerprint
