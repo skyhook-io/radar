@@ -28,10 +28,6 @@ func TestManageHelmUninstallWithADeniedResource(t *testing.T) {
 		t.Fatal(err)
 	}
 	preview := decodeToolResult(t, result)
-	message := preview["message"].(string)
-	if !strings.HasPrefix(message, "WARNING: this uninstall can't finish. This caller may not delete HTTPRoute team-a/web;") {
-		t.Fatalf("the preview must lead with the denied resource: %v", preview)
-	}
 	if len(api.Deleted()) != 0 {
 		t.Fatalf("the preview deleted %v", api.Deleted())
 	}
@@ -64,17 +60,6 @@ func TestManageHelmUninstallWithADeniedResource(t *testing.T) {
 	// The error says this tool won't retry; keep it true.
 	if _, _, err := handleManageHelm(ctx, nil, manageHelmInput{Action: "uninstall", Namespace: helmtest.Namespace, Name: helmtest.Release}); err == nil || !strings.Contains(err.Error(), "release is uninstalling") {
 		t.Errorf("retry: %v", err)
-	}
-}
-
-func TestUninstallWarningSaysWhoRefuses(t *testing.T) {
-	if got := uninstallWarning(nil); got != "" {
-		t.Errorf("no refusal must claim nothing, got %q", got)
-	}
-	role := helm.RefusedDelete{ResourceRef: helm.ResourceRef{Kind: "ClusterRole", Name: "web"}, ByRadar: true}
-	got := uninstallWarning([]helm.RefusedDelete{role})
-	if !strings.Contains(got, "Radar isn't allowed to delete ClusterRole web") || strings.Contains(got, "This caller") {
-		t.Errorf("Radar's own limit blamed on the caller: %q", got)
 	}
 }
 

@@ -7812,19 +7812,22 @@ export function useHelmUninstall() {
       name: string;
       isErrorShownInline?: () => boolean;
     }) => {
-      const response = await apiFetch(
-        `${getApiBase()}/helm/releases/${namespace}/${name}`,
-        {
-          method: "DELETE",
-        },
-      );
-      if (!response.ok) {
-        const error = await readErrorBody(response);
-        const failure = new Error(error.error || `HTTP ${response.status}`);
-        if (isErrorShownInline?.()) markShownInline(failure);
-        throw failure;
+      try {
+        const response = await apiFetch(
+          `${getApiBase()}/helm/releases/${namespace}/${name}`,
+          {
+            method: "DELETE",
+          },
+        );
+        if (!response.ok) {
+          const error = await readErrorBody(response);
+          throw new Error(error.error || `HTTP ${response.status}`);
+        }
+        return await response.json();
+      } catch (error) {
+        if (error instanceof Error && isErrorShownInline?.()) markShownInline(error);
+        throw error;
       }
-      return response.json();
     },
     meta: {
       errorMessage: "Uninstall failed",

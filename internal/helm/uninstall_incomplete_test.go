@@ -16,7 +16,6 @@ import (
 	"github.com/skyhook-io/radar/internal/helm/helmtest"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"helm.sh/helm/v3/pkg/release"
-	authv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -52,14 +51,14 @@ func TestUninstallOverRESTReportsWhatHelmHides(t *testing.T) {
 			name:    "one refused",
 			setup:   func(a *helmtest.API) { a.Deny["httproutes"] = true },
 			status:  http.StatusForbidden,
-			want:    []string{"Helm couldn't delete 1 of the 3 resources it tried. The other 2 are deleted or being deleted", `cannot delete resource "httproutes"`, "still in Helm's list"},
+			want:    []string{"Helm couldn't delete 1 of the 3 resources it tried. The other 2 are deleted or being deleted", `cannot delete resource "httproutes"`, "Helm still has the release and its history"},
 			deleted: []string{"configmaps/flags", "configmaps/settings"},
 		},
 		{
 			name:   "all refused",
 			setup:  func(a *helmtest.API) { a.Deny["httproutes"], a.Deny["configmaps"] = true, true },
 			status: http.StatusForbidden,
-			want:   []string{"Helm couldn't delete 3 of the 3 resources it tried. The release is still", `"flags" is forbidden`, `"settings" is forbidden`, `"web" is forbidden`},
+			want:   []string{"Helm couldn't delete 3 of the 3 resources it tried. Helm still has the release", `"flags" is forbidden`, `"settings" is forbidden`, `"web" is forbidden`},
 		},
 		{
 			name: "refused and failed",
@@ -81,6 +80,11 @@ func TestUninstallOverRESTReportsWhatHelmHides(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			api := helmtest.New(t, manifest)
 			tt.setup(api)
+			api.OnRequest = func(r *http.Request) {
+				if got := r.Header.Get("Impersonate-User"); got != helmtest.User {
+					t.Errorf("%s %s as %q, want the caller", r.Method, r.URL.Path, got)
+				}
+			}
 			code, body := uninstallOverREST(t)
 			message, _ := body["error"].(string)
 			if code != tt.status || body["error_code"] != "uninstall_incomplete" {
@@ -183,51 +187,6 @@ func TestRefusedHelmWriteNamesTheResource(t *testing.T) {
 	writeHelmForbidden(rec, "apply Helm values", errors.New(`upgrade failed: services "web" is forbidden: User "dev" cannot patch resource "services"`))
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "insufficient permissions to apply Helm values") || !strings.Contains(rec.Body.String(), `cannot patch resource`) {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestUninstallPreviewReportsOnlyNamedRefusals(t *testing.T) {
-	maps := helmtest.ConfigMap("one") + helmtest.ConfigMap("two")
-	namespace := strings.ReplaceAll(helmtest.ConfigMap("shop"), "kind: ConfigMap", "kind: Namespace")
-	for _, tt := range []struct {
-		name, manifest string
-		setup          func(*helmtest.API)
-		refused        []string
-		reviewed       []string
-	}{
-		{name: "one review per kind", manifest: maps, reviewed: []string{"team-a/configmaps/one"}},
-		{name: "a kind refused", manifest: maps + helmtest.Route("web"), setup: func(a *helmtest.API) { a.Deny["httproutes"] = true }, refused: []string{"web"}, reviewed: []string{"team-a/configmaps/one", "team-a/httproutes/web"}},
-		{name: "a Namespace is authorized inside itself", manifest: namespace, reviewed: []string{"shop/namespaces/shop"}},
-		{name: "no answer is no refusal", manifest: maps, setup: func(a *helmtest.API) { a.FailReviews = true }, reviewed: []string{"team-a/configmaps/one"}},
-		{name: "an unknown kind isn't reviewed", manifest: helmtest.Route("web"), setup: func(a *helmtest.API) { a.WithoutRoutes = true }},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			api := helmtest.New(t, tt.manifest)
-			var reviewed []string
-			api.OnReview = func(h http.Header, attrs *authv1.ResourceAttributes) {
-				if got := h.Get("Impersonate-User"); got != helmtest.User {
-					t.Errorf("reviewed as %q, want the caller", got)
-				}
-				reviewed = append(reviewed, attrs.Namespace+"/"+attrs.Resource+"/"+attrs.Name)
-			}
-			if tt.setup != nil {
-				tt.setup(api)
-			}
-			Initialize(nil)
-			t.Cleanup(ResetTestClient)
-			preview, err := GetClient(t.Context()).UninstallPreviewAsUser(t.Context(), helmtest.Namespace, helmtest.Release, &auth.User{Username: helmtest.User})
-			if err != nil {
-				t.Fatal(err)
-			}
-			var refused []string
-			for _, r := range preview.Refused {
-				refused = append(refused, r.Name)
-			}
-			slices.Sort(reviewed)
-			if !slices.Equal(refused, tt.refused) || !slices.Equal(reviewed, tt.reviewed) {
-				t.Errorf("refused %v, want %v; reviewed %v, want %v", refused, tt.refused, reviewed, tt.reviewed)
-			}
-		})
 	}
 }
 

@@ -43,10 +43,8 @@ type API struct {
 	Break map[string]string
 	// DenySecrets hides Helm's release Secrets, and so the release, from the caller.
 	DenySecrets bool
-	// FailReviews makes every delete access review error.
-	FailReviews bool
-	// OnReview sees every delete access review.
-	OnReview func(http.Header, *authv1.ResourceAttributes)
+	// OnRequest sees every read or write of a Secret and every delete.
+	OnRequest func(*http.Request)
 	// WithoutRoutes drops the HTTPRoute kind, as if its CRD was removed.
 	WithoutRoutes bool
 	deleted       []string
@@ -130,7 +128,7 @@ func (a *API) serve(w http.ResponseWriter, r *http.Request) {
 		write(list)
 		return
 	case "/api/v1":
-		write(metav1.APIResourceList{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "APIResourceList"}, GroupVersion: "v1", APIResources: []metav1.APIResource{{Name: "configmaps", Kind: "ConfigMap", Namespaced: true, Verbs: verbs}, {Name: "namespaces", Kind: "Namespace", Verbs: verbs}}})
+		write(metav1.APIResourceList{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "APIResourceList"}, GroupVersion: "v1", APIResources: []metav1.APIResource{{Name: "configmaps", Kind: "ConfigMap", Namespaced: true, Verbs: verbs}}})
 		return
 	case "/apis/" + group + "/v1":
 		if a.WithoutRoutes {
@@ -146,24 +144,15 @@ func (a *API) serve(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&review); err != nil {
 			a.t.Error(err)
 		}
-		attrs := review.Spec.ResourceAttributes
-		if attrs != nil && attrs.Verb == "delete" {
-			if a.OnReview != nil {
-				a.OnReview(r.Header, attrs)
-			}
-			if a.FailReviews {
-				fail(http.StatusInternalServerError, metav1.StatusReasonInternalError, "authorizer unavailable", nil)
-				return
-			}
-			review.Status.Allowed = !a.refuses(attrs.Resource, attrs.Name)
-		} else {
-			review.Status.Allowed = true
-		}
+		review.Status.Allowed = true
 		write(review)
 		return
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	name := parts[len(parts)-1]
+	if a.OnRequest != nil {
+		a.OnRequest(r)
+	}
 	if strings.Contains(r.URL.Path, "/namespaces/"+Namespace+"/secrets") {
 		if a.DenySecrets {
 			fail(http.StatusForbidden, metav1.StatusReasonForbidden, fmt.Sprintf("secrets is forbidden: User %q cannot %s resource \"secrets\" in API group \"\" in the namespace %q", User, strings.ToLower(r.Method), Namespace), nil)

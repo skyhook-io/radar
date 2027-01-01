@@ -894,6 +894,7 @@ function FullHelmRelease({ release, isOpen, onClose, onNavigateToResource }: Pic
         confirmLabel="Uninstall"
         variant="danger"
         isLoading={uninstallMutation.isPending}
+        className="flex max-h-[85vh] max-w-md flex-col"
       >
         {uninstallMutation.error && (
           <AlertBanner variant="error" title="Uninstall failed" message={<span className="whitespace-pre-line break-words">{uninstallMutation.error.message}</span>} />

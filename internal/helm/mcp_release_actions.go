@@ -232,7 +232,6 @@ type MCPUninstallPreview struct {
 	HistoryOnly bool
 	Delete      []ResourceRef
 	Kept        []ResourceRef
-	Refused     []RefusedDelete
 	Hooks       []MCPHookPreview
 	ParseErrors int
 }
@@ -257,12 +256,7 @@ func (c *Client) UninstallPreviewAsUser(ctx context.Context, namespace, name str
 	if err != nil {
 		return nil, err
 	}
-	preview, err := uninstallPreviewFor(c.conn, rel)
-	if err != nil {
-		return nil, err
-	}
-	preview.Refused = refusedDeletes(ctx, cfg, preview.Delete)
-	return preview, nil
+	return uninstallPreviewFor(c.conn, rel)
 }
 
 func uninstallPreviewFor(conn *k8s.Connection, rel *release.Release) (*MCPUninstallPreview, error) {

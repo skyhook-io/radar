@@ -10,11 +10,15 @@ import { isShownInline } from './httpErrors'
 afterEach(() => vi.unstubAllGlobals())
 
 it.each([
-  { where: 'in the open dialog', dialogOpen: true },
-  { where: 'as a toast once the dialog is gone', dialogOpen: false },
-])('shows why an uninstall stopped partway $where and refreshes the release', async ({ dialogOpen }) => {
-  const reason = "1 of 3 resources couldn't be deleted."
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: reason, error_code: 'uninstall_incomplete' }), { status: 403 })))
+  { failure: 'refusal', where: 'in the open dialog', dialogOpen: true },
+  { failure: 'refusal', where: 'as a toast once the dialog is gone', dialogOpen: false },
+  { failure: 'lost connection', where: 'in the open dialog', dialogOpen: true },
+])('shows a $failure $where and refreshes the release', async ({ failure: kind, dialogOpen }) => {
+  const reason = "Helm couldn't delete 1 of the 3 resources it tried."
+  vi.stubGlobal('fetch', vi.fn(async () => {
+    if (kind === 'lost connection') throw new Error(reason)
+    return new Response(JSON.stringify({ error: reason, error_code: 'uninstall_incomplete' }), { status: 403 })
+  }))
   const client = makeDefaultQueryClient()
   client.setQueryData(['helm-releases'], [])
   client.setQueryData(['helm-release', 'team-a', 'demo'], {})

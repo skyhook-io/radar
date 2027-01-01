@@ -1,7 +1,6 @@
 package helm
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,16 +12,9 @@ import (
 
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/kube"
-	authv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/client-go/kubernetes"
 
-	"golang.org/x/sync/errgroup"
-
-	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
@@ -95,12 +87,12 @@ func (e *UninstallIncompleteError) status() int {
 func (e *UninstallIncompleteError) browserMessage() string {
 	reasons := redaction.RedactKnownSecrets(e.reasons("\n"))
 	if e.Requested == 0 {
-		return "Helm stopped before deleting any of the release's resources, though its pre-delete hooks may have run. The release is still in Helm's list.\n\n" +
+		return "Helm stopped before deleting any of the release's resources, though its pre-delete hooks may have run. Helm still has the release and its history.\n\n" +
 			"Reason:\n" + reasons + "\n\nFix this, then uninstall again."
 	}
-	state := "The release is still in Helm's list."
+	state := "Helm still has the release and its history."
 	if others := e.Requested - len(e.Failures); others > 0 {
-		state = fmt.Sprintf("The other %d are deleted or being deleted, and the release is still in Helm's list.", others)
+		state = fmt.Sprintf("The other %d are deleted or being deleted, and Helm still has the release and its history.", others)
 	}
 	next := "Fix this, then uninstall again. If permission is missing, someone who has it can run the uninstall."
 	if !e.Refused() {
@@ -179,79 +171,6 @@ func runUninstall(cfg *action.Configuration, name string) error {
 		return &UninstallIncompleteError{Requested: deleter.requested, Failures: hidden}
 	}
 	return err
-}
-
-// RefusedDelete is a resource an uninstall would fail to delete.
-type RefusedDelete struct {
-	ResourceRef
-	// ByRadar means Radar's own limits refuse it, whatever the caller may do.
-	ByRadar bool
-}
-
-// refusedDeletes asks Kubernetes, as the caller, about one resource of each
-// kind and namespace. It reports only refusals of the resource it names: one it
-// doesn't report may still fail to delete.
-func refusedDeletes(ctx context.Context, cfg *action.Configuration, resources []ResourceRef) []RefusedDelete {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	restConfig, err := cfg.RESTClientGetter.ToRESTConfig()
-	if err != nil {
-		return nil
-	}
-	restConfig.QPS, restConfig.Burst = 50, 50
-	client, err := kubernetes.NewForConfig(restConfig)
-	if err != nil {
-		return nil
-	}
-	mapper, err := cfg.RESTClientGetter.ToRESTMapper()
-	if err != nil {
-		return nil
-	}
-	var refused []RefusedDelete
-	var mu sync.Mutex
-	var group errgroup.Group
-	group.SetLimit(8)
-	type sample struct{ kind, apiVersion, namespace string }
-	seen := map[sample]bool{}
-	for _, ref := range resources {
-		key := sample{ref.Kind, ref.APIVersion, ref.Namespace}
-		if seen[key] || ctx.Err() != nil {
-			continue
-		}
-		seen[key] = true
-		gvk := schema.FromAPIVersionAndKind(ref.APIVersion, ref.Kind)
-		mapping, err := meta.ToRESTMapperWithContext(mapper).RESTMappingWithContext(ctx, gvk.GroupKind(), gvk.Version)
-		if err != nil {
-			continue
-		}
-		attributes := &authv1.ResourceAttributes{Verb: "delete", Group: mapping.Resource.Group, Version: mapping.Resource.Version, Resource: mapping.Resource.Resource, Name: ref.Name}
-		switch {
-		case mapping.Scope.Name() == meta.RESTScopeNameNamespace:
-			attributes.Namespace = ref.Namespace
-		case attributes.Group == "" && attributes.Resource == "namespaces":
-			// Kubernetes authorizes a request for a Namespace inside it.
-			attributes.Namespace = ref.Name
-		}
-		group.Go(func() error {
-			review, err := client.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authv1.SelfSubjectAccessReview{Spec: authv1.SelfSubjectAccessReviewSpec{ResourceAttributes: attributes}}, metav1.CreateOptions{})
-			if err != nil {
-				return nil
-			}
-			reason := k8s.ReviewStatusReason(review.Status)
-			if reason == "" || reason == k8s.ReasonCheckFailed {
-				return nil
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			refused = append(refused, RefusedDelete{ResourceRef: ref, ByRadar: reason != k8s.ReasonUserDenied})
-			return nil
-		})
-	}
-	_ = group.Wait()
-	slices.SortFunc(refused, func(a, b RefusedDelete) int {
-		return strings.Compare(resourceRefKey(a.ResourceRef), resourceRefKey(b.ResourceRef))
-	})
-	return refused
 }
 
 // writeUninstallError answers a failed uninstall. The code tells an incomplete
