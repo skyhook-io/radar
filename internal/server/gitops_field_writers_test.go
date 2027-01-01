@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -91,5 +92,26 @@ func TestFieldWritersRefusesSecrets(t *testing.T) {
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("%s: status = %d", kind, w.Code)
 		}
+	}
+}
+
+func TestFieldWritersStayInsideTheNamespacePin(t *testing.T) {
+	seedCNPGWorkspace(t, cnpgWorkspaceTestKinds)
+	k8s.ForceNamespaceScope = true
+	k8s.SetFallbackNamespace("team")
+	t.Cleanup(func() {
+		k8s.ForceNamespaceScope = false
+		k8s.SetFallbackNamespace("")
+	})
+	r := httptest.NewRequest(http.MethodGet, "/?group=postgresql.cnpg.io", nil)
+	route := chi.NewRouteContext()
+	route.URLParams.Add("kind", "Cluster")
+	route.URLParams.Add("namespace", "elsewhere")
+	route.URLParams.Add("name", "db")
+	r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, route))
+	w := httptest.NewRecorder()
+	(&Server{}).handleGitOpsFieldWriters(w, r)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "outside Radar's --namespace-scope pin") {
+		t.Fatalf("response = %d %s", w.Code, w.Body.String())
 	}
 }

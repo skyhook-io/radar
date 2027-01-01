@@ -114,6 +114,10 @@ func (s *Server) handleGitOpsFieldWriters(w http.ResponseWriter, r *http.Request
 		s.writeError(w, http.StatusBadRequest, "field writers are not read for Secrets")
 		return
 	}
+	if failure := outsideNamespacePin(conn, namespace); failure != nil {
+		s.writeReadFailure(w, kind, failure, nil)
+		return
+	}
 	dyn := s.getDynamicClientForRequest(r)
 	if dyn == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "kubernetes client not available")
