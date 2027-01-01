@@ -204,6 +204,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
   const activeReleaseRef = useRef(releaseKey)
   const { allowed: canHelmWrite, reason: helmActReason } = useCanHelmAct(helmNamespace)
   const canChooseSource = canHelmWrite && sourceFeature.support === 'supported'
+  const chooseSourceReason = canHelmWrite && sourceFeature.support === 'unsupported' ? 'Choosing it here needs a newer Radar on this cluster.' : helmActReason
 
   const { data: releaseDetail, isLoading, error: releaseError, refetch: refetchRelease } = useHelmRelease(
     helmNamespace,
@@ -641,7 +642,8 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
               </span>
               </Tooltip>
             ) : upgradeInfo?.error ? (
-              managedOutsideHelm ? null : (releaseDetail?.managedByFlux || releaseDetail?.managedByFluxHelmRelease) ? (
+              // Until the release loads, who manages its source isn't known.
+              !releaseDetail || managedOutsideHelm ? null : (releaseDetail?.managedByFlux || releaseDetail?.managedByFluxHelmRelease) ? (
                 // Keep source changes with Flux even when its controller link is hidden.
                 <Tooltip content={releaseDetail?.managedByFluxHelmRelease
                   ? "Chart source is managed by Flux. Track upgrades from its HelmRelease in the GitOps view."
@@ -651,14 +653,14 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
                 </span>
                 </Tooltip>
               ) : upgradeSourceIssue && (!canChooseSource || !isUpgradeSourceIssueActionable(upgradeSourceIssue)) ? (
-                <Tooltip content={getUpgradeSourceIssueTooltip(upgradeSourceIssue, canChooseSource, helmActReason)}>
+                <Tooltip content={getUpgradeSourceIssueTooltip(upgradeSourceIssue, canChooseSource, chooseSourceReason)}>
                 <span className="badge bg-theme-hover/50 text-theme-text-secondary">
                   <Link2 className="w-3 h-3" />
                   {getUpgradeSourceIssueLabel(upgradeSourceIssue, canChooseSource)}
                 </span>
                 </Tooltip>
               ) : upgradeSourceIssue ? (
-                <Tooltip content={getUpgradeSourceIssueTooltip(upgradeSourceIssue, canChooseSource, helmActReason)}>
+                <Tooltip content={getUpgradeSourceIssueTooltip(upgradeSourceIssue, canChooseSource, chooseSourceReason)}>
                 <button
                   type="button"
                   onClick={() => setShowTrackSource(true)}

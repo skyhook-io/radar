@@ -108,6 +108,7 @@ const drawer = vi.hoisted(() => ({
   target: 7 as number | undefined,
   stuck: false,
   error: null as Error | null,
+  loaded: true,
   rollback: vi.fn(),
   sourceSupport: 'supported',
   upgrade: { updateAvailable: true, latestVersion: '3.4.5' } as Record<string, unknown>,
@@ -120,7 +121,7 @@ vi.mock('../../api/client', async (importOriginal) => ({
   useCanHelmAct: () => ({ allowed: drawer.allowed }),
   useHelmRelease: () => ({
     error: drawer.error,
-    data: {
+    data: !drawer.loaded ? undefined : {
       name: 'web', namespace: 'apps', revision: 9, status: drawer.stuck ? 'pending-upgrade' : 'failed', history: [], resources: [],
       lastOperation: drawer.stuck
         ? { kind: 'pending', status: 'stuck_pending', pendingStatus: 'pending-upgrade', revision: 9, message: 'Pending' }
@@ -207,6 +208,15 @@ describe('chart source badge', () => {
       act(() => badge.click())
       expect(document.body.textContent).toContain('chart source dialog')
     })
+  })
+
+  it('waits for the release, which says whether something else manages its source', () => {
+    drawer.loaded = false
+    try {
+      show(true, (badge) => expect(badge).toBeUndefined())
+    } finally {
+      drawer.loaded = true
+    }
   })
 
   it('offers no picker on a Radar that can’t set a source', () => {
