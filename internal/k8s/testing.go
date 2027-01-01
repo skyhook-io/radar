@@ -32,7 +32,7 @@ func copyTestConnectionLocked() *Connection {
 	}
 	c := installedConnectionLocked(installedConn.Load().Config(), &clients)
 	c.discovery.Store(installedConn.Load().Discovery())
-	c.dynamicSyncPollInterval = testSyncPollInterval
+	c.dynamicFastSync = true
 	// Partial fixture updates supply another dependency of the same cluster.
 	if prev := Current(); prev != nil {
 		c.cache.Store(prev.cacheState())
@@ -155,6 +155,7 @@ func InitTestPromotedSyncingCache(client kubernetes.Interface, syncTimeout, defe
 		Client:              client,
 		ResourceTypes:       allTestResourceTypes(),
 		DeferredTypes:       map[string]bool{},
+		FastSyncForTests:    true,
 		PatienceWindow:      20 * time.Millisecond,
 		MinimalSet:          map[string]bool{"services": true},
 		SyncTimeout:         syncTimeout,
@@ -239,7 +240,7 @@ func initTestResourceCache(client kubernetes.Interface, scopes map[string]k8scor
 		},
 		OnObservedChange: observedChangeHandler(client, secretWriteTimes.observeChange, workloadImageSetters.observeChange, cronJobScheduleObservations.observeChange, cache.notifyObservedChanges),
 		Clock:            testWatchClock,
-		SyncPollInterval: testSyncPollInterval,
+		FastSyncForTests: true,
 	}
 
 	core, err := k8score.NewResourceCache(cfg)
@@ -256,13 +257,11 @@ func initTestResourceCache(client kubernetes.Interface, scopes map[string]k8scor
 	return nil
 }
 
-// InitTestResourceCacheFromConfig installs a cache built from cfg, with fast sync
-// polling unless cfg sets its own, and does not wait for it to sync, for tests whose informers must stay loading
+// InitTestResourceCacheFromConfig installs a cache built from cfg with FastSyncForTests
+// on. It does not wait for the sync, for tests whose informers must stay loading
 // (a namespace that never answers, a deadline that has to fire).
 func InitTestResourceCacheFromConfig(cfg k8score.CacheConfig) error {
-	if cfg.SyncPollInterval == 0 {
-		cfg.SyncPollInterval = testSyncPollInterval
-	}
+	cfg.FastSyncForTests = true
 	state := testCacheState()
 	core, err := k8score.NewResourceCache(cfg)
 	if err != nil {
@@ -288,9 +287,6 @@ func (s *connectionCache) installTestCache(cache *ResourceCache, complete bool) 
 
 // testWatchClock dates the test caches' watch boundaries; nil is time.Now.
 var testWatchClock func() time.Time
-
-// testSyncPollInterval is how often the test caches look whether they have synced.
-const testSyncPollInterval = 10 * time.Millisecond
 
 // SetTestWatchClock makes the test caches built after it date their watch
 // boundaries (InformerWatchedSince) with clock, so a test whose timeline
@@ -332,17 +328,18 @@ func waitForInformerStatuses(rc *ResourceCache) {
 // list and its watch, but not deletions, so a test that deletes an object right
 // after the cache syncs waits for this first. It counts any watch the client has
 // opened on resource, so the client must be new to this cache and the kind read
-// by one informer. Best-effort, like waitForInformerStatuses.
-func WaitForTestWatch(client interface{ Actions() []clienttesting.Action }, resource string) {
+// by one informer. Reports false when no watch opened in time.
+func WaitForTestWatch(client interface{ Actions() []clienttesting.Action }, resource string) bool {
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		for _, action := range client.Actions() {
 			if action.Matches("watch", resource) {
-				return
+				return true
 			}
 		}
 		time.Sleep(time.Millisecond)
 	}
+	return false
 }
 
 // informersCaughtUp reports whether every informer has its watch boundary

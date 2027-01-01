@@ -212,11 +212,13 @@ type CacheConfig struct {
 	// doesn't trap the caller forever. Zero means wait indefinitely.
 	SyncTimeout time.Duration
 
-	// SyncPollInterval is how often waits look whether informers have synced.
-	// Zero is client-go's 100ms. Tests shorten it, because a fake client's list
-	// takes a millisecond; a test that then reads what handlers produce must wait
-	// for the handlers.
-	SyncPollInterval time.Duration
+	// FastSyncForTests makes waits look every 10ms whether informers have synced,
+	// instead of client-go's 100ms, because a fake client's list takes a
+	// millisecond. Don't set it outside tests: the cache can then count as synced
+	// while handlers are still on the first list, whose objects are treated as new,
+	// SuppressInitialAdds included. A test that reads what handlers produce must
+	// wait for them.
+	FastSyncForTests bool
 
 	// PatienceWindow is the soft deadline after which the cache returns as
 	// soon as MinimalSet (below) is fully synced. Critical informers not in
@@ -353,8 +355,8 @@ type DynamicResourceObservation struct {
 // All application-specific behavior is injected via callbacks — the cache
 // itself has no imports of any internal/ package.
 type DynamicCacheConfig struct {
-	// SyncPollInterval is CacheConfig.SyncPollInterval for the dynamic cache.
-	SyncPollInterval time.Duration
+	// FastSyncForTests is CacheConfig.FastSyncForTests for the dynamic cache.
+	FastSyncForTests bool
 
 	// RequiredWatchKinds are collection dependencies that must be retried even
 	// without readers after StartWatchReconciler. They bypass the small-CRD

@@ -109,7 +109,7 @@ func newTestRunningCodeCache(t *testing.T, objects ...runtime.Object) *ResourceC
 	t.Helper()
 	client := fake.NewClientset(objects...)
 	core, err := k8score.NewResourceCache(k8score.CacheConfig{
-		SyncPollInterval: testSyncPollInterval,
+		FastSyncForTests: true,
 		Client:           client,
 		ResourceScopes: map[string]k8score.ResourceScope{
 			"deployments":  {Enabled: true},
@@ -1440,7 +1440,7 @@ func TestRunningCodeTracker_PodReplicaSetRace(t *testing.T) {
 
 	client := fake.NewClientset(rs1)
 	core, err := k8score.NewResourceCache(k8score.CacheConfig{
-		SyncPollInterval: testSyncPollInterval,
+		FastSyncForTests: true,
 		Client:           client,
 		ResourceScopes: map[string]k8score.ResourceScope{
 			"deployments": {Enabled: true},
@@ -1769,7 +1769,7 @@ func TestRunningCodeTracker_PendingPodDrainedOnTickWithoutRSEvent(t *testing.T) 
 
 	client := fake.NewClientset()
 	core, err := k8score.NewResourceCache(k8score.CacheConfig{
-		SyncPollInterval: testSyncPollInterval,
+		FastSyncForTests: true,
 		Client:           client,
 		ResourceScopes: map[string]k8score.ResourceScope{
 			"deployments": {Enabled: true},
@@ -2418,7 +2418,7 @@ func TestRunningCodeTracker_UnwatchedReplicaSetsDoNotStashOrSpin(t *testing.T) {
 			binding := timeline.CaptureStore()
 
 			core, err := k8score.NewResourceCache(k8score.CacheConfig{
-				SyncPollInterval: testSyncPollInterval,
+				FastSyncForTests: true,
 				Client:           fake.NewSimpleClientset(),
 				ResourceScopes:   tc.scopes,
 			})
@@ -2488,7 +2488,7 @@ func TestRunningCodeTracker_RescansCachedPodsAfterReplicaSetSyncBeyondPendingCap
 	client := fake.NewSimpleClientset(pod1, pod2, rs1, rs2)
 	// Start cache with replicasets delayed so pods sync before replicasets, simulating Phase 1 -> Phase 2.
 	core, err := k8score.NewResourceCache(k8score.CacheConfig{
-		SyncPollInterval: testSyncPollInterval,
+		FastSyncForTests: true,
 		Client:           client,
 		ResourceScopes: map[string]k8score.ResourceScope{
 			"deployments": {Enabled: true},
@@ -2623,7 +2623,7 @@ func TestRunningCodeTracker_NoRollbackOnMixedArchScaleDown(t *testing.T) {
 		Status:     corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{OperatingSystem: "linux", Architecture: "arm64"}},
 	}
 	core, err := k8score.NewResourceCache(k8score.CacheConfig{
-		SyncPollInterval: testSyncPollInterval,
+		FastSyncForTests: true,
 		Client:           fake.NewClientset(rs, nodeAmd, nodeArm),
 		ResourceScopes: map[string]k8score.ResourceScope{
 			"deployments": {Enabled: true},
@@ -2832,7 +2832,7 @@ func TestRunningCodeTracker_NoExtraChangeOnMixedArchRolloutOrReschedule(t *testi
 			Status:     corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{OperatingSystem: "linux", Architecture: "arm64"}},
 		}
 		core, err := k8score.NewResourceCache(k8score.CacheConfig{
-			SyncPollInterval: testSyncPollInterval,
+			FastSyncForTests: true,
 			Client:           fake.NewClientset(rs, nodeAmd, nodeArm),
 			ResourceScopes: map[string]k8score.ResourceScope{
 				"deployments": {Enabled: true},
@@ -2938,7 +2938,7 @@ func TestRunningCodeTracker_RescanSkipsPodTerminatedBeforeLock(t *testing.T) {
 	pod := testDeploymentPod("default", "api-1", "pod-1", "api-rs1", "rs-1", "api", "ghcr.io/acme/api:v1", "docker-pullable://"+digestA, true)
 	client := fake.NewClientset(rs, pod)
 	core, err := k8score.NewResourceCache(k8score.CacheConfig{
-		SyncPollInterval: testSyncPollInterval,
+		FastSyncForTests: true,
 		Client:           client,
 		ResourceScopes: map[string]k8score.ResourceScope{
 			"deployments": {Enabled: true},

@@ -955,7 +955,7 @@ func NewResourceCache(cfg CacheConfig) (*ResourceCache, error) {
 				}
 				emitProgress(useMinimalSet && patienceElapsed && minimalReady())
 			default:
-				time.Sleep(syncInterval(cfg.SyncPollInterval))
+				time.Sleep(syncInterval(cfg.FastSyncForTests))
 			}
 			if timedOut {
 				break
@@ -1129,7 +1129,7 @@ func NewResourceCache(cfg CacheConfig) (*ResourceCache, error) {
 					stdlog.Printf("Deferred sync progress: %d/%d synced (%.0fs elapsed) — pending: %s",
 						len(synced), len(synced)+len(pendingParts), time.Since(deferredStart).Seconds(), strings.Join(pendingParts, ", "))
 				default:
-					time.Sleep(syncInterval(cfg.SyncPollInterval))
+					time.Sleep(syncInterval(cfg.FastSyncForTests))
 				}
 
 				if timedOut {
@@ -1171,7 +1171,7 @@ func NewResourceCache(cfg CacheConfig) (*ResourceCache, error) {
 	if len(backgroundSyncFuncs) > 0 {
 		go func() {
 			bgStart := time.Now()
-			if waitForSync(cfg.SyncPollInterval, stopCh, backgroundSyncFuncs...) {
+			if waitForSync(cfg.FastSyncForTests, stopCh, backgroundSyncFuncs...) {
 				rc.deferredMu.Lock()
 				for _, k := range backgroundKeys {
 					rc.deferredSynced[k] = true

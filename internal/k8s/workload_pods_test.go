@@ -47,7 +47,7 @@ func ownedPod(namespace, name string, owner *metav1.OwnerReference, podLabels ma
 func newOwnershipCache(t *testing.T, types map[string]bool, objects ...runtime.Object) *ResourceCache {
 	t.Helper()
 	core, err := k8score.NewResourceCache(k8score.CacheConfig{
-		SyncPollInterval: testSyncPollInterval,
+		FastSyncForTests: true,
 		Client:           fake.NewClientset(objects...),
 		ResourceTypes:    types,
 		DeferredTypes:    map[string]bool{},
@@ -153,7 +153,7 @@ func newScopedOwnershipCache(t *testing.T, scopes map[string]k8score.ResourceSco
 		}
 	}
 	core, err := k8score.NewResourceCache(k8score.CacheConfig{
-		SyncPollInterval: testSyncPollInterval,
+		FastSyncForTests: true,
 		Client:           fake.NewClientset(objects...),
 		ResourceTypes:    types,
 		DeferredTypes:    map[string]bool{},
@@ -439,7 +439,7 @@ func TestWorkloadPodsForUIDUsesOnlyReadyCache(t *testing.T) {
 	owner := metav1.OwnerReference{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "rs", UID: rs.UID, Controller: &controller}
 	root := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "fleet", UID: "root-uid"}}
 	client := fake.NewClientset(root, rs, ownedPod("shop", "current", &owner, nil))
-	core, err := k8score.NewResourceCache(k8score.CacheConfig{SyncPollInterval: testSyncPollInterval, Client: client, ResourceTypes: map[string]bool{k8score.Pods: true, k8score.ReplicaSets: true, k8score.Deployments: true}, DeferredTypes: map[string]bool{}})
+	core, err := k8score.NewResourceCache(k8score.CacheConfig{FastSyncForTests: true, Client: client, ResourceTypes: map[string]bool{k8score.Pods: true, k8score.ReplicaSets: true, k8score.Deployments: true}, DeferredTypes: map[string]bool{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,7 +486,7 @@ func TestWorkloadPodsRequiresAnObservedCurrentRoot(t *testing.T) {
 	})
 	t.Run("warming", func(t *testing.T) {
 		core, err := k8score.NewResourceCache(k8score.CacheConfig{
-			SyncPollInterval: testSyncPollInterval,
+			FastSyncForTests: true,
 			Client:           fake.NewClientset(root, pod),
 			ResourceTypes:    map[string]bool{k8score.Pods: true, k8score.StatefulSets: true},
 			DeferredTypes:    map[string]bool{k8score.StatefulSets: true},

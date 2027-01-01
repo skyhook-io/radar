@@ -40,7 +40,9 @@ func cnpgFollowTarget(t *testing.T, client kubernetes.Interface, pod *corev1.Pod
 		t.Fatal(err)
 	}
 	t.Cleanup(core.Stop)
-	k8s.WaitForTestWatch(inventory, "pods")
+	if !k8s.WaitForTestWatch(inventory, "pods") {
+		t.Fatal("the watch on pods never opened")
+	}
 	reader := &Reader{Clients: ReadClients{Typed: client}, Observations: Observations{
 		DynamicList: func(context.Context, *k8s.ResourceCache, string, string, string) ([]*unstructured.Unstructured, error) {
 			return []*unstructured.Unstructured{cluster}, nil
@@ -480,11 +482,17 @@ func TestCNPGLogsFollowQueuedOldLinesDoNotClearReplacementNotice(t *testing.T) {
 	}
 	pod := cnpgFollowPod("old")
 	target, inventory := cnpgFollowTarget(t, client, pod)
-	// Until the Pod is being replaced, rediscovery must not hold up the follow
-	// loop, which also delivers the line the test waits for first.
-	var replacing, held atomic.Bool
+	replacement := pod.DeepCopy()
+	replacement.UID = "new"
+	replacement.Labels["cnpg.io/instanceRole"] = "replica"
+	// The follow loop also delivers the first line, so rediscovery holds it only
+	// after that. Replacing the Pod here keeps any other rediscovery from seeing it.
+	var firstLineSeen, held atomic.Bool
 	target.reader.Observations.DynamicList = func(ctx context.Context, _ *k8s.ResourceCache, _, _, _ string) ([]*unstructured.Unstructured, error) {
-		if replacing.Load() && held.CompareAndSwap(false, true) {
+		if firstLineSeen.Load() && held.CompareAndSwap(false, true) {
+			if _, err := inventory.CoreV1().Pods(pod.Namespace).Update(ctx, replacement, metav1.UpdateOptions{}); err != nil {
+				return nil, err
+			}
 			for ctx.Err() == nil {
 				if current, err := target.cache.Pods().Pods(pod.Namespace).Get(pod.Name); err == nil && current.UID == "new" {
 					break
@@ -510,13 +518,7 @@ func TestCNPGLogsFollowQueuedOldLinesDoNotClearReplacementNotice(t *testing.T) {
 		}
 	})
 	waitCNPGLogEvent(t, events, func(event cnpgLogEvent) bool { return event.kind == "log" })
-	replacement := pod.DeepCopy()
-	replacement.UID = "new"
-	replacement.Labels["cnpg.io/instanceRole"] = "replica"
-	replacing.Store(true)
-	if _, err := inventory.CoreV1().Pods(pod.Namespace).Update(context.Background(), replacement, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	firstLineSeen.Store(true)
 	seenNotice, oldAfterNotice := false, false
 	last := waitCNPGLogEvent(t, events, func(event cnpgLogEvent) bool {
 		if event.kind == "notice" {

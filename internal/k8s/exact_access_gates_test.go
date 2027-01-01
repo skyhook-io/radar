@@ -19,6 +19,12 @@ func TestExactAccessGates(t *testing.T) {
 		}
 		return out
 	}
+	withGet := func(resources []APIResource) []APIResource {
+		for i := range resources {
+			resources[i].Verbs = []string{"get", "list", "watch"}
+		}
+		return resources
+	}
 	join := func(parts ...[]APIResource) (out []APIResource) {
 		for _, part := range parts {
 			out = append(out, part...)
@@ -166,10 +172,10 @@ func TestExactAccessGates(t *testing.T) {
 		},
 		{
 			name: "Kueue beside another Workload", resolve: KueueWorkloadGVR, group: "kueue.x-k8s.io",
-			served: join(
+			served: withGet(join(
 				served("kueue.x-k8s.io", "v1beta2", map[string]string{"Workload": "workloads", "LocalQueue": "localqueues"}),
 				served("example.com", "v1", map[string]string{"Workload": "workloads"}),
-			),
+			)),
 			reads: []read{
 				{"workloads", "kueue.x-k8s.io", "workloads"},
 				{"Workload", "kueue.x-k8s.io", "workloads"},
@@ -181,7 +187,7 @@ func TestExactAccessGates(t *testing.T) {
 		},
 		{
 			name: "Kueue alone", resolve: KueueWorkloadGVR, group: "kueue.x-k8s.io",
-			served: served("kueue.x-k8s.io", "v1beta2", map[string]string{"Workload": "workloads"}),
+			served: withGet(served("kueue.x-k8s.io", "v1beta2", map[string]string{"Workload": "workloads"})),
 			reads: []read{
 				{"workloads", "", "workloads"},
 				{"Workload", "", "workloads"},
