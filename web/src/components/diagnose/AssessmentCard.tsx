@@ -1435,7 +1435,7 @@ export function AllClearCard({
             data-health-flag={flag.status}
             className="rounded-md border border-amber-500/40 bg-amber-500/5 px-2.5 py-2 text-xs text-theme-text-primary"
           >
-            <div className="flex items-center gap-1.5 font-semibold text-amber-500">
+            <div className="flex items-center gap-1.5 font-semibold text-warning-text">
               <AlertTriangle className="h-3.5 w-3.5" aria-hidden />
               {healthFlagSentence(flag)}
             </div>
@@ -1487,7 +1487,7 @@ export function AllClearCard({
           <div
             className={`flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide ${
               unexplainedConflict || explained || coverageLimited
-                ? "text-amber-500"
+                ? "text-warning-text"
                 : "text-emerald-500"
             }`}
           >

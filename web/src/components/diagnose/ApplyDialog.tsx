@@ -238,10 +238,10 @@ export function ApplyOutcomeCard({
     ? "text-emerald-500"
     : failed
       ? "text-red-400"
-      : "text-amber-400";
+      : "text-warning-text";
   const buttonClass = confirmed
     ? "border-emerald-500/40 text-emerald-500 hover:bg-emerald-500/10"
-    : "border-amber-500/40 text-amber-400 hover:bg-amber-500/10";
+    : "border-amber-500/40 text-warning-text hover:bg-amber-500/10";
   const provenance = confirmed
     ? error
       ? "Radar confirmed the change — the agent report is incomplete"
@@ -269,7 +269,7 @@ export function ApplyOutcomeCard({
           {detail || fallbackDetail}
         </AIMarkdown>
         {!confirmed && !failed && (
-          <div className="mt-2 flex items-start gap-1.5 text-xs font-medium text-amber-300">
+          <div className="mt-2 flex items-start gap-1.5 text-xs font-medium text-warning-text">
             <RefreshCw className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <span>
               Check the current state before trying to apply this change again.

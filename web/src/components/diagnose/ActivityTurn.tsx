@@ -1075,7 +1075,7 @@ function PayloadBlock({
         )}
       </pre>
       {truncated && (
-        <div className="mt-0.5 text-[10px] text-amber-500">
+        <div className="mt-0.5 text-[10px] text-warning-text">
           Capped at 32 KB — partial output.
         </div>
       )}
@@ -1152,7 +1152,7 @@ function ToolResultDialog({
             {title}
           </div>
           {truncated && (
-            <div className="text-[11px] text-amber-500">
+            <div className="text-[11px] text-warning-text">
               Capped at 32 KB — partial output.
             </div>
           )}

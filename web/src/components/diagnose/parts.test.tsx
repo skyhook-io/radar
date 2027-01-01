@@ -1143,7 +1143,7 @@ describe("ResultCard conclusion states", () => {
     expect(html).toContain("Evidence coverage is limited.");
     expect(html).not.toContain("Some evidence could not be summarized");
     expect(html).toContain("border-amber-500/30");
-    expect(html).toContain("text-amber-500");
+    expect(html).toContain("text-warning-text");
     expect(html).not.toContain("border-emerald-500/30");
     expect(html).not.toContain("text-emerald-500");
     expect(html).not.toContain(">No active problems found</div>");
