@@ -101,6 +101,11 @@ describe('Home All resources note', () => {
   for (const [name, kinds, data, noted] of [
     ['only built-in kinds Radar never counts have no count', [...builtIn, widget], { counts: { ConfigMap: 5, 'example.com/Widget': 0 } }, false],
     ['only a custom kind that can’t be watched has no count', [...builtIn, metrics], { counts: { ConfigMap: 5 } }, false],
+    ['only a custom kind that can’t be listed has no count', [...builtIn, kind('example.com', 'Hook', true, ['create', 'watch'])], { counts: { ConfigMap: 5 } }, false],
+    ['a custom kind whose verbs are empty has no count', [...builtIn, kind('example.com', 'Widget', true, [])], { counts: { ConfigMap: 5 } }, true],
+    ['a custom kind whose verbs are missing has no count', [...builtIn, { ...widget, verbs: null }], { counts: { ConfigMap: 5 } }, true],
+    ['a custom resource is unavailable', [...builtIn, widget], { counts: { ConfigMap: 5 }, unavailable: ['example.com/Widget'] }, true],
+    ['a custom resource is partly counted', [...builtIn, widget], { counts: { ConfigMap: 5, 'example.com/Widget': 2 }, coverage: { 'example.com/Widget': { status: 'partial', gaps: [] } } }, true],
     ['a custom kind that can’t be watched is refused', [...builtIn, metrics], { counts: { ConfigMap: 5 }, forbidden: ['metrics.k8s.io/PodMetrics'] }, true],
     ['a custom resource has no count yet', [...builtIn, widget], { counts: { ConfigMap: 5 } }, true],
     ['a kind discovery missed is unavailable', builtIn, { counts: { ConfigMap: 5 }, unavailable: ['LimitRange'] }, true],

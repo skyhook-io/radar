@@ -288,7 +288,7 @@ export function AllResourcesCard({ namespaces, apiResources, onNavigate }: {
   onNavigate: () => void
 }) {
   const { data: counts } = useResourceCounts(namespaces)
-  const listable = (apiResources ?? []).filter((r) => r.verbs.includes('list'))
+  const listable = (apiResources ?? []).filter((r) => r.verbs?.includes('list'))
   const key = (r: APIResource) => (r.group ? `${r.group}/${r.kind}` : r.kind)
   const count = (r: APIResource) => counts?.counts[key(r)]
   // A kind counted in only part of the scope makes its group's total a floor.
@@ -313,10 +313,12 @@ export function AllResourcesCard({ namespaces, apiResources, onNavigate }: {
   const customInUse = custom.filter((r) => (count(r) ?? 0) > 0).length
   rows.push({ name: `Custom resources · ${customInUse} kinds`, ...sum(custom) })
   // Radar sends nothing for kinds it never counts: some built-in ones, and
-  // custom ones that can't be watched. Any other custom kind hasn't loaded.
+  // custom ones that can't be both listed and watched. Any other custom kind
+  // hasn't loaded, nor is one whose verbs are missing known to be uncountable.
+  const countable = (r: APIResource) => !r.verbs?.length || (r.verbs.includes('list') && r.verbs.includes('watch'))
   const uncounted = unavailable.size > 0 || [...forbidden].some((k) => !ownGap(k)) ||
     Object.entries(counts?.coverage ?? {}).some(([k, c]) => !ownGap(k) && lowerBound(c)) ||
-    listable.some((r) => r.isCrd && r.verbs.includes('watch') && count(r) === undefined)
+    (apiResources ?? []).some((r) => r.isCrd && countable(r) && count(r) === undefined)
   return (
     <HomeCard title="All resources" art="resources" tone="info" status={apiResources ? `${listable.length} kinds installed` : undefined} onNavigate={onNavigate}>
       <div className="space-y-1">
