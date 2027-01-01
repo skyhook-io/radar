@@ -32,6 +32,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 let root: Root
 let element: HTMLDivElement
 let anchorClicks: number
+let encodable: string[]
 const image = new Blob(['img'], { type: 'image/webp' })
 
 beforeEach(() => {
@@ -40,6 +41,10 @@ beforeEach(() => {
   graphDom.current = document.createElement('div')
   root = createRoot(element)
   anchorClicks = 0
+  encodable = ['image/png', 'image/webp']
+  // Like a browser: a type it can't encode comes back as PNG, without an error.
+  vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation((type = 'image/png') =>
+    `data:${encodable.includes(type) ? type : 'image/png'};base64,`)
   captureFlowImage.mockReset()
   captureFlowImage.mockResolvedValue(image)
   vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:test'), revokeObjectURL: vi.fn() }))
@@ -166,6 +171,21 @@ describe('formats', () => {
     await open({ describeNode })
     expect(formatButton('image/svg+xml')).toBeDefined()
     expect(formatButton('application/vnd.jgraph.mxfile')).toBeDefined()
+  })
+
+  it('exports PNG and leaves out WebP when the browser cannot encode it', async () => {
+    encodable = ['image/png']
+    const png = new Blob(['img'], { type: 'image/png' })
+    captureFlowImage.mockResolvedValue(png)
+    const onDownloadBlob = vi.fn()
+    await open({ describeNode, onDownloadBlob })
+
+    expect(formatButton('image/webp')).toBeUndefined()
+    expect(formatButton('image/png')?.getAttribute('aria-pressed')).toBe('true')
+
+    await click([...document.querySelectorAll('button')].find((b) => b.textContent === 'Export'))
+    expect(captureFlowImage).toHaveBeenCalledWith(expect.objectContaining({ format: 'image/png' }))
+    expect(onDownloadBlob).toHaveBeenCalledWith(png, expect.stringMatching(/^topology-.*\.png$/))
   })
 
   it('hides image quality for vector formats and the background option for draw.io', async () => {

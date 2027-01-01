@@ -10,6 +10,7 @@ import { triggerBlobDownload } from '../../utils/download'
 import { formatBytes } from '../../utils/format'
 import {
   captureFlowImage,
+  encodableImageFormats,
   graphExportSize,
   isDarkColor,
   isGraphImageFormat,
@@ -102,10 +103,12 @@ export function GraphExportButton({ defaultFilename, title, onExportingChange, o
   const [transparent, setTransparent] = useState(false)
   const [scale, setScale] = useState(2)
   const [captureMode, setCaptureMode] = useState<GraphCaptureMode>('full')
-  const [format, setFormat] = useState<GraphExportFormat>('image/webp')
+  const [pickedFormat, setPickedFormat] = useState<GraphExportFormat | null>(null)
   const container = useStore((s) => s.domNode)
   const { getNodes, getNodesBounds, getEdges, getInternalNode, getViewport } = useReactFlow()
-  const formats: readonly GraphExportFormat[] = describeNode ? [...GRAPH_IMAGE_FORMATS, ...GRAPH_VECTOR_FORMATS] : GRAPH_IMAGE_FORMATS
+  const imageFormats = useMemo(() => showDialog ? encodableImageFormats() : GRAPH_IMAGE_FORMATS, [showDialog])
+  const formats: readonly GraphExportFormat[] = describeNode ? [...imageFormats, ...GRAPH_VECTOR_FORMATS] : imageFormats
+  const format = pickedFormat ?? formats[0]
   const isImage = isGraphImageFormat(format)
   const hasVisibleArea = format !== 'application/vnd.jgraph.mxfile'
   // The picked mode is kept while draw.io is selected, so switching back restores it.
@@ -294,7 +297,7 @@ export function GraphExportButton({ defaultFilename, title, onExportingChange, o
             {formats.map(f => (
               <button
                 key={f}
-                onClick={() => setFormat(f)}
+                onClick={() => setPickedFormat(f)}
                 aria-pressed={format === f}
                 className={`flex-1 px-1.5 py-1.5 text-xs rounded transition-colors ${format === f ? 'btn-brand' : 'bg-theme-base text-theme-text-secondary hover:text-theme-text-primary border border-theme-border'}`}
               >
