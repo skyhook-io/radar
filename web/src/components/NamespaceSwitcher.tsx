@@ -1,6 +1,7 @@
 import { forwardRef } from 'react'
 import { NamespacePicker, type NamespacePickerHandle } from '@skyhook-io/k8s-ui'
 import { useAuthMe, useCapabilities, useNamespaceScope, useSetActiveNamespace } from '../api/client'
+import { usePinnedScopes } from '../hooks/usePinnedScopes'
 
 export type NamespaceSwitcherHandle = NamespacePickerHandle
 
@@ -26,6 +27,11 @@ export const NamespaceSwitcher = forwardRef<NamespaceSwitcherHandle, NamespaceSw
 ) {
   const { data: scope, isLoading } = useNamespaceScope()
   const setActive = useSetActiveNamespace()
+  const { pinnedNamespacesFor, toggleNamespace } = usePinnedScopes()
+  // Namespace pins belong to one cluster context. Older servers that omit
+  // the context leave pin controls off rather than mixing clusters' pins.
+  const pinContext = scope?.context
+  const pinnedNamespaces = pinContext ? pinnedNamespacesFor(pinContext) : undefined
 
   const { data: capabilities } = useCapabilities()
   const { data: authMe } = useAuthMe()
@@ -58,6 +64,12 @@ export const NamespaceSwitcher = forwardRef<NamespaceSwitcherHandle, NamespaceSw
       variant={variant}
       label={label}
       limitedListHelp={limitedListHelp}
+      pinnedNamespaces={pinnedNamespaces}
+      onTogglePinned={
+        pinContext
+          ? (namespace) => toggleNamespace(pinContext, namespace)
+          : undefined
+      }
     />
   )
 })

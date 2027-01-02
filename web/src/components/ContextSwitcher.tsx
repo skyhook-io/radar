@@ -9,6 +9,7 @@ import { useContextSwitchFlow } from './useContextSwitchFlow'
 import { useContextSwitch } from '../context/ContextSwitchContext'
 import { useConnection } from '../context/ConnectionContext'
 import { parseContextForSwitcher, visibleContextQualifier, type ParsedContextName } from '../utils/context-name'
+import { usePinnedScopes } from '../hooks/usePinnedScopes'
 
 interface ContextSwitcherProps {
   className?: string
@@ -37,6 +38,8 @@ export const ContextSwitcher = forwardRef<ContextSwitcherHandle, ContextSwitcher
   const stopped = connection.errorType === 'switch-stopped'
   const switchFlow = useContextSwitchFlow()
   const settingsBlocked = connection.errorType === 'settings'
+  const { pinnedContexts, toggleContext } = usePinnedScopes()
+  const pinnedContextsSet = useMemo(() => new Set(pinnedContexts), [pinnedContexts])
 
   // Parse contexts and decide whether to render group headers (multi-account only).
   // hasMultipleSources gates the kubeconfig-source chip — only useful when 2+
@@ -92,9 +95,10 @@ export const ContextSwitcher = forwardRef<ContextSwitcherHandle, ContextSwitcher
         badge: p.region || undefined,
         sourceLabel: hasMultipleSources ? p.context.source : undefined,
         group: { key: groupKey, label: groupLabel },
+        pinned: pinnedContextsSet.has(p.context.name),
       }
     })
-  }, [parsedById, hasMultipleAccounts, hasMultipleSources])
+  }, [parsedById, hasMultipleAccounts, hasMultipleSources, pinnedContextsSet])
 
   const handleSelect = (item: ClusterSwitcherItem) => {
     const parsed = parsedById.get(item.id)
@@ -147,6 +151,7 @@ export const ContextSwitcher = forwardRef<ContextSwitcherHandle, ContextSwitcher
         currentSourceLabel={currentSourceLabel}
         items={items}
         onSelect={handleSelect}
+        onTogglePinned={(item) => toggleContext(item.id)}
         loading={switchFlow.isPending}
         disabled={settingsBlocked || contextsLoading || !capabilities || capabilities.configManagement === 'operator'}
         searchable={items.length > 1}

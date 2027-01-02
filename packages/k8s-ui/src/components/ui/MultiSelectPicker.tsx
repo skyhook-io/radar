@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import type { ReactNode } from 'react'
 import { Search, X } from 'lucide-react'
+import { PinButton } from './PinButton'
 
 export interface MultiSelectPickerProps {
   /** Full option list. The host sorts/orders it; the picker filters by search only. */
@@ -39,6 +40,10 @@ export interface MultiSelectPickerProps {
   clearAllAriaLabel?: string
   /** Trailing per-item content (e.g. a "kubeconfig" tag). */
   renderItemMeta?: (item: string) => ReactNode
+  /** Rows the host has pinned; shows a filled pin toggle. */
+  pinnedItems?: ReadonlySet<string>
+  /** Called when a row's pin toggle is pressed. Omit to hide pin controls. */
+  onTogglePinned?: (item: string) => void
   /** Show the filter input only once the list is longer than this. Default 6. */
   searchThreshold?: number
 }
@@ -65,6 +70,8 @@ export function MultiSelectPicker({
   clearAllDisabled = false,
   clearAllAriaLabel = 'Clear selection',
   renderItemMeta,
+  pinnedItems,
+  onTogglePinned,
   searchThreshold = 6,
 }: MultiSelectPickerProps) {
   const filteredItems = useMemo(() => {
@@ -142,33 +149,44 @@ export function MultiSelectPicker({
           </li>
         )}
 
-        {filteredItems.map(item => (
-          <li key={item} className="group/row flex items-center hover:bg-theme-hover">
-            <label className="flex-1 min-w-0 flex items-center px-3 py-1.5 text-sm text-left text-theme-text-primary cursor-pointer">
-              <span className="flex items-center gap-2 min-w-0">
-                <input
-                  type="checkbox"
-                  checked={selected.has(item)}
-                  onChange={() => toggle(item)}
-                  className="shrink-0 accent-current"
+        {filteredItems.map(item => {
+          const pinned = pinnedItems?.has(item) === true
+          return (
+            <li key={item} className="group/row flex items-center hover:bg-theme-hover">
+              <label className="flex-1 min-w-0 flex items-center px-3 py-1.5 text-sm text-left text-theme-text-primary cursor-pointer">
+                <span className="flex items-center gap-2 min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={selected.has(item)}
+                    onChange={() => toggle(item)}
+                    className="shrink-0 accent-current"
+                  />
+                  <span className="truncate">{item}</span>
+                  {renderItemMeta?.(item)}
+                </span>
+              </label>
+              {onTogglePinned && (
+                <PinButton
+                  pinned={pinned}
+                  label={pinned ? `Unpin ${item} from top` : `Pin ${item} to top`}
+                  onClick={() => onTogglePinned(item)}
+                  className="mr-1"
                 />
-                <span className="truncate">{item}</span>
-                {renderItemMeta?.(item)}
-              </span>
-            </label>
-            {onSelectOnly && (
-              // Touchscreens can coexist with a hover-capable mouse.
-              <button
-                type="button"
-                onClick={() => onSelectOnly(item)}
-                aria-label={`Show only ${item}`}
-                className="shrink-0 mr-2 px-1.5 py-0.5 rounded border border-theme-border bg-theme-surface text-[11px] text-theme-text-secondary hover:bg-theme-elevated hover:text-theme-text-primary opacity-0 transition-opacity group-hover/row:opacity-100 group-has-[:focus-visible]/row:opacity-100 focus-visible:opacity-100 any-pointer-coarse:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              >
-                Only
-              </button>
-            )}
-          </li>
-        ))}
+              )}
+              {onSelectOnly && (
+                // Touchscreens can coexist with a hover-capable mouse.
+                <button
+                  type="button"
+                  onClick={() => onSelectOnly(item)}
+                  aria-label={`Show only ${item}`}
+                  className="shrink-0 mr-2 px-1.5 py-0.5 rounded border border-theme-border bg-theme-surface text-[11px] text-theme-text-secondary hover:bg-theme-elevated hover:text-theme-text-primary opacity-0 transition-opacity group-hover/row:opacity-100 group-has-[:focus-visible]/row:opacity-100 focus-visible:opacity-100 any-pointer-coarse:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  Only
+                </button>
+              )}
+            </li>
+          )
+        })}
       </ul>
 
       <div className="flex items-center justify-between px-3 py-1.5 border-t border-theme-border text-[11px] text-theme-text-tertiary">
