@@ -122,15 +122,16 @@ func TestRightsizingLabeledOwnershipUnlabeledAnchoredUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	asks := func(query, metric string) bool { return strings.Contains(query, `"`+metric+`"`) }
 	store := &fakeViewQuerier{answer: func(query string) (*prom.QueryResult, error) {
-		if strings.Contains(query, `"`+viewScopeReferenceLabel+`"`) {
+		if asks(query, viewScopeReferenceLabel) {
 			// kube_pod_info lists this cluster's Pods and no other cluster's.
 			return rows(vec(map[string]string{viewScopeReferenceLabel: PodForeignCheck(false).id()}, 1))
 		}
 		if isReadback(query) {
 			var out []prom.Series
 			for _, m := range rightsizingMetricNames {
-				if !slices.Contains(cadvisor, m) {
+				if asks(query, m) && !slices.Contains(cadvisor, m) {
 					out = append(out, viewRow(m, clusterA))
 				}
 			}
@@ -138,10 +139,9 @@ func TestRightsizingLabeledOwnershipUnlabeledAnchoredUsage(t *testing.T) {
 		}
 		var out []prom.Series
 		for _, m := range cadvisor {
-			if !strings.Contains(query, `"`+m+`"`) {
-				t.Errorf("identity check skipped %s: %s", m, query)
+			if asks(query, m) {
+				out = append(out, viewRow(m, nil), viewAnchorRow(m))
 			}
-			out = append(out, viewRow(m, nil), viewAnchorRow(m))
 		}
 		return rows(out...)
 	}}

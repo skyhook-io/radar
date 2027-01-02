@@ -130,8 +130,8 @@ func viewReferenceParts(checks []ViewMetric, ours string, span time.Duration) []
 		}
 		seen[id] = true
 		parts = append(parts,
-			viewProbePart{tag: viewScopeReferenceLabel, metric: id, expr: "count(count_over_time(" + vectorSelector(f.Reference, ours) + "[" + promSeconds(span) + "]))"},
-			viewProbePart{tag: viewScopeOtherLabel, metric: id, expr: "count(" + otherClusterObjects(f, ours, span) + ")"},
+			viewProbePart{tag: viewScopeReferenceLabel, metric: id, expr: "count(count_over_time(" + vectorSelector(f.Reference, ours) + "[" + promSeconds(span) + "]))", span: span},
+			viewProbePart{tag: viewScopeOtherLabel, metric: id, expr: "count(" + otherClusterObjects(f, ours, span) + ")", span: span},
 		)
 	}
 	return parts
@@ -212,6 +212,7 @@ func viewForeignParts(checks []ViewMetric, ours string, span time.Duration) []vi
 					"count by (" + strings.Join(byLabels, ",") + ") (count_over_time(",
 				tail:     window + "))" + strings.Join(renames, "") + ") and on(" + refKeys + ") (" + otherClusterObjects(f, ours, span) + "))",
 				matchers: append(slices.Clone(subject), sp.extra...),
+				span:     span,
 			})
 		}
 	}
