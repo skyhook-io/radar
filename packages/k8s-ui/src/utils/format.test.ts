@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { formatCompactAge, formatCPUString, formatMemoryBytes, splitCamelCase, formatMemoryString, formatRelativeAgeTime, parseCPUToNanocores, parseMemoryToBytes, parseQuantity, parseQuantityToNumber } from './format'
+import { formatBytes, formatCompactAge, formatCPUString, formatMemoryBytes, splitCamelCase, formatMemoryString, formatRelativeAgeTime, parseCPUToNanocores, parseMemoryToBytes, parseQuantity, parseQuantityToNumber } from './format'
 
 describe('formatCPUString', () => {
   it('renders exact zero as zero, not a fabricated near-zero', () => {
@@ -251,6 +251,18 @@ describe('splitCamelCase', () => {
     ['ipv4Address', 'ipv4 Address'],
   ])('%s → %s', (input, out) => {
     expect(splitCamelCase(input)).toBe(out)
+  })
+})
+
+describe('formatBytes', () => {
+  it('keeps the largest unit for sizes beyond it', () => {
+    expect(formatBytes(1024 ** 4)).toBe('1 TB')
+    expect(formatBytes(1024 ** 5)).toBe('1024 TB')
+    expect(formatBytes(3 * 1024 ** 6)).toBe('3145728 TB')
+  })
+
+  it('reads a sub-byte value as bytes', () => {
+    expect(formatBytes(0.5)).toBe('0.5 B')
   })
 })
 
