@@ -16,21 +16,30 @@ import (
 // Each field is optional — checks are skipped for nil/empty slices.
 // Callers populate this from their own cache or API client.
 type CheckInput struct {
-	ConfigReferenceEvidence  *ConfigReferenceEvidence
-	Pods                     []*corev1.Pod
-	Deployments              []*appsv1.Deployment
-	ReplicaSets              []*appsv1.ReplicaSet
-	StatefulSets             []*appsv1.StatefulSet
-	DaemonSets               []*appsv1.DaemonSet
-	Jobs                     []*batchv1.Job
-	CronJobs                 []*batchv1.CronJob
-	Services                 []*corev1.Service
-	Ingresses                []*networkingv1.Ingress
-	HorizontalPodAutoscalers []*autoscalingv2.HorizontalPodAutoscaler
-	PodDisruptionBudgets     []*policyv1.PodDisruptionBudget
-	ConfigMaps               []*corev1.ConfigMap
-	Secrets                  []*corev1.Secret
-	ServiceAccounts          []*corev1.ServiceAccount
+	ConfigReferenceEvidence *ConfigReferenceEvidence
+	Pods                    []*corev1.Pod
+	Deployments             []*appsv1.Deployment
+	ReplicaSets             []*appsv1.ReplicaSet
+	StatefulSets            []*appsv1.StatefulSet
+	DaemonSets              []*appsv1.DaemonSet
+	Jobs                    []*batchv1.Job
+	CronJobs                []*batchv1.CronJob
+	Services                []*corev1.Service
+	Ingresses               []*networkingv1.Ingress
+	NetworkPolicies         []*networkingv1.NetworkPolicy
+	// NetworkPoliciesAuthoritative is true only when NetworkPolicies is a
+	// synced, caller-readable cluster-wide inventory. Otherwise only namespaces
+	// in NetworkPolicyAuthoritativeNamespaces have complete policy coverage.
+	NetworkPoliciesAuthoritative bool
+	// NetworkPolicyAuthoritativeNamespaces marks namespaces whose NetworkPolicy
+	// inventory is complete and caller-authorized. Workloads in any other
+	// namespace are unknown coverage, not uncovered, and must be skipped.
+	NetworkPolicyAuthoritativeNamespaces map[string]bool
+	HorizontalPodAutoscalers             []*autoscalingv2.HorizontalPodAutoscaler
+	PodDisruptionBudgets                 []*policyv1.PodDisruptionBudget
+	ConfigMaps                           []*corev1.ConfigMap
+	Secrets                              []*corev1.Secret
+	ServiceAccounts                      []*corev1.ServiceAccount
 	// ServiceAccountsNamespace is non-empty when the SA inventory covers only
 	// that single namespace (namespace-scoped cache fallback). Workloads in
 	// other namespaces must not have SA-dependent checks evaluated against
