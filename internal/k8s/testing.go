@@ -144,18 +144,28 @@ func InitLoadTestResourceCache(client kubernetes.Interface) error {
 // can walk the full progressive contract: kind_sync_pending -> kind_sync_timed_out
 // -> served after a late sync. Call ResetResourceCache to clean up.
 //
+// Only the delayed kinds are promoted. With no delays it waits for services
+// alone, for a test that holds a kind back by failing its list.
+//
 // This is intended for integration tests only.
 func InitTestPromotedSyncingCache(client kubernetes.Interface, syncTimeout, deferredSyncTimeout time.Duration, syncDelays map[string]time.Duration) error {
 	state := testCacheState()
 
 	secretWriteTimes := newSecretDataManagerWriteIndex()
 	cronJobScheduleObservations := newCronJobScheduleObservationTracker()
+	minimalSet := map[string]bool{"services": true}
+	if len(syncDelays) > 0 {
+		minimalSet = allTestResourceTypes()
+		for kind := range syncDelays {
+			delete(minimalSet, kind)
+		}
+	}
 	cfg := k8score.CacheConfig{
 		Client:              client,
 		ResourceTypes:       allTestResourceTypes(),
 		DeferredTypes:       map[string]bool{},
 		PatienceWindow:      20 * time.Millisecond,
-		MinimalSet:          map[string]bool{"services": true},
+		MinimalSet:          minimalSet,
 		SyncTimeout:         syncTimeout,
 		DeferredSyncTimeout: deferredSyncTimeout,
 		// Blocking a list reactor wedges other kinds under the fake's lock.

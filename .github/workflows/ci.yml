@@ -24,9 +24,9 @@ env:
   GO_CACHE_SAVE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 # go test runs below pass -ldflags=-w: test binaries without DWARF link in
 # about a third of the time; nothing debugs them here.
-# The Backend jobs also pass -tags fastsync, so caches built in tests don't sleep
-# out production's sync interval (pkg/k8score/sync_wait_fast.go). The pkg module's
-# own tests run without it, on the timing that ships.
+# The Backend jobs also pass -tags radar_fastsync, so caches built in tests
+# don't sleep out production's sync interval (pkg/k8score/sync_wait_fast.go).
+# The pkg module's own tests run without it, on the timing that ships.
 
 jobs:
   # Decides which jobs a PR needs from every file it changes, not only those in
@@ -144,7 +144,9 @@ jobs:
         run: go mod download
 
       - name: Vet
-        run: go vet ./...
+        run: |
+          go vet ./...
+          go vet -tags radar_fastsync ./k8score
 
       # client-go panics with a diff when a test changes an object held in an
       # informer cache. Cached objects are shared (cached Pods also share
@@ -216,12 +218,12 @@ jobs:
           KUBE_CACHE_MUTATION_DETECTOR: "true"
         run: |
           pkgs=$(go list ./...)
-          go test -tags fastsync -ldflags=-w $(grep -vx 'github.com/skyhook-io/radar/internal/server' <<<"$pkgs")
+          go test -tags radar_fastsync -ldflags=-w $(grep -vx 'github.com/skyhook-io/radar/internal/server' <<<"$pkgs")
 
       - name: Evaluate PVC and CNPG PromQL in Prometheus
         env:
           RADAR_TEST_PROMTOOL_IMAGE: prom/prometheus:v3.5.0
-        run: go test -ldflags=-w ./internal/prometheus -run '^(TestPVCScopePromQL|TestCNPGDiskGrowthPromQL)$' -count=1
+        run: go test -tags radar_fastsync -ldflags=-w ./internal/prometheus -run '^(TestPVCScopePromQL|TestCNPGDiskGrowthPromQL)$' -count=1
 
       - name: Build
         run: go build -o explorer ./cmd/explorer
@@ -302,7 +304,7 @@ jobs:
       - name: Run tests
         env:
           KUBE_CACHE_MUTATION_DETECTOR: "true"
-        run: go test -tags fastsync -ldflags=-w ./internal/server
+        run: go test -tags radar_fastsync -ldflags=-w ./internal/server
 
       - name: Save Go build cache
         if: env.GO_CACHE_SAVE == 'true'

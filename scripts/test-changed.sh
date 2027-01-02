@@ -77,12 +77,13 @@ fi
   fi
   if [ -n "$pkg_pkgs" ]; then
     echo "== go (pkg module): $pkg_pkgs"
+    case " $pkg_pkgs " in *" ./k8score "*) (cd pkg && go vet -tags radar_fastsync ./k8score) ;; esac
     (cd pkg && go vet $pkg_pkgs && go test ${run_flag[@]+"${run_flag[@]}"} $pkg_pkgs)
   fi
   if [ -n "$root_pkgs" ]; then
     echo "== go: $root_pkgs"
-    go vet $root_pkgs
-    go test -tags fastsync ${run_flag[@]+"${run_flag[@]}"} $root_pkgs
+    go vet -tags radar_fastsync $root_pkgs
+    go test -tags radar_fastsync ${run_flag[@]+"${run_flag[@]}"} $root_pkgs
   fi
   if [ -n "$k8sui$web" ] || [ "$fe_config" = 1 ]; then
     echo "== tsc"

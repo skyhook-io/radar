@@ -1,4 +1,4 @@
-//go:build !fastsync
+//go:build !radar_fastsync
 
 package k8score
 
