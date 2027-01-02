@@ -124,16 +124,43 @@ func TestNormalizeMessage_SpecificPatternsWinOverLongNum(t *testing.T) {
 	}
 }
 
-// Documented, accepted debt (pre-existing, NOT introduced by longNumPattern):
-// podHashPattern's shape also matches ordinary hyphenated word pairs, so
-// same-shaped messages differing only in such a pair over-merge. Real
-// mis-grouping additionally requires identical reason and type. This test
-// pins the behavior so a future podHashPattern redesign notices it.
-func TestNormalizeMessage_KnownHyphenatedPhraseOverMerge(t *testing.T) {
-	a := normalizeMessage("error: connection-refused by peer")
-	b := normalizeMessage("error: connection-timeout by peer")
-	if a != b {
-		t.Errorf("hyphenated-phrase over-merge no longer occurs (%q vs %q) — podHashPattern changed; update this documented-debt test and audit grouping", a, b)
+// A word, a dash and 5 to 10 letters is a name, not a pod hash. Events about
+// different ConfigMaps or images must stay in different groups (#3669).
+func TestNormalizeMessage_KeepsOrdinaryHyphenatedNames(t *testing.T) {
+	distinct := [][2]string{
+		{`Error: configmap "orders-config" not found`, `Error: configmap "invoices-settings" not found`},
+		{
+			`Failed to pull image "registry.invalid/acme/orders-service:1.0"`,
+			`Failed to pull image "registry.invalid/acme/billing-service:1.0"`,
+		},
+		{"error: connection-refused by peer", "error: connection-timeout by peer"},
+	}
+	for _, p := range distinct {
+		a, b := normalizeMessage(p[0]), normalizeMessage(p[1])
+		if a == b {
+			t.Errorf("ordinary names were merged: %q and %q both -> %q", p[0], p[1], a)
+		}
+	}
+}
+
+// The hashes still collapse: a pod's own 5-character suffix, and the
+// ReplicaSet hash of 5 to 10 mixed characters in front of it.
+func TestNormalizeMessage_CollapsesPodAndReplicaSetHashes(t *testing.T) {
+	pairs := [][2]string{
+		{
+			"Back-off restarting failed container in pod orders-api-7f9c4d6b8e-x7k2p",
+			"Back-off restarting failed container in pod orders-api-7f9c4d6b8e-m4n8q",
+		},
+		{
+			"Created pod: orders-api-7f9c4d6b8e",
+			"Created pod: orders-api-6e8b3c5a7d",
+		},
+	}
+	for _, p := range pairs {
+		a, b := normalizeMessage(p[0]), normalizeMessage(p[1])
+		if a != b {
+			t.Errorf("pod hashes did not collapse:\n  %q -> %q\n  %q -> %q", p[0], a, p[1], b)
+		}
 	}
 }
 
