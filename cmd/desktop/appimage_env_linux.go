@@ -23,9 +23,9 @@ import (
 // with the C environ.
 //
 // Go keeps its own copy of the environment, taken at startup; os.Setenv and
-// os.Unsetenv write through to the C environ, C's setenv does not touch Go's
-// copy. So each variable is first set to the user's value in both, then the
-// image's value is put back in the C environ only. Every Go child, including
+// os.Unsetenv write through to the C environ, C's setenv and unsetenv do not
+// touch Go's copy. So each variable is first set to the user's value in both,
+// then the image's value is restored or unset in the C environ only. Every Go child, including
 // those started by libraries (client-go exec plugins, Helm plugins), inherits
 // Go's copy. A later os.Setenv of one of these variables overwrites the C
 // value again; nothing in Radar does that after this runs (Wails sets
@@ -53,6 +53,8 @@ func applyChildEnv(changes []desktopenv.EnvChange) {
 		}
 		if c.ImageSet {
 			cSetenv(c.Key, c.Image)
+		} else if c.ChildSet {
+			cUnsetenv(c.Key)
 		}
 	}
 }
@@ -63,6 +65,12 @@ func cSetenv(key, value string) {
 	defer C.free(unsafe.Pointer(k))
 	defer C.free(unsafe.Pointer(v))
 	C.setenv(k, v, 1)
+}
+
+func cUnsetenv(key string) {
+	k := C.CString(key)
+	defer C.free(unsafe.Pointer(k))
+	C.unsetenv(k)
 }
 
 // cGetenv reads the C environ, which is what GTK and WebKit see.

@@ -143,7 +143,7 @@ install -m 0644 "$helper_dir/injected-bundle/libwebkit2gtkinjectedbundle.so" \
 # them, so Radar can give the processes it starts (shells, auth plugins,
 # xdg-open) the environment the user launched it with (internal/desktopenv).
 # The build fails if the plugin's script assigns anything not listed.
-restore_keys="GTK_DATA_PREFIX GTK_THEME GDK_BACKEND XDG_DATA_DIRS GSETTINGS_SCHEMA_DIR GI_TYPELIB_PATH GTK_EXE_PREFIX GTK_PATH GTK_IM_MODULE_FILE GDK_PIXBUF_MODULE_FILE COLOR_SCHEME GTK_THEME_VARIANT APPIMAGE_GTK_THEME WEBKIT_INJECTED_BUNDLE_PATH GIO_MODULE_DIR"
+restore_keys="GTK_DATA_PREFIX GTK_THEME GDK_BACKEND GDK_CORE_DEVICE_EVENTS XDG_DATA_DIRS GSETTINGS_SCHEMA_DIR GI_TYPELIB_PATH GTK_EXE_PREFIX GTK_PATH GTK_IM_MODULE_FILE GDK_PIXBUF_MODULE_FILE COLOR_SCHEME GTK_THEME_VARIANT APPIMAGE_GTK_THEME WEBKIT_INJECTED_BUNDLE_PATH GIO_MODULE_DIR"
 
 cat > "$appdir/AppRun" <<'EOF'
 #!/bin/sh
@@ -166,6 +166,12 @@ done
 for script in "$APPDIR"/gtk-env/*.sh; do
   if [ -e "$script" ]; then . "$script"; fi
 done
+# Desktop sessions like Fedora KDE export GDK_CORE_DEVICE_EVENTS=1 on Wayland;
+# under the default X11 backend it disables XInput2 smooth scrolling, while
+# leaving user-chosen GDK_BACKEND configurations untouched.
+if [ -z "${RADAR_APPIMAGE_ORIG_GDK_BACKEND:-}" ] && [ "${XDG_SESSION_TYPE:-}" = wayland ]; then
+  unset GDK_CORE_DEVICE_EVENTS
+fi
 # The library's injected-bundle path stays absolute (the build machine's), so
 # point WebKit at the bundled copy; release builds honour this variable.
 export WEBKIT_INJECTED_BUNDLE_PATH="$APPDIR/usr/lib/webkit2gtk-4.1/injected-bundle/"
