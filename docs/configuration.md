@@ -760,10 +760,22 @@ sent to the discovered service.
 
 Saving replaces the affected integration on the current connection and cancels its in-flight requests and automatic port-forwards. Open views cancel affected fetches and refetch. Metrics saves also refresh cost, traffic and charts that use the metrics backend, including when Settings reports that the saved backend is unreachable.
 
-Local Prometheus discovery can fall back to port-forwarding. If access is denied,
-the error names the missing permission when available, such as `list pods` or
-`create pods/portforward`. Grant it in the Prometheus Service’s namespace, or
-configure a reachable URL. In-cluster Radar uses Service addresses instead.
+Prometheus discovery tries three routes, in order:
+
+1. The Service's address, directly.
+2. A port-forward, when Radar runs locally and automatic port-forwarding is on.
+3. The Kubernetes API server's service proxy, with the same Kubernetes credentials as
+   Radar's other API calls.
+
+The service proxy needs `create` on `services/proxy` in the Prometheus Service's
+namespace, and works without `create pods/portforward`. Radar sends PromQL queries
+through it as POST, which `create` covers. Alerting rules, metric names and metric
+metadata are GET only, so they also need `get` on `services/proxy`; without it the error
+names that permission. Radar does not add these permissions to its own RBAC.
+
+If every route fails, the error names a missing permission when available, such as
+`create pods/portforward or create services/proxy`. Grant either one in the Prometheus
+Service's namespace, or configure a reachable URL.
 
 **Use auto-discovery**, below the backend URL, stages an empty connection and
 names what saving will remove from this context: the endpoint and credentials.
@@ -1052,7 +1064,8 @@ some clusters audit or alert on.
 To stop this, start Radar with `--disable-auto-port-forward`, or set
 `"disableAutoPortForward": true` in the config file. It applies to every context for
 the whole run. Prometheus, Hubble and Argo CD discovery still try a direct
-connection to the Service. Calico, Caretta and Kubecost discovery have no direct path
+connection to the Service, and Prometheus then the Kubernetes API server's service
+proxy, which is a `services/proxy` request for each query. Calico, Caretta and Kubecost discovery have no direct path
 from your machine. An integration Radar can't reach shows as unavailable and says why.
 For metrics (which Caretta traffic also reads), Kubecost and Argo CD, save the URL
 for that cluster in Settings to use it. Hubble has no URL setting, so it needs a

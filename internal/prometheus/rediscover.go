@@ -534,7 +534,7 @@ func (t failureReportingTransport) Do(ctx context.Context, method, path string, 
 func isNoResponseError(err error) bool {
 	var httpErr *prom.HTTPError
 	var respErr *prom.ResponseError
-	return !errors.As(err, &httpErr) && !errors.As(err, &respErr)
+	return !errors.As(err, &httpErr) && !errors.As(err, &respErr) && !errors.Is(err, ErrServiceProxyForbidden)
 }
 
 // newConnectedPromClientLocked builds a prom.Client for the connected endpoint

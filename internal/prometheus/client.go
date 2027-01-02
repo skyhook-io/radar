@@ -121,11 +121,12 @@ type Client struct {
 	unsubscribe      func()
 
 	// K8s clients for discovery
-	forwards    *portforward.Manager
-	forward     *portforward.Handle
-	k8sClient   kubernetes.Interface
-	k8sConfig   *rest.Config
-	contextName string
+	forwards     *portforward.Manager
+	forward      *portforward.Handle
+	serviceProxy *serviceProxyClient // non-nil while connected through the Kubernetes service proxy
+	k8sClient    kubernetes.Interface
+	k8sConfig    *rest.Config
+	contextName  string
 
 	// inCluster records how Radar reaches the cluster, captured once at
 	// construction from the same detection the connection context reports as
@@ -276,6 +277,7 @@ func (c *Client) configureLocked(rawURL string, headers map[string]string) {
 func (c *Client) dropConnectionLocked() {
 	c.forward.Stop()
 	c.forward = nil
+	c.serviceProxy = nil
 	c.baseURL = ""
 	c.basePath = ""
 	c.prom = nil
@@ -430,6 +432,10 @@ func (c *Client) getStatus(probeRelay bool) prom.Status {
 		address = ""
 	}
 	connected := address != ""
+	shown := prom.SafeAddress(address)
+	if connected && c.serviceProxy != nil {
+		shown = c.serviceProxy.target.displayAddress()
+	}
 	gkeConnected := c.gkeActiveLocked()
 	discovering := !gkeConnected && !connected && c.flightActive && c.flightGen == c.discoveryGen
 	st := prom.Status{
@@ -437,7 +443,7 @@ func (c *Client) getStatus(probeRelay bool) prom.Status {
 		Available:        connected,
 		Connected:        connected,
 		Discovering:      discovering,
-		Address:          prom.SafeAddress(address),
+		Address:          shown,
 		Service:          svc,
 		ContextName:      c.contextName,
 	}
@@ -555,6 +561,7 @@ func (c *Client) EnsureConnected(ctx context.Context) (string, string, error) {
 			if current {
 				forward.Stop()
 				c.forward = nil
+				c.serviceProxy = nil
 				c.baseURL = ""
 				c.basePath = ""
 				c.prom = nil
