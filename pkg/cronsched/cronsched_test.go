@@ -138,6 +138,10 @@ func TestStaleThreshold_OutlastsRealGap(t *testing.T) {
 		"0 0 * * MON",
 		"@every 72h",
 		"@monthly",
+		"0 0 */1 * MON",
+		"0 0 */01 * 1",
+		"0 0 *,15 * MON",
+		"0 0 */1 * MON-FRI",
 	} {
 		parsed, err := cron.ParseStandard(schedule)
 		if err != nil {
@@ -152,6 +156,25 @@ func TestStaleThreshold_OutlastsRealGap(t *testing.T) {
 		}
 		if got := StaleThreshold(schedule); got <= longest {
 			t.Errorf("%q: threshold=%s, but a healthy job can go %s between runs", schedule, got, longest)
+		}
+	}
+}
+
+func TestMinInterval_WildcardDayOfMonthWithWeekday(t *testing.T) {
+	cases := []struct {
+		schedule string
+		want     time.Duration
+	}{
+		{"0 0 */1 * MON-FRI", 3 * day},
+		{"0 0 */1 * MON,WED,FRI", 3 * day},
+		{"0 0 */1 * SAT,SUN", 6 * day},
+		{"0 0 */1 * MON", 7 * day},
+		{"0 0 */1 * */2", 2 * day},
+	}
+	for _, c := range cases {
+		got, ok := MinInterval(c.schedule)
+		if !ok || got != c.want {
+			t.Errorf("%q: interval = %s, ok = %v; want %s", c.schedule, got, ok, c.want)
 		}
 	}
 }

@@ -22,6 +22,10 @@ var monthNumbers = strings.NewReplacer(
 	"jul", "7", "aug", "8", "sep", "9", "oct", "10", "nov", "11", "dec", "12",
 )
 
+var dowNumbers = strings.NewReplacer(
+	"sun", "0", "mon", "1", "tue", "2", "wed", "3", "thu", "4", "fri", "5", "sat", "6",
+)
+
 // monthDays is the length of each month, with February in a common year.
 var monthDays = [12]int{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
 
@@ -68,6 +72,13 @@ func MinInterval(schedule string) (time.Duration, bool) {
 			return gap, true
 		}
 		return 28 * day, true
+	case hasCronStarBit(dom) && !hasCronStarBit(dow):
+		// The parser keeps the star bit for a step of 1 and uses AND matching
+		// for day fields, so the restricted day-of-week field sets the cadence.
+		if gap, ok := maxDowGapDays(dow); ok {
+			return gap, true
+		}
+		return 7 * day, true
 	case dom != "*":
 		// Specific day(s)-of-month → take the real largest gap, not a flat
 		// month. "1,15" fires twice monthly; calling that a 28-day cadence gave
@@ -87,6 +98,39 @@ func MinInterval(schedule string) (time.Duration, bool) {
 		// Intra-day cadence (every minute / */n minutes or hours).
 		return time.Hour, true
 	}
+}
+
+// hasCronStarBit mirrors robfig/cron's wildcard star bit on a day field.
+func hasCronStarBit(field string) bool {
+	for _, part := range strings.Split(field, ",") {
+		base, step, hasStep := strings.Cut(part, "/")
+		first := strings.SplitN(base, "-", 2)[0]
+		if first != "*" && first != "?" {
+			continue
+		}
+		if !hasStep {
+			return true
+		}
+		if n, err := strconv.Atoi(step); err == nil && n == 1 {
+			return true
+		}
+	}
+	return false
+}
+
+// maxDowGapDays returns the longest cyclic gap between selected weekdays.
+func maxDowGapDays(field string) (time.Duration, bool) {
+	days, ok := cronFieldValues(dowNumbers.Replace(strings.ToLower(field)), 0, 6)
+	if !ok || len(days) == 0 {
+		return 0, false
+	}
+	maxGap := 7 - days[len(days)-1] + days[0]
+	for i := 1; i < len(days); i++ {
+		if gap := days[i] - days[i-1]; gap > maxGap {
+			maxGap = gap
+		}
+	}
+	return time.Duration(maxGap) * day, true
 }
 
 // maxDomGapDays returns the longest stretch (in days) a day-of-month field can
