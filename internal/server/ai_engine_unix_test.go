@@ -11,7 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/skyhook-io/radar/internal/ai"
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/config"
 	"github.com/skyhook-io/radar/internal/investigationrefs"
 	"github.com/skyhook-io/radar/internal/k8s"
 )
@@ -236,6 +238,9 @@ func TestDiagnoseStartRefusesAnAgentThatIsNotInstalled(t *testing.T) {
 // validated before any agent is chosen.
 func TestDiagnoseStartValidatesTheOpening(t *testing.T) {
 	s := diagnoseTestServer(t)
+	if err := config.RecordAIConsent(ai.ConsentSurfaceFor("claude", ai.DefaultProfileFor("claude"))); err != nil {
+		t.Fatal(err)
+	}
 	for name, tc := range map[string]struct {
 		body string
 		want string
@@ -246,6 +251,8 @@ func TestDiagnoseStartValidatesTheOpening(t *testing.T) {
 		"bad look-back":      {`{"question":"why?","lookBack":"2d"}`, "lookBack must be one of 15m, 1h, 6h, 24h"},
 		"bad namespace":      {`{"question":"why?","namespaces":["Shop"]}`, "invalid namespace"},
 		"too long":           {`{"question":"` + strings.Repeat("x", 2001) + `"}`, "question is too long"},
+		"timeout too short":  {`{"question":"why?","turnTimeoutSeconds":59}`, "turn timeout must be between 1 minute and 24 hours"},
+		"timeout too long":   {`{"question":"why?","turnTimeoutSeconds":86401}`, "turn timeout must be between 1 minute and 24 hours"},
 	} {
 		rec := httptest.NewRecorder()
 		s.handleDiagnoseStart(rec, httptest.NewRequest(http.MethodPost, "/api/diagnose/runs", strings.NewReader(tc.body)))
@@ -331,5 +338,65 @@ func TestAgentSigninFollowsTheInvestigationGate(t *testing.T) {
 	}
 	if got["agent"] != "codex" || got["state"] != "signed-out" || got["signinCmd"] != "codex login" {
 		t.Fatalf("answer: %s", rec.Body.String())
+	}
+}
+
+func TestListAgentsExposesDefaultTurnTimeout(t *testing.T) {
+	t.Setenv("RADAR_AI_TURN_TIMEOUT", "45m")
+	s := diagnoseTestServer(t)
+	rec := httptest.NewRecorder()
+	s.handleListAgents(rec, httptest.NewRequest(http.MethodGet, "/api/agents?versions=1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("agents = %d %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		TurnTimeoutSeconds float64 `json:"turnTimeoutSeconds"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.TurnTimeoutSeconds != 2700 {
+		t.Fatalf("agent timeout = %v seconds, want 2700", body.TurnTimeoutSeconds)
+	}
+}
+
+func TestListAgentsKeepsFractionalDefaultTurnTimeout(t *testing.T) {
+	t.Setenv("RADAR_AI_TURN_TIMEOUT", "90.5s")
+	s := diagnoseTestServer(t)
+	rec := httptest.NewRecorder()
+	s.handleListAgents(rec, httptest.NewRequest(http.MethodGet, "/api/agents", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("agents = %d %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		TurnTimeoutSeconds float64 `json:"turnTimeoutSeconds"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.TurnTimeoutSeconds != 90.5 {
+		t.Fatalf("agent timeout = %v seconds, want 90.5", body.TurnTimeoutSeconds)
+	}
+}
+
+func TestDiagnoseStartUsesSessionTurnTimeout(t *testing.T) {
+	s := diagnoseTestServer(t)
+	if err := config.RecordAIConsent(ai.ConsentSurfaceFor("claude", ai.DefaultProfileFor("claude"))); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	body := `{"question":"why?","agent":"claude","profile":"safeguarded","turnTimeoutSeconds":3600}`
+	s.handleDiagnoseStart(rec, httptest.NewRequest(http.MethodPost, "/api/diagnose/runs", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("start = %d %s", rec.Code, rec.Body.String())
+	}
+	var run struct {
+		TurnTimeoutSeconds float64 `json:"turnTimeoutSeconds"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &run); err != nil {
+		t.Fatal(err)
+	}
+	if run.TurnTimeoutSeconds != 3600 {
+		t.Fatalf("started run timeout = %v seconds, want 3600", run.TurnTimeoutSeconds)
 	}
 }

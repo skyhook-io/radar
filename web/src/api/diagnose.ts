@@ -46,6 +46,46 @@ export interface AgentsResponse {
   // Machine-scoped consent per disclosure surface, recorded server-side
   // (~/.radar) — one acknowledgment covers the web panel and the CLI.
   consented?: Record<string, boolean>;
+  // Process-wide RADAR_AI_TURN_TIMEOUT default in seconds. Absent on older
+  // servers, which also ignore the per-run override in createRun.
+  turnTimeoutSeconds?: number;
+}
+
+// Per-run overrides are deliberately bounded; the operator's environment
+// default is not. The server applies the same limits.
+export const MIN_TURN_TIMEOUT_MINUTES = 1;
+export const MAX_TURN_TIMEOUT_MINUTES = 1440;
+export const MIN_TURN_TIMEOUT_SECONDS = MIN_TURN_TIMEOUT_MINUTES * 60;
+export const MAX_TURN_TIMEOUT_SECONDS = MAX_TURN_TIMEOUT_MINUTES * 60;
+
+/** Empty means use the server default; otherwise whole minutes in range. */
+export function parseTurnTimeoutMinutes(value: string): {
+  seconds: number | null;
+  error?: string;
+} {
+  const trimmed = value.trim();
+  if (trimmed === "") return { seconds: null };
+  if (!/^\d+$/.test(trimmed)) {
+    return { seconds: null, error: "Enter a whole number of minutes." };
+  }
+  const minutes = Number(trimmed);
+  if (
+    !Number.isSafeInteger(minutes) ||
+    minutes < MIN_TURN_TIMEOUT_MINUTES ||
+    minutes > MAX_TURN_TIMEOUT_MINUTES
+  ) {
+    return {
+      seconds: null,
+      error: "Use 1 to 1440 minutes (up to 24 hours).",
+    };
+  }
+  return { seconds: minutes * 60 };
+}
+
+/** Human-readable default for the Settings hint (for example, 45m or 90s). */
+export function formatTurnTimeout(seconds?: number | null): string {
+  if (!seconds || seconds <= 0) return "";
+  return seconds % 60 === 0 ? `${seconds / 60}m` : `${seconds}s`;
 }
 
 export type ExecutionProfile = "safeguarded" | "full-local";
@@ -505,6 +545,8 @@ export async function createRun(
     profile?: ExecutionProfile;
     model?: string;
     effort?: string;
+    /** Per-turn limit for this run only; omit for the server default. */
+    turnTimeoutSeconds?: number;
   },
 ): Promise<RunSummary> {
   const res = await fetch(RUNS(), {

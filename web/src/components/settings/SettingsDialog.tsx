@@ -23,6 +23,7 @@ import { Disclosure, Input, ResourceRefBadge, SelectMenu, type ResourceRef } fro
 import { Collapse, CollapseChevron } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import { Tooltip } from '../ui/Tooltip'
 import { AISettingsSection, type AIDraft } from '../diagnose/AISettings'
+import { parseTurnTimeoutMinutes } from '../../api/diagnose'
 import { MyPermissionsContent } from './MyPermissionsDialog'
 import { PrivacySection } from './PrivacySection'
 import { ConfigToggle, SubHeading } from './controls'
@@ -254,11 +255,14 @@ export function SettingsDialog({
   // Local AI preferences save independently of the owner-gated server settings.
   const diag = useDiagnose()
   const aiAvailable = diag.available && diag.agents.length > 0
+  const savedTurnTimeoutMinutes =
+    diag.turnTimeoutSeconds === null ? '' : String(diag.turnTimeoutSeconds / 60)
   const [aiDraft, setAiDraft] = useState<AIDraft>({
     agent: diag.selectedAgent,
     profile: diag.profile,
     model: diag.model,
     effort: diag.effort,
+    turnTimeoutMinutes: savedTurnTimeoutMinutes,
   })
   const [aiSaved, setAiSaved] = useState(false)
   // Until the user edits, the draft follows the saved preferences: the agent
@@ -270,11 +274,18 @@ export function SettingsDialog({
     aiDraft.agent !== diag.selectedAgent ||
     aiDraft.profile !== diag.profile ||
     aiDraft.model !== diag.model ||
-    aiDraft.effort !== diag.effort)
+    aiDraft.effort !== diag.effort ||
+    aiDraft.turnTimeoutMinutes !== savedTurnTimeoutMinutes)
   useEffect(() => {
     if (aiTouched) return
-    setAiDraft({ agent: diag.selectedAgent, profile: diag.profile, model: diag.model, effort: diag.effort })
-  }, [aiTouched, diag.selectedAgent, diag.profile, diag.model, diag.effort])
+    setAiDraft({
+      agent: diag.selectedAgent,
+      profile: diag.profile,
+      model: diag.model,
+      effort: diag.effort,
+      turnTimeoutMinutes: savedTurnTimeoutMinutes,
+    })
+  }, [aiTouched, diag.selectedAgent, diag.profile, diag.model, diag.effort, savedTurnTimeoutMinutes])
 
   // Per-bucket normalized dirty. Only startup fields participate; integration
   // fields apply live and never light up the footer.
@@ -565,14 +576,18 @@ export function SettingsDialog({
     }
   }, [configData, queryClient])
 
-  // AI prefs are client-side (localStorage) — commit the staged draft now.
-  // setSelectedAgent clears model/effort (they're agent-specific), so set the
-  // agent first, then restore the draft's model/effort.
+  // AI prefs are client-side: persistent choices in localStorage, the
+  // deliberately tab-scoped turn timeout in sessionStorage. Commit the staged
+  // draft now. setSelectedAgent clears model/effort (they're agent-specific),
+  // so set the agent first, then restore the draft's model/effort.
   const saveAi = useCallback(() => {
+    const turnTimeout = parseTurnTimeoutMinutes(aiDraft.turnTimeoutMinutes)
+    if (turnTimeout.error) return // the inline field error already explains why
     diag.setSelectedAgent(aiDraft.agent)
     diag.setProfile(aiDraft.profile)
     diag.setModel(aiDraft.model)
     diag.setEffort(aiDraft.effort)
+    diag.setTurnTimeoutSeconds(turnTimeout.seconds)
     setAiTouched(false)
     setAiSaved(true)
   }, [diag, aiDraft])
@@ -1074,6 +1089,7 @@ export function SettingsDialog({
                     hosted={diag.hosted}
                     agentLabel={diag.agentLabel}
                     draft={aiDraft}
+                    defaultTurnTimeoutSeconds={diag.defaultTurnTimeoutSeconds}
                     onChange={(patch) => {
                       setAiDraft((d) => ({ ...d, ...patch }))
                       setAiTouched(true)

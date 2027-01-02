@@ -242,12 +242,13 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 		unavailableReason = "no-mcp"
 	}
 	s.writeJSON(w, map[string]any{
-		"agents":            agents,
-		"enabled":           enabled,
-		"eligible":          eligible,
-		"unavailableReason": unavailableReason,
-		"cliOverride":       strings.TrimSpace(os.Getenv("RADAR_AI_CLI_BIN")) != "",
-		"consented":         currentConsents(),
+		"agents":             agents,
+		"enabled":            enabled,
+		"eligible":           eligible,
+		"unavailableReason":  unavailableReason,
+		"cliOverride":        strings.TrimSpace(os.Getenv("RADAR_AI_CLI_BIN")) != "",
+		"turnTimeoutSeconds": ai.DefaultTurnTimeout().Seconds(),
+		"consented":          currentConsents(),
 	})
 }
 
@@ -440,6 +441,7 @@ func (s *Server) handleDiagnoseStart(w http.ResponseWriter, r *http.Request) {
 		Profile               string   `json:"profile"`
 		Model                 string   `json:"model"`
 		Effort                string   `json:"effort"`
+		TurnTimeoutSeconds    int      `json:"turnTimeoutSeconds"`
 		Question              string   `json:"question"`
 		Namespaces            []string `json:"namespaces"`
 		LookBack              string   `json:"lookBack"`
@@ -535,6 +537,11 @@ func (s *Server) handleDiagnoseStart(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "invalid reasoning effort")
 		return
 	}
+	turnTimeout, err := ai.TurnTimeoutFromSeconds(body.TurnTimeoutSeconds)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	// Authoritatively detect whether a GitOps/Helm controller owns this resource, so
 	// the Apply confirmation can warn that a direct change will be reverted — rather
 	// than relying on the agent to self-report it. Best effort: "" (unknown) on miss.
@@ -545,7 +552,7 @@ func (s *Server) handleDiagnoseStart(w http.ResponseWriter, r *http.Request) {
 	spec := ai.StartSpec{
 		Kind: kind, Group: group, Namespace: namespace, Name: name,
 		Question: question, Namespaces: namespaces, LookBack: lookBack, AskedAt: askedAt,
-		Agent: agent, Profile: profile, Model: model, Effort: effort,
+		Agent: agent, Profile: profile, Model: model, Effort: effort, TurnTimeout: turnTimeout,
 		Lease: lease,
 	}
 	if targeted {

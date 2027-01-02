@@ -50,10 +50,13 @@ vi.mock('../diagnose/DiagnoseContext', () => ({
     profile: '',
     model: '',
     effort: '',
+    turnTimeoutSeconds: null,
+    defaultTurnTimeoutSeconds: null,
     setSelectedAgent: vi.fn(),
     setProfile: vi.fn(),
     setModel: vi.fn(),
     setEffort: vi.fn(),
+    setTurnTimeoutSeconds: vi.fn(),
     refreshRuns: vi.fn(),
   }),
 }))

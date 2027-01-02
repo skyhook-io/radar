@@ -7,6 +7,8 @@ import { useState } from "react";
 import { Trash2 } from "lucide-react";
 import {
   clearHistory,
+  formatTurnTimeout,
+  parseTurnTimeoutMinutes,
   type AgentInfo,
   type ExecutionProfile,
 } from "../../api/diagnose";
@@ -17,6 +19,60 @@ export interface AIDraft {
   profile: ExecutionProfile;
   model: string;
   effort: string;
+  /** Empty uses the server default; otherwise whole minutes. */
+  turnTimeoutMinutes: string;
+}
+
+function TurnTimeoutField({
+  value,
+  onChange,
+  defaultSeconds,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  defaultSeconds: number | null;
+}) {
+  const parsed = parseTurnTimeoutMinutes(value);
+  const defaultLabel = formatTurnTimeout(defaultSeconds);
+  return (
+    <div>
+      <label
+        htmlFor="ai-turn-timeout-minutes"
+        className="mb-1.5 block text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary"
+      >
+        Turn timeout (minutes)
+      </label>
+      <div className="flex items-center gap-2">
+        <input
+          id="ai-turn-timeout-minutes"
+          type="number"
+          min={1}
+          max={1440}
+          step={1}
+          inputMode="numeric"
+          value={value}
+          aria-invalid={parsed.error ? true : undefined}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={defaultLabel || "Server default"}
+          className="w-28 rounded-md border border-theme-border bg-theme-field px-2 py-1.5 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary"
+        />
+        <span className="text-xs text-theme-text-tertiary">
+          minutes per turn
+        </span>
+      </div>
+      <p className="mt-1 text-[11px] leading-snug text-theme-text-tertiary">
+        For investigations started in this browser tab. Empty uses the server
+        default{defaultLabel ? ` (${defaultLabel})` : ""}. A run started with an
+        explicit limit keeps it for follow-up and automatic verification turns;
+        existing runs are not changed.
+      </p>
+      {parsed.error && (
+        <p role="alert" className="mt-1 text-[11px] font-medium text-red-400">
+          {parsed.error}
+        </p>
+      )}
+    </div>
+  );
 }
 
 // ClearHistoryRow is an immediate action (not part of the staged draft): a
@@ -112,6 +168,7 @@ export function AISettingsSection({
   hosted,
   agentLabel,
   draft,
+  defaultTurnTimeoutSeconds,
   onChange,
   onHistoryCleared,
 }: {
@@ -120,6 +177,7 @@ export function AISettingsSection({
   hosted: boolean;
   agentLabel: string;
   draft: AIDraft;
+  defaultTurnTimeoutSeconds: number | null;
   onChange: (patch: Partial<AIDraft>) => void;
   onHistoryCleared: () => void;
 }) {
@@ -134,27 +192,38 @@ export function AISettingsSection({
           to configure here.
         </p>
       ) : (
-        <AgentControls
-          agents={agents}
-          selectedAgent={draft.agent}
-          // Model + effort are agent-specific; reset them when the agent changes.
-          onSelectAgent={(a) => {
-            const nextProfile = agents.find((agent) => agent.name === a)
-              ?.profiles?.[0];
-            onChange({
-              agent: a,
-              profile: nextProfile ?? draft.profile,
-              model: "",
-              effort: "",
-            });
-          }}
-          profile={draft.profile}
-          onSetProfile={(v) => onChange({ profile: v })}
-          model={draft.model}
-          onSetModel={(v) => onChange({ model: v })}
-          effort={draft.effort}
-          onSetEffort={(v) => onChange({ effort: v })}
-        />
+        <>
+          <AgentControls
+            agents={agents}
+            selectedAgent={draft.agent}
+            // Model + effort are agent-specific; reset them when the agent changes.
+            onSelectAgent={(a) => {
+              const nextProfile = agents.find((agent) => agent.name === a)
+                ?.profiles?.[0];
+              onChange({
+                agent: a,
+                profile: nextProfile ?? draft.profile,
+                model: "",
+                effort: "",
+              });
+            }}
+            profile={draft.profile}
+            onSetProfile={(v) => onChange({ profile: v })}
+            model={draft.model}
+            onSetModel={(v) => onChange({ model: v })}
+            effort={draft.effort}
+            onSetEffort={(v) => onChange({ effort: v })}
+          />
+          {defaultTurnTimeoutSeconds !== null && (
+            <div className="mt-3">
+              <TurnTimeoutField
+                value={draft.turnTimeoutMinutes}
+                onChange={(value) => onChange({ turnTimeoutMinutes: value })}
+                defaultSeconds={defaultTurnTimeoutSeconds}
+              />
+            </div>
+          )}
+        </>
       )}
       <ClearHistoryRow
         hosted={hosted}
