@@ -82,7 +82,7 @@ fi
   if [ -n "$root_pkgs" ]; then
     echo "== go: $root_pkgs"
     go vet $root_pkgs
-    go test ${run_flag[@]+"${run_flag[@]}"} $root_pkgs
+    go test -tags fastsync ${run_flag[@]+"${run_flag[@]}"} $root_pkgs
   fi
   if [ -n "$k8sui$web" ] || [ "$fe_config" = 1 ]; then
     echo "== tsc"

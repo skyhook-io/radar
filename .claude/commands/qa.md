@@ -36,7 +36,8 @@ verification rounds.
 - Don't run suites while other heavy work (builds, other test runs, agents)
   runs on the machine: it slows everything and creates false failures.
 - A failure in a file the change doesn't touch, under load, is load until shown
-  otherwise: rerun that file alone (`npx vitest run <file>` / `go test -run`)
+  otherwise: rerun that file alone (`npx vitest run <file>` /
+  `go test -tags fastsync -run`, the tag CI uses outside `pkg/`)
   before investigating. Several UI suites (e.g. `ResourcesView.kind-view`) and
   `TestUpgradeReadinessEndpointLargeMetrics` are timing-sensitive.
 - Vitest keeps transformed modules in `.vitest-cache/` in each project (one per
