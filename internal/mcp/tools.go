@@ -296,27 +296,17 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "get_cluster_audit",
-		Description: "Use when the agent's decision is 'is this cluster well-configured / " +
-			"compliant?': static configuration posture. Returns " +
-			"best-practice findings: Security (runAsRoot, privileged containers, dangerous " +
-			"capabilities, hostPath/hostNetwork, secret-in-ConfigMap), Reliability (single " +
-			"replicas, missing PDB, missing TopologySpread, podHARisk, Service/Ingress " +
-			"without matching backends, stuckTerminating, deprecatedAPIVersion), and " +
-			"Efficiency (missing resource requests/limits, orphaned ConfigMaps/Secrets, " +
-			"stale PVCs/PVs). " +
-			"Each finding has remediation guidance. " +
-			"Findings are mostly latent risk, but some (expired certificates, dangling " +
-			"references) can be live failures; check them before dismissing. A crashing pod " +
-			"can have zero findings. Finding severity and the explicit critical/high/medium/low " +
-			"summary counts are posture remediation priority; current built-in checks emit high " +
-			"or medium. They are not the live-issue severity scale. For 'what's broken right now?' " +
-			"use the issues tool. " +
-			"Kyverno PolicyReport findings are not included; inspect a resource with get_resource " +
-			"or diagnose to see its resourceContext policy rollup. " +
-			"Respects user's audit settings (ignored namespaces, disabled checks). Filter " +
-			"by namespace, category, or severity. Resources absent from findings should " +
-			"not be reported as non-compliant — empty findings for a scope means no " +
-			"violations, not a failed check.",
+		Description: "Use for cluster configuration posture and compliance. Returns best-practice findings with remediation: " +
+			"Security (runAsRoot, privileged containers, capabilities, hostPath/hostNetwork, secret-in-ConfigMap), " +
+			"Reliability (single replicas, missing PDB/TopologySpread, podHARisk, Service/Ingress without backends, " +
+			"stuckTerminating, deprecatedAPIVersion), and Efficiency (missing requests/limits, orphaned ConfigMaps/Secrets, stale PVCs/PVs). " +
+			"Most findings are latent risks. Expired certificates and dangling references can be live failures. " +
+			"A crashing pod can have zero findings. Severity and summary counts express posture remediation priority " +
+			"(critical/high/medium/low; built-ins emit high or medium). Use issues for live health. " +
+			"Kyverno PolicyReport findings are not included; use get_resource or diagnose for the resourceContext policy rollup. " +
+			"annotationHiddenCount totals subjects hidden by annotation per enabled check in the selected namespace scope, " +
+			"excluding ignored namespaces. Category and severity filter visible findings; totalCount counts matches before the limit. " +
+			"Empty findings mean no visible violations in scope.",
 		Annotations: readOnly,
 	}, logToolCall("get_cluster_audit", handleGetAudit))
 
