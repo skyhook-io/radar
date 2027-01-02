@@ -67,7 +67,7 @@ func TestWorkspaceTypedSourcesRequireInitialSync(t *testing.T) {
 	deniedRequest := requestWithUser(http.MethodGet, "/api/capacity?namespace=pg", &auth.User{Username: "denied"})
 
 	k8s.ResetResourceCache()
-	if err := k8s.InitTestPromotedSyncingCache(client, 5*time.Second, 500*time.Millisecond, nil); err != nil {
+	if err := k8s.InitTestPromotedSyncingCache(client, 200*time.Millisecond, 500*time.Millisecond, nil); err != nil {
 		t.Fatal(err)
 	}
 	cache := k8s.GetResourceCache()

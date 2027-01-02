@@ -138,6 +138,10 @@ func TestConfigMapLockRenewalAndDataEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(cache.Stop)
+	// Updates made before the watch opens arrive as one, and the renewal is lost.
+	if !WaitForTestWatch(client, "configmaps") {
+		t.Fatal("no ConfigMap watch opened")
+	}
 
 	maps := client.CoreV1().ConfigMaps(cm.Namespace)
 	cm.ResourceVersion = "2"

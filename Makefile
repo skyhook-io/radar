@@ -158,7 +158,7 @@ clean:
 
 # Run tests
 test:
-	go test -v -ldflags=-w ./...
+	go test -v -tags radar_fastsync -ldflags=-w ./...
 	cd pkg && go test -v -ldflags=-w ./...
 
 # Fast dev loop: vet/test only the changed Go packages, tsc, and `vitest related`
@@ -493,7 +493,7 @@ calico-demo-status:
 # Run linter
 lint:
 	go vet ./...
-	cd pkg && go vet ./...
+	cd pkg && go vet ./... && go vet -tags radar_fastsync ./k8score
 
 # Type check frontend
 tsc:
