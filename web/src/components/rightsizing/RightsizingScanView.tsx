@@ -17,7 +17,7 @@ import {
   usePrometheusStatus,
   useRightsizingScan,
 } from '../../api/client'
-import { RIGHTSIZING_DOCS_URL } from '../resource/RightsizingStrip'
+import { ClusterNotConfirmed, RIGHTSIZING_DOCS_URL } from '../resource/RightsizingStrip'
 import { buildWorkloadPath } from '../../utils/navigation'
 import { CostViewTabs } from '../cost/CostViewTabs'
 import {
@@ -187,7 +187,8 @@ export function RightsizingScanView({ namespaces }: RightsizingScanViewProps) {
         Methodology <ExternalLink className="h-3 w-3" />
       </a>
       {result?.scannedAt && (
-        <span className="text-xs text-theme-text-tertiary">
+        <span className="flex items-center gap-3 text-xs text-theme-text-tertiary">
+          <ClusterNotConfirmed scope={result.clusterScope} />
           Scanned {formatScanTime(result.scannedAt)}
         </span>
       )}

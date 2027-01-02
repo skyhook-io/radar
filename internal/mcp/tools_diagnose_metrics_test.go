@@ -940,7 +940,7 @@ func TestHandleDiagnoseMetricsWithheldInASharedStore(t *testing.T) {
 	if m == nil {
 		t.Fatal("diagnose omitted metrics")
 	}
-	if len(m.Series) != 0 || !strings.HasPrefix(m.Error, "metrics withheld: ") || !strings.Contains(m.Error, "several clusters") {
+	if len(m.Series) != 0 || !strings.HasPrefix(m.Error, "metrics withheld: ") || !strings.Contains(m.Error, "more than one cluster identity") {
 		t.Fatalf("series = %d, error = %q; want none and the reason", len(m.Series), m.Error)
 	}
 	if m.ClusterScope == nil || m.ClusterScope.State != prometheus.ViewScopeSeveralClusters {

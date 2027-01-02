@@ -1,9 +1,11 @@
 package prometheus
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -112,6 +114,8 @@ const (
 	rightsizingStep   = 5 * time.Minute
 )
 
+var rightsizingDetailTimeout = 10 * time.Second
+
 // handleRightsizing returns rightsizing recommendations for a workload's containers.
 // Only Deployment / StatefulSet / DaemonSet supported — per-pod rightsizing
 // is wrong granularity (recs are per-container-template).
@@ -186,17 +190,19 @@ func (client *Client) RightsizingForWorkload(ctx context.Context, kind, namespac
 		}, nil
 	}
 
-	// The cluster scope check shares the queries' budget.
-	queryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
+	// The cluster scope check has its own budget, so a slow store still gets
+	// the full one for the queries. Waiting less than the shared check runs
+	// would withhold on a check that is about to succeed.
+	scopeCtx, cancelScope := context.WithTimeout(ctx, viewScopeFlightTimeout)
+	defer cancelScope()
 	// The queries run on one store handle and the check must describe that
 	// handle's backend.
 	cache := client.cache
-	store, err := client.bindStore(queryCtx)
+	store, err := client.bindStore(scopeCtx)
 	var scope ViewScope
 	if err == nil {
 		scope, err = resolveOnConnection(func() bool { return client.ConnectionCurrent(store.conn) }, func() (ViewScope, error) {
-			return resolveRightsizingScope(queryCtx, client, singleRightsizingScopeRequest(kind, namespace, workload, cache), cache)
+			return resolveRightsizingScope(scopeCtx, client, singleRightsizingScopeRequest(kind, namespace, workload, cache), cache)
 		})
 	}
 	if client.Closed() || portforward.IsMemberClosed(ctx, err) {
@@ -215,6 +221,8 @@ func (client *Client) RightsizingForWorkload(ctx context.Context, kind, namespac
 		defer stop()
 		resp = currentPodRightsizingDetail(rangeCtx, store, input)
 	} else {
+		queryCtx, cancel := context.WithTimeout(ctx, rightsizingDetailTimeout)
+		defer cancel()
 		resp = computeRightsizing(queryCtx, store, kind, namespace, name, workload, scope)
 	}
 	if client.Closed() {
@@ -650,6 +658,26 @@ func computeRightsizing(ctx context.Context, client rightsizingQuerier, kind, na
 	}
 	queries := buildRightsizingQueries(namespace, selection)
 	results := runRightsizingQueries(ctx, client, queries)
+	if whole := results["cpu_stat"]; whole.err == nil && lacksCPU(whole.values, results["memory_stat"].values) {
+		perCore := runRightsizingQueries(ctx, client, cpuUsageQueries(perCoreCPUUsage(namespace, selection)))
+		if len(whole.values) == 0 {
+			maps.Copy(results, perCore)
+		} else if err := cmp.Or(perCore["cpu_stat"].err, perCore["cpu_peak"].err, perCore["cpu_coverage"].err); err != nil {
+			whole.err = err
+			results["cpu_stat"] = whole
+		} else {
+			for container := range perCore["cpu_stat"].values {
+				if _, ok := whole.values[container]; ok {
+					continue
+				}
+				for family, outcome := range perCore {
+					if value, ok := outcome.values[container]; ok && results[family].values != nil {
+						results[family].values[container] = value
+					}
+				}
+			}
+		}
+	}
 	expected := int(rightsizingWindow / rightsizingStep)
 	resp := RightsizingResponse{
 		Kind: kind, Namespace: namespace, Name: name, Window: "7d", Source: "radar",
@@ -792,20 +820,57 @@ func buildRightsizingQueries(namespace string, selection metricSelection) map[st
 	f := func(metric string) string { return scopeMatchers(selection.scope, metric) }
 	cpu := fmt.Sprintf(`max by (container) (rate(container_cpu_usage_seconds_total{namespace="%s"%s,container!="",container!="POD",cpu=~"total|"%s}[5m]) %s)`, ns, podMatcher, f(metricCPUUsage), selection.join)
 	memory := fmt.Sprintf(`max by (container) (container_memory_working_set_bytes{namespace="%s"%s,container!="",container!="POD"%s} %s)`, ns, podMatcher, f(metricMemoryWorkingSet), selection.join)
-	throttled := fmt.Sprintf(`sum by (container) (rate(container_cpu_cfs_throttled_periods_total{namespace="%s"%s,container!="",container!="POD"%s}[5m]) %s)`, ns, podMatcher, f(metricThrottledPeriods), selection.join)
-	periods := fmt.Sprintf(`sum by (container) (rate(container_cpu_cfs_periods_total{namespace="%s"%s,container!="",container!="POD"%s}[5m]) %s)`, ns, podMatcher, f(metricCFSPeriods), selection.join)
+	throttledRate, periodsRate := throttlingRates(selection.scope, fmt.Sprintf(`namespace="%s"%s,container!="",container!="POD"`, ns, podMatcher))
+	throttled := fmt.Sprintf(`sum by (container) (%s %s)`, throttledRate, selection.join)
+	periods := fmt.Sprintf(`sum by (container) (%s %s)`, periodsRate, selection.join)
 	restarts := fmt.Sprintf(`max by (namespace,pod,container) (kube_pod_container_status_restarts_total{namespace="%s"%s,container!=""%s} %s)`, ns, podMatcher, f(metricRestarts), selection.join)
 	terminations := fmt.Sprintf(`max by (namespace,pod,container,reason) (kube_pod_container_status_last_terminated_timestamp{namespace="%s"%s,container!=""%s} * on (namespace,pod,container) group_left(reason) max by (namespace,pod,container,reason) (kube_pod_container_status_last_terminated_reason{namespace="%s"%s,container!=""%s}) %s)`, ns, podMatcher, f(metricTerminatedAt), ns, podMatcher, f(metricTerminatedReason), selection.join)
-	return map[string]string{
-		"cpu_stat":            fmt.Sprintf(`quantile_over_time(0.95, (%s)[7d:5m])`, cpu),
-		"cpu_peak":            fmt.Sprintf(`quantile_over_time(0.99, (%s)[7d:5m])`, cpu),
-		"cpu_coverage":        fmt.Sprintf(`count_over_time((%s)[7d:5m])`, cpu),
+	queries := map[string]string{
 		"memory_stat":         fmt.Sprintf(`max_over_time((%s)[7d:5m])`, memory),
 		"memory_coverage":     fmt.Sprintf(`count_over_time((%s)[7d:5m])`, memory),
 		"throttle":            fmt.Sprintf(`max_over_time(((%s) / (%s))[7d:5m])`, throttled, periods),
 		"restart_activity":    fmt.Sprintf(`sum by (container) (increase((%s)[7d:5m]))`, restarts),
 		"termination_history": fmt.Sprintf(`max by (container,reason) (max_over_time((%s)[7d:5m])) > (time() - 604800)`, terminations),
 	}
+	maps.Copy(queries, cpuUsageQueries(cpu))
+	return queries
+}
+
+func cpuUsageQueries(cpu string) map[string]string {
+	return map[string]string{
+		"cpu_stat":     fmt.Sprintf(`quantile_over_time(0.95, (%s)[7d:5m])`, cpu),
+		"cpu_peak":     fmt.Sprintf(`quantile_over_time(0.99, (%s)[7d:5m])`, cpu),
+		"cpu_coverage": fmt.Sprintf(`count_over_time((%s)[7d:5m])`, cpu),
+	}
+}
+
+// lacksCPU reports a container that has memory but no whole-container CPU.
+func lacksCPU[K comparable, C, M any](cpu map[K]C, memory map[K]M) bool {
+	for key := range memory {
+		if _, ok := cpu[key]; !ok {
+			return true
+		}
+	}
+	return false
+}
+
+// addPerCoreCPU fills in only the containers without a whole-container counter.
+func addPerCoreCPU(cpu, perCore map[scanKey][]float64) {
+	for key, values := range perCore {
+		if _, ok := cpu[key]; !ok {
+			cpu[key] = values
+		}
+	}
+}
+
+// perCoreCPUUsage adds up a container's cores, for a store that keeps no
+// whole-container counter.
+func perCoreCPUUsage(namespace string, selection metricSelection) string {
+	podMatcher := ""
+	if selection.podPattern != "" {
+		podMatcher = fmt.Sprintf(`,pod=~"%s"`, selection.podPattern)
+	}
+	return fmt.Sprintf(`max by (container) (sum without (cpu) (rate(container_cpu_usage_seconds_total{namespace="%s"%s,container!="",container!="POD",cpu=~"cpu[0-9]+"%s}[5m])) %s)`, prom.SanitizeLabelValue(namespace), podMatcher, scopeMatchers(selection.scope, metricCPUUsage), selection.join)
 }
 
 func runRightsizingQueries(ctx context.Context, client rightsizingQuerier, queries map[string]string) map[string]queryOutcome {
@@ -897,7 +962,9 @@ func buildRightsizingRow(container containerSpec, resourceName string, expected 
 	setPodLevelRequest(&row, podLevelRequestFor(container, resourceName), resourceName)
 	stat := results[resourceName+"_stat"]
 	coverage := results[resourceName+"_coverage"]
-	if stat.err != nil {
+	observed, ok := stat.values[container.name]
+	// A failed per-core read leaves the whole-container measurements standing.
+	if stat.err != nil && !ok {
 		row.QueryError = RowUsageQueryFailed
 		return row
 	}
@@ -905,7 +972,6 @@ func buildRightsizingRow(container containerSpec, resourceName string, expected 
 		row.QueryError = "sample coverage query failed"
 		return row
 	}
-	observed, ok := stat.values[container.name]
 	if !ok {
 		return row
 	}

@@ -896,6 +896,11 @@ func queryGPURange(ctx context.Context, q gpuQuerier, expr string, start, end ti
 }
 
 func wildcardDCGMScopeFilter(view ViewScope) string {
+	// Without a proven label the filters only repeat what each curated metric
+	// showed, which says nothing about the exporter's other metrics.
+	if view.State == ViewScopeUnlabeled && len(view.Labels) == 0 {
+		return ""
+	}
 	for _, spec := range dcgmMetrics {
 		if f := view.Filter(spec.name); f != "" {
 			return f

@@ -6,7 +6,7 @@ import {
   RightsizingEmptyState as EmptyState,
 } from '@skyhook-io/k8s-ui/components/rightsizing/RightsizingEvidence'
 import { ClusterScopeNote } from '@skyhook-io/k8s-ui/components/ui/ClusterScopeNote'
-import { isClusterScopeWithheld } from '@skyhook-io/k8s-ui/types/cluster-scope'
+import { isClusterScopeWithheld, type ClusterScope } from '@skyhook-io/k8s-ui/types/cluster-scope'
 import type { Relationships } from '@skyhook-io/k8s-ui'
 import {
   usePrometheusRightsizing,
@@ -215,8 +215,21 @@ function RightsizingContext({
 }) {
   const evidence = data.ownerCoverage === 'ksm_history' ? 'retained ownership' : 'current pods only'
   return (
-    <span className="text-[11px] text-theme-text-tertiary">
+    <span className="flex items-center gap-2 text-[11px] text-theme-text-tertiary">
+      <ClusterNotConfirmed scope={data.clusterScope} />
       {compact ? data.window : `Last ${data.window} · ${evidence}`}
     </span>
+  )
+}
+
+export function ClusterNotConfirmed({ scope }: { scope?: ClusterScope }) {
+  if (!scope?.ownPodsOnly) return null
+  return (
+    <Tooltip content={scope.note}>
+      <span className="inline-flex items-center gap-1">
+        Cluster not fully confirmed
+        <HelpCircle className="h-3 w-3" />
+      </span>
+    </Tooltip>
   )
 }

@@ -354,12 +354,12 @@ func TestEngineViewScope(t *testing.T) {
 		}
 	})
 
-	t.Run("configured label on an unlabeled metric holding our Pods is accepted unfiltered", func(t *testing.T) {
+	t.Run("configured label on an unlabeled metric holding our Pods is accepted without cluster labels", func(t *testing.T) {
 		scope := resolve(t, configuredA, time.Hour, false, ownUnlabeled, owner)
 		if scope.State != ViewScopeUnlabeled || scope.Withheld {
 			t.Fatalf("scope = %+v", scope)
 		}
-		wantFilters(t, scope, map[string]string{ownUnlabeled.Name: "", owner.Name: checkedClusterAFilter})
+		wantFilters(t, scope, map[string]string{ownUnlabeled.Name: absentLabels, owner.Name: checkedClusterAFilter})
 	})
 
 	// Two clusters leaving the label off one scrape job read as one identity
@@ -384,7 +384,7 @@ func TestEngineViewScope(t *testing.T) {
 			if scope.State != ViewScopeUnlabeled || scope.Withheld {
 				t.Fatalf("%s: scope = %+v", m.Name, scope)
 			}
-			wantFilters(t, scope, map[string]string{m.Name: "", owner.Name: checkedClusterAFilter})
+			wantFilters(t, scope, map[string]string{m.Name: absentLabels, owner.Name: checkedClusterAFilter})
 		}
 	})
 
@@ -423,7 +423,7 @@ func TestEngineViewScope(t *testing.T) {
 		if scope.State != ViewScopeUnlabeled || scope.Withheld {
 			t.Fatalf("scope = %+v", scope)
 		}
-		wantFilters(t, scope, map[string]string{m.Name: ""})
+		wantFilters(t, scope, map[string]string{m.Name: absentLabels})
 	})
 
 	t.Run("foreign check against an absent reference is unknown", func(t *testing.T) {
@@ -544,12 +544,12 @@ func TestEngineViewScope(t *testing.T) {
 			}
 			wantFilters(t, scope, map[string]string{cpu.Name: checkedClusterAFilter, owner.Name: checkedClusterAFilter})
 		})
-		t.Run("unlabeled metric holding our Pod names is accepted unfiltered", func(t *testing.T) {
+		t.Run("unlabeled metric holding our Pod names is accepted without cluster labels", func(t *testing.T) {
 			scope := decideProven(t, ownUnlabeled, owner)
 			if scope.State != ViewScopeUnlabeled || scope.Withheld {
 				t.Fatalf("scope = %+v", scope)
 			}
-			wantFilters(t, scope, map[string]string{ownUnlabeled.Name: "", owner.Name: checkedClusterAFilter})
+			wantFilters(t, scope, map[string]string{ownUnlabeled.Name: absentLabels, owner.Name: checkedClusterAFilter})
 		})
 		t.Run("foreign-only unlabeled metric is label_missing", func(t *testing.T) {
 			if scope := decideProven(t, foreignUnlabeled); scope.State != ViewScopeLabelMissing || !scope.Withheld {
@@ -567,12 +567,12 @@ func TestEngineViewScope(t *testing.T) {
 
 	t.Run("no labels and one identity is unlabeled", func(t *testing.T) {
 		workerCPU := podMetric(cpu.Name, `namespace="`+engineNS+`",pod=~"worker-.*"`)
-		for _, m := range []ViewMetric{workerCPU, ownUnlabeled} {
-			scope := resolve(t, unconfigured, time.Hour, false, m)
+		for m, want := range map[*ViewMetric]string{&workerCPU: pinned(clusterB), &ownUnlabeled: absentLabels} {
+			scope := resolve(t, unconfigured, time.Hour, false, *m)
 			if scope.State != ViewScopeUnlabeled || scope.Withheld {
 				t.Fatalf("%s: scope = %+v", m.Subject, scope)
 			}
-			wantFilters(t, scope, map[string]string{m.Name: ""})
+			wantFilters(t, scope, map[string]string{m.Name: want})
 		}
 		clusterAInfo := podMetric(info.Name, `cluster="a"`)
 		if scope := resolve(t, unconfigured, time.Hour, true, workerCPU, clusterAInfo); scope.State != ViewScopeSeveralClusters {

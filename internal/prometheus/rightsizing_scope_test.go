@@ -152,7 +152,7 @@ func TestRightsizingLabeledOwnershipUnlabeledAnchoredUsage(t *testing.T) {
 	for _, m := range rightsizingMetricNames {
 		want := checkedClusterAFilter
 		if slices.Contains(cadvisor, m) {
-			want = ""
+			want = absentLabels
 		}
 		if got, ok := scope.Filters[m]; !ok || got != want {
 			t.Errorf("filter for %s = %q (present %v), want %q", m, got, ok, want)

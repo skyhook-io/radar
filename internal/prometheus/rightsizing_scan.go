@@ -568,6 +568,9 @@ func queryRightsizingScanBatch(ctx context.Context, client rightsizingScanQuerie
 		mu.Lock()
 		defer mu.Unlock()
 		if err != nil {
+			if family == familyPerCoreCPU {
+				family = "cpu"
+			}
 			out.errors[family] = err
 			return
 		}
@@ -575,6 +578,9 @@ func queryRightsizingScanBatch(ctx context.Context, client rightsizingScanQuerie
 		switch family {
 		case "cpu":
 			out.cpu = scanMatrixValues(result)
+		case familyPerCoreCPU:
+			delete(out.errors, "cpu")
+			addPerCoreCPU(out.cpu, scanMatrixValues(result))
 		case "memory":
 			out.memory = scanMatrixValues(result)
 		case "throttle":
@@ -612,8 +618,19 @@ func queryRightsizingScanBatch(ctx context.Context, client rightsizingScanQuerie
 			runFamily(family, err)
 		}
 	}
+	if out.errors["cpu"] == nil && lacksCPU(out.cpu, out.memory) && ctx.Err() == nil {
+		runFamily(familyPerCoreCPU, nil)
+		if err := out.errors["cpu"]; err != nil && ctx.Err() == nil {
+			runFamily(familyPerCoreCPU, err)
+		}
+	}
 	return out
 }
+
+// familyPerCoreCPU adds up each container's cores, for the containers of a
+// batch without a whole-container CPU counter. When it fails, the others'
+// measurements stand.
+const familyPerCoreCPU = "cpu_per_core"
 
 // Every output series is grouped by workload. Splitting on whole workloads keeps
 // ratios and historical safety evidence intact, and concatenating the disjoint
@@ -667,13 +684,16 @@ func buildScanQueries(batch []scanWorkload, scope ViewScope, restrictContainers 
 	f := func(metric string) string { return scopeMatchers(scope, metric) }
 	group := "namespace,workload_kind,workload,container"
 	cpu := fmt.Sprintf(`max by (%s) (rate(container_cpu_usage_seconds_total{%s,container!="",container!="POD",cpu=~"total|"%s}[5m]) * on (namespace,pod) group_left(workload_kind,workload) (%s))`, group, nsMatcher, f(metricCPUUsage), owner)
+	perCoreCPU := fmt.Sprintf(`max by (%s) (sum without (cpu) (rate(container_cpu_usage_seconds_total{%s,container!="",container!="POD",cpu=~"cpu[0-9]+"%s}[5m])) * on (namespace,pod) group_left(workload_kind,workload) (%s))`, group, nsMatcher, f(metricCPUUsage), owner)
 	memory := fmt.Sprintf(`max by (%s) (container_memory_working_set_bytes{%s,container!="",container!="POD"%s} * on (namespace,pod) group_left(workload_kind,workload) (%s))`, group, nsMatcher, f(metricMemoryWorkingSet), owner)
-	throttled := fmt.Sprintf(`sum by (%s) (rate(container_cpu_cfs_throttled_periods_total{%s,container!="",container!="POD"%s}[5m]) * on (namespace,pod) group_left(workload_kind,workload) (%s))`, group, nsMatcher, f(metricThrottledPeriods), owner)
-	periods := fmt.Sprintf(`sum by (%s) (rate(container_cpu_cfs_periods_total{%s,container!="",container!="POD"%s}[5m]) * on (namespace,pod) group_left(workload_kind,workload) (%s))`, group, nsMatcher, f(metricCFSPeriods), owner)
+	throttledRate, periodsRate := throttlingRates(scope, nsMatcher+`,container!="",container!="POD"`)
+	throttled := fmt.Sprintf(`sum by (%s) (%s * on (namespace,pod) group_left(workload_kind,workload) (%s))`, group, throttledRate, owner)
+	periods := fmt.Sprintf(`sum by (%s) (%s * on (namespace,pod) group_left(workload_kind,workload) (%s))`, group, periodsRate, owner)
 	restarts := fmt.Sprintf(`max by (%s,pod) (kube_pod_container_status_restarts_total{%s,container!=""%s} * on (namespace,pod) group_left(workload_kind,workload) (%s))`, group, nsMatcher, f(metricRestarts), owner)
 	terminations := fmt.Sprintf(`max by (%s,pod,reason) (kube_pod_container_status_last_terminated_timestamp{%s,container!=""%s} * on (namespace,pod,container) group_left(reason) max by (namespace,pod,container,reason) (kube_pod_container_status_last_terminated_reason{%s,container!=""%s}) * on (namespace,pod) group_left(workload_kind,workload) (%s))`, group, nsMatcher, f(metricTerminatedAt), nsMatcher, f(metricTerminatedReason), owner)
 	return map[string]string{
 		"cpu":                 cpu,
+		familyPerCoreCPU:      perCoreCPU,
 		"memory":              memory,
 		"throttle":            fmt.Sprintf(`(%s) / (%s)`, throttled, periods),
 		"restart_activity":    fmt.Sprintf(`sum by (%s) (increase((%s)[7d:5m]))`, group, restarts),
@@ -918,7 +938,7 @@ func buildScanRow(container containerSpec, resourceName string, key scanKey, exp
 	}
 	rightsizing.SetCurrentQuantities(&row, request, limit, resourceName)
 	setPodLevelRequest(&row, podLevelRequestFor(container, resourceName), resourceName)
-	if queryErr := evidence.errors[resourceName]; queryErr != nil {
+	if queryErr := evidence.errors[resourceName]; queryErr != nil && len(series) == 0 {
 		row.QueryError = RowUsageQueryFailed
 		return row
 	}

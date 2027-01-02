@@ -3548,3 +3548,38 @@ func TestGPU_ClusterSummary(t *testing.T) {
 		mu.Unlock()
 	})
 }
+
+// An exporter exposing only metrics Radar doesn't read is still an exporter:
+// the labels the absent ones were kept to must not hide it.
+func TestGPUPresenceFindsLabeledExporterWithoutCuratedMetrics(t *testing.T) {
+	store := &fakeViewQuerier{answer: func(string) (*prom.QueryResult, error) { return rows() }}
+	resolved := time.Now()
+	req := gpuViewScopeRequestOf(GPUTarget{Scope: GPUTargetScopeCluster}, time.Hour, resolved, nil, dcgmMetrics)
+	view, err := decideViewScope(context.Background(), store, req, resolved, nil, false)
+	if err != nil || view.State != ViewScopeUnlabeled {
+		t.Fatalf("scope = %+v, err = %v", view, err)
+	}
+	for _, useRange := range []bool{false, true} {
+		q := &labeledTemperatureStore{}
+		present, anyDCGM, err := detectPresentDCGMMetrics(context.Background(), q, view, gpuTelemetryOptions{useRange: useRange, start: resolved.Add(-time.Hour), end: resolved, now: resolved})
+		if err != nil || len(present) != 0 || !anyDCGM {
+			t.Errorf("range=%v: present = %v, anyDCGM = %v, err = %v, queries = %q", useRange, present, anyDCGM, err, q.queries)
+		}
+	}
+}
+
+// labeledTemperatureStore holds only DCGM_FI_DEV_GPU_TEMP{cluster="prod"}.
+type labeledTemperatureStore struct{ queries []string }
+
+func (s *labeledTemperatureStore) QueryAtPost(_ context.Context, query string, _ time.Time) (*prom.QueryResult, error) {
+	s.queries = append(s.queries, query)
+	found := strings.Contains(query, `__name__=~"DCGM_FI_.*"`) && !strings.Contains(query, `cluster=""`)
+	if found == strings.HasPrefix(query, "absent_over_time") {
+		return rows()
+	}
+	return rows(vec(map[string]string{}, 1))
+}
+
+func (s *labeledTemperatureStore) QueryRangePost(context.Context, string, time.Time, time.Time, time.Duration) (*prom.QueryResult, error) {
+	return rows()
+}

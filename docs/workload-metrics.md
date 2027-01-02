@@ -404,7 +404,54 @@ different cluster labels:
   Objects named alike in both clusters, and history older than
   kube-state-metrics' retention, can't be told apart this way.
 - With no cluster labels anywhere, a metric showing one identity is used as
-  before; several identities withhold the view.
+  before; several identities withhold the view. Until the next check, a view reads
+  only the cluster, project and location labels each metric showed, absent ones
+  included, so a cluster whose store comes back under other labels is ignored. A
+  metric with no data during the check is kept to the other metrics' labels in
+  views that combine metrics (rightsizing, costs, HPA, GPU and model-serving
+  charts), so its first samples can take a minute to show if their labels differ;
+  other charts read it unfiltered. Two clusters that both lack those labels, for example with only a
+  `prometheus` label each, can't be told apart: set the operator label.
+- One cluster can still show several identities: two agents scrape it and only
+  one adds a cluster label, or the label was removed within the last seven days.
+  Its metrics can also carry only a `location` or `project_id`. Before
+  withholding, rightsizing looks for this cluster's own Pod UIDs under every
+  identity, in `kube_pod_info` and in cAdvisor's `id` label. It uses the metrics
+  when all of this holds; otherwise it stays withheld:
+  - Every identity holds one of those UIDs.
+  - Nothing currently reports from a Node this cluster doesn't have, or under one
+    of its Pods' names with another UID.
+  - A Pod this cluster doesn't have, such as one just replaced, comes from one of
+    its Nodes, or from a scrape target (`instance`) that also reports a Pod it has.
+    When a Node it has Pods on is reported by several targets, that Pod's target
+    must report one of them too, because two clusters can reuse a Node name.
+  - Each container metric names its Node or carries cAdvisor's `id`.
+  - No other cluster's `kube-system` creation time (`kube_namespace_created`)
+    appears in the window.
+
+  Until the next check, it reads only the cluster, project and location labels it
+  just checked. The server reuses a check for one minute. An open panel asks again
+  every 10 minutes, and not while its tab is hidden. A fleet scan checks once, can
+  run for 3 minutes, and its result is kept for 15 minutes after it ends; an open
+  scan page shows it until it is reloaded or another scan runs.
+
+  A cluster that was down during the check and comes back under other values is
+  ignored. One that differs only by another label, such as `prometheus`, by none,
+  or by a new combination of the checked values, can be mixed in until then.
+
+  It still marks them `unlabeled`, and sets `ownPodsOnly` with a note that another
+  cluster's data can't be ruled out. Agents get both, and the panel and the scan
+  show the note next to the results.
+
+  Radar needs to see Nodes and Namespaces for this, and checks up to 6,000 Pod
+  series per metric (3,000 Pods scraped twice). When they never sent
+  `kube_namespace_created`, some clusters can't be told apart: one that stopped
+  reporting, one whose scrape targets carry exactly the same labels, and one that
+  reuses a Node name where this cluster runs none of the Pods being checked or
+  its container metrics there carry no `id`.
+
+  Views that sum usage don't do this, because a container scraped twice would
+  count twice.
 - A metric absent for the subject (no terminations this week, for example)
   never withholds a view. Partial or warning answers do: rightsizing and costs
   read them as unavailable, charts mark them as partial data (an empty partial
@@ -418,9 +465,10 @@ the cost card visible with the reason, and Radar does not switch to Kubecost on
 its own. When only the usage metrics are withheld, costs still show and
 efficiency reads unavailable.
 
-Radar rechecks an unlabeled store about once a minute, so a cluster that newly
-joins it can appear in charts for up to a minute. Two clusters that both send
-unlabeled metrics cannot be told apart; only an operator label separates them.
+Radar reuses a check of an unlabeled store for one minute. A cluster that joins
+the store under its own cluster, project or location label is ignored until the
+next check, which then withholds the view. Two clusters that both send unlabeled
+metrics cannot be told apart; only an operator label separates them.
 An older Radar behind a newer UI (Radar Hub) keeps the old, unscoped behavior.
 
 ## Optional operator override
@@ -523,10 +571,13 @@ VictoriaMetrics reports its requested and available memory in HTTP 422.
 Recovery is limited to four requests per failed metric family and batch,
 and 30 seconds across the scan. Other backend errors remain visible in coverage.
 
-Rightsizing CPU measurements require a whole-container counter, identified by
-`cpu="total"` or by an absent or empty `cpu` label. If only per-core counters
-are retained, CPU requests cannot be sized from that source. Memory uses its
-own observations.
+Rightsizing CPU measurements use the whole-container counter, identified by
+`cpu="total"` or by an absent or empty `cpu` label. For a container that has
+memory but no such counter, Radar adds up the per-core counters (`cpu="cpu00"`, …)
+instead. Keep every core or none: if relabeling drops some of them, Radar can't
+tell, and usage reads too low. The same container must also use one format on every
+Pod: Pods with only per-core counters are left out when another has a
+whole-container one.
 
 When identity-checked CPU/memory charts cannot be served, the existing basic charts
 remain in a collapsed **Basic CPU / memory · identity unverified** section
