@@ -16,6 +16,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/perfstats"
 	"github.com/skyhook-io/radar/pkg/sveltos"
 	topology "github.com/skyhook-io/radar/pkg/topology"
@@ -31,6 +32,16 @@ type SSEBroadcaster struct {
 	unregister chan chan SSEEvent
 	mu         sync.RWMutex
 	stopCh     chan struct{}
+
+	// fanoutMu orders a handover barrier after every fan-out that may
+	// have selected the old stream before its successor registered.
+	// Fan-outs hold it for reading across snapshot and send; a drain
+	// waiter takes it for writing before queueing its barrier.
+	fanoutMu sync.RWMutex
+	// handoverDrains is guarded by mu. There is at most one waiter per
+	// replaced stream; a newer replacement updates the waiter's target
+	// instead of starting another goroutine.
+	handoverDrains map[chan SSEEvent]*handoverDrain
 
 	// lastBroadcastMaxEstimated holds the max EstimatedNodes across all
 	// per-group topology builds in the most recent broadcast cycle. Drives
@@ -65,7 +76,7 @@ type SSEBroadcaster struct {
 // ClientInfo stores information about a connected client
 type ClientInfo struct {
 	Namespaces       []string // Filter to specific namespaces (empty = all)
-	ViewMode         string   // Deprecated; kept for Subscribe signature compatibility (legacy ?view=traffic uses resources)
+	ViewMode         string   // Deprecated; kept for subscription request compatibility (legacy ?view=traffic uses resources)
 	ShowPolicyEffect bool     // Evaluate NetworkPolicies on edges
 	// Topology is set for a tab that draws the graph (?topology=1). Only those
 	// clients get topology frames and cost a build; every other client gets a
@@ -86,16 +97,43 @@ type ClientInfo struct {
 	// clientCanSeeChange then falls back to the namespace + denied-kind gate.
 	// When auth is disabled the closure is still set and returns true.
 	Authorize func(group, resource, namespace, verb string) bool
+	// streamID identifies this subscription to a replacement. owner is
+	// the authenticated username (empty when auth is off), so one user
+	// cannot queue a drain barrier on another user's stream.
+	streamID string
+	owner    string
 }
 
-type clientRegistration struct {
-	ch               chan SSEEvent
+// sseSubscription is the request to register one SSE stream.
+type sseSubscription struct {
 	namespaces       []string
 	viewMode         string
 	showPolicyEffect bool
 	topology         bool
 	deniedKinds      map[topology.NodeKind]bool
 	authorize        func(group, resource, namespace, verb string) bool
+	streamID         string
+	handoverFrom     string
+	owner            string
+}
+
+type clientRegistration struct {
+	sseSubscription
+	ch chan SSEEvent
+}
+
+// handoverDrain is the one outstanding barrier waiter for an old
+// stream. A newer handover replaces successorID and wakes it.
+type handoverDrain struct {
+	successorID string
+	wake        chan struct{}
+}
+
+// handoverDrained tells the browser which replacement reached the end
+// of the old stream's queue. Stale barriers for abandoned successors
+// are ignored by the client.
+type handoverDrained struct {
+	For string `json:"for"`
 }
 
 // SSEEvent represents an event to send to clients
@@ -161,11 +199,12 @@ func safeSend(ch chan SSEEvent, event SSEEvent) {
 // NewSSEBroadcaster creates a new SSE broadcaster
 func NewSSEBroadcaster() *SSEBroadcaster {
 	b := &SSEBroadcaster{
-		clients:     make(map[chan SSEEvent]ClientInfo),
-		register:    make(chan clientRegistration),
-		unregister:  make(chan chan SSEEvent),
-		stopCh:      make(chan struct{}),
-		topoTrigger: make(chan struct{}, 1),
+		clients:        make(map[chan SSEEvent]ClientInfo),
+		register:       make(chan clientRegistration),
+		unregister:     make(chan chan SSEEvent),
+		stopCh:         make(chan struct{}),
+		topoTrigger:    make(chan struct{}, 1),
+		handoverDrains: make(map[chan SSEEvent]*handoverDrain),
 	}
 	b.topoBuild = func() bool {
 		return b.broadcastTopologyUpdate((*topology.Builder).Build)
@@ -362,6 +401,7 @@ func (b *SSEBroadcaster) run() {
 				close(ch)
 			}
 			b.clients = make(map[chan SSEEvent]ClientInfo)
+			b.handoverDrains = make(map[chan SSEEvent]*handoverDrain)
 			b.mu.Unlock()
 			return
 
@@ -373,15 +413,25 @@ func (b *SSEBroadcaster) run() {
 				close(reg.ch) // Signal rejection by closing the channel
 				continue
 			}
-			b.clients[reg.ch] = ClientInfo{Namespaces: reg.namespaces, ViewMode: reg.viewMode, ShowPolicyEffect: reg.showPolicyEffect, Topology: reg.topology, DeniedKinds: reg.deniedKinds, Authorize: reg.authorize}
+			b.clients[reg.ch] = ClientInfo{Namespaces: reg.namespaces, ViewMode: reg.viewMode, ShowPolicyEffect: reg.showPolicyEffect, Topology: reg.topology, DeniedKinds: reg.deniedKinds, Authorize: reg.authorize, streamID: reg.streamID, owner: reg.owner}
 			b.mu.Unlock()
 			log.Printf("SSE client connected (namespaces=%v, view=%s, topology=%t), total clients: %d", reg.namespaces, reg.viewMode, reg.topology, len(b.clients))
+			if reg.handoverFrom != "" {
+				b.requestHandoverDrain(reg.handoverFrom, reg.streamID, reg.owner)
+			}
 
 		case ch := <-b.unregister:
 			b.mu.Lock()
 			if _, ok := b.clients[ch]; ok {
 				delete(b.clients, ch)
 				close(ch)
+				if pending := b.handoverDrains[ch]; pending != nil {
+					delete(b.handoverDrains, ch)
+					select {
+					case pending.wake <- struct{}{}:
+					default:
+					}
+				}
 			}
 			b.mu.Unlock()
 			log.Printf("SSE client disconnected, total clients: %d", len(b.clients))
@@ -532,6 +582,9 @@ func resourceChangeEventData(change k8s.ResourceChange, group string) map[string
 // false when the cluster view was torn down and nothing could be built, so the
 // worker can re-arm the trigger it consumed instead of dropping it.
 func (b *SSEBroadcaster) broadcastTopologyUpdate(build func(*topology.Builder, topology.BuildOptions) (*topology.Topology, error)) bool {
+	b.fanoutMu.RLock()
+	defer b.fanoutMu.RUnlock()
+
 	adm, ok := k8s.ServingAdmission()
 	if !ok {
 		return false
@@ -913,6 +966,8 @@ func premarshalEventData(event SSEEvent) SSEEvent {
 // Broadcast sends an event to all connected clients
 func (b *SSEBroadcaster) Broadcast(event SSEEvent) {
 	event = premarshalEventData(event)
+	b.fanoutMu.RLock()
+	defer b.fanoutMu.RUnlock()
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
@@ -940,6 +995,8 @@ func (b *SSEBroadcaster) Broadcast(event SSEEvent) {
 // tolerates a channel closed by a concurrent Unsubscribe after the snapshot.
 func (b *SSEBroadcaster) broadcastResourceChange(event SSEEvent, namespace, group, resource, kind string) {
 	event = premarshalEventData(event)
+	b.fanoutMu.RLock()
+	defer b.fanoutMu.RUnlock()
 
 	type target struct {
 		ch   chan SSEEvent
@@ -990,11 +1047,12 @@ func clientCanSeeChange(info ClientInfo, namespace, group, resource, kind string
 	return info.Authorize(group, resource, "", "list")
 }
 
-// Subscribe adds a new SSE client. Returns nil if max clients reached.
-// authorize gates per-kind change frames for the client's user (may be nil in
-// tests / when no authorizer is wired).
-func (b *SSEBroadcaster) Subscribe(namespaces []string, viewMode string, deniedKinds map[topology.NodeKind]bool, authorize func(group, resource, namespace, verb string) bool, showPolicyEffect, wantsTopology bool) chan SSEEvent {
-	// Check client count before creating the channel to fail fast
+// subscribe adds a new SSE client. Returns nil if max clients reached.
+// The request's authorize callback gates per-kind change frames (it may be nil
+// in tests / when no authorizer is wired). run starts a replacement's drain
+// waiter only after inserting the successor into b.clients.
+func (b *SSEBroadcaster) subscribe(req sseSubscription) chan SSEEvent {
+	// Check client count before creating the channel to fail fast.
 	b.mu.RLock()
 	clientCount := len(b.clients)
 	b.mu.RUnlock()
@@ -1006,16 +1064,144 @@ func (b *SSEBroadcaster) Subscribe(namespaces []string, viewMode string, deniedK
 
 	// Sort namespaces once at subscription time for consistent grouping during broadcasts.
 	// Preserve nil (all namespaces) vs empty slice (no access) — they have different semantics.
-	var sortedNs []string
-	if namespaces != nil {
-		sortedNs = make([]string, len(namespaces))
-		copy(sortedNs, namespaces)
-		sort.Strings(sortedNs)
+	if req.namespaces != nil {
+		sorted := make([]string, len(req.namespaces))
+		copy(sorted, req.namespaces)
+		sort.Strings(sorted)
+		req.namespaces = sorted
 	}
 
 	ch := make(chan SSEEvent, 10)
-	b.register <- clientRegistration{ch: ch, namespaces: sortedNs, viewMode: viewMode, showPolicyEffect: showPolicyEffect, topology: wantsTopology, deniedKinds: deniedKinds, authorize: authorize}
+	b.register <- clientRegistration{ch: ch, sseSubscription: req}
 	return ch
+}
+
+const sseHandoverDrainWait = 30 * time.Second
+
+// requestHandoverDrain coalesces replacement requests for one old stream. It
+// is called by run after the successor is registered. Ownership is part of the
+// lookup: a stream id alone is not permission to drain another user's stream.
+func (b *SSEBroadcaster) requestHandoverDrain(from, successorID, owner string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.handoverDrains == nil {
+		b.handoverDrains = make(map[chan SSEEvent]*handoverDrain)
+	}
+	var target chan SSEEvent
+	for ch, info := range b.clients {
+		if info.streamID == from && info.owner == owner {
+			target = ch
+			break
+		}
+	}
+	if target == nil {
+		return
+	}
+
+	if pending := b.handoverDrains[target]; pending != nil {
+		pending.successorID = successorID
+		select {
+		case pending.wake <- struct{}{}:
+		default:
+		}
+		return
+	}
+	pending := &handoverDrain{successorID: successorID, wake: make(chan struct{}, 1)}
+	b.handoverDrains[target] = pending
+	go b.deliverHandoverDrain(target, pending)
+}
+
+// deliverHandoverDrain queues a barrier behind every frame already in the old
+// stream's channel. The old handler flushes frames in order, so receiving the
+// barrier proves those queued frames reached the browser. Before queueing, the
+// fanout writer lock waits for every broadcast that may have snapshotted the
+// old stream before its replacement registered. After that boundary, every
+// broadcast includes the successor. A newer replacement wakes this waiter to
+// send one barrier for the latest successor instead of leaving another
+// goroutine behind.
+func (b *SSEBroadcaster) deliverHandoverDrain(target chan SSEEvent, pending *handoverDrain) {
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+		_ = recover()
+		b.mu.Lock()
+		if b.handoverDrains[target] == pending {
+			delete(b.handoverDrains, target)
+		}
+		b.mu.Unlock()
+	}()
+
+	for {
+		b.fanoutMu.Lock()
+		b.fanoutMu.Unlock()
+
+		b.mu.RLock()
+		expected := pending.successorID
+		current := b.handoverDrains[target] == pending
+		b.mu.RUnlock()
+		if !current {
+			return
+		}
+		select {
+		case <-b.stopCh:
+			return
+		default:
+		}
+
+		timer = time.NewTimer(sseHandoverDrainWait)
+		select {
+		case target <- SSEEvent{Event: "handover_drained", Data: handoverDrained{For: expected}}:
+			timer.Stop()
+			timer = nil
+			b.mu.Lock()
+			current = b.handoverDrains[target] == pending
+			if current && pending.successorID == expected {
+				delete(b.handoverDrains, target)
+				b.mu.Unlock()
+				return
+			}
+			b.mu.Unlock()
+			if !current {
+				return
+			}
+		case <-pending.wake:
+			timer.Stop()
+			timer = nil
+		case <-timer.C:
+			timer = nil
+			b.mu.Lock()
+			current = b.handoverDrains[target] == pending
+			if !current {
+				b.mu.Unlock()
+				return
+			}
+			if pending.successorID == expected {
+				delete(b.handoverDrains, target)
+				b.mu.Unlock()
+				return
+			}
+			b.mu.Unlock()
+		case <-b.stopCh:
+			return
+		}
+	}
+}
+
+// validSSEStreamID keeps client-supplied subscription ids bounded and
+// comparable as plain opaque tokens.
+func validSSEStreamID(id string) bool {
+	if len(id) == 0 || len(id) > 128 {
+		return false
+	}
+	for _, r := range id {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 // Unsubscribe removes an SSE client
@@ -1049,6 +1235,18 @@ func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, denie
 	// topology_status. An older UI never talks to this server (the UI ships
 	// with it, and Radar Hub embeds the newest UI), so absent means no frames.
 	wantsTopology := r.URL.Query().Get("topology") == "1"
+	streamID := r.URL.Query().Get("stream_id")
+	if !validSSEStreamID(streamID) {
+		streamID = ""
+	}
+	handoverFrom := r.URL.Query().Get("handover_from")
+	if !validSSEStreamID(handoverFrom) {
+		handoverFrom = ""
+	}
+	owner := ""
+	if user := pkgauth.UserFromContext(r.Context()); user != nil {
+		owner = user.Username
+	}
 
 	// Ensure we can flush
 	flusher, ok := w.(http.Flusher)
@@ -1058,7 +1256,17 @@ func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, denie
 	}
 
 	// Subscribe to events
-	eventCh := b.Subscribe(namespaces, viewMode, deniedKinds, authorize, policyEffect, wantsTopology)
+	eventCh := b.subscribe(sseSubscription{
+		namespaces:       namespaces,
+		viewMode:         viewMode,
+		showPolicyEffect: policyEffect,
+		topology:         wantsTopology,
+		deniedKinds:      deniedKinds,
+		authorize:        authorize,
+		streamID:         streamID,
+		handoverFrom:     handoverFrom,
+		owner:            owner,
+	})
 	if eventCh == nil {
 		http.Error(w, "Too many SSE connections", http.StatusServiceUnavailable)
 		return
@@ -1067,7 +1275,7 @@ func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, denie
 
 	// Send current connection state immediately so client knows current status
 	status := k8s.GetConnectionStatus()
-	connData, err := json.Marshal(connectionIdentityFields(status, map[string]any{
+	connFields := map[string]any{
 		"state":            status.State,
 		"context":          status.Context,
 		"clusterName":      status.ClusterName,
@@ -1076,7 +1284,11 @@ func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, denie
 		"progressMessage":  status.ProgressMsg,
 		"disconnectedAt":   status.DisconnectedAt,
 		"autoRetryStopped": status.AutoRetryStopped,
-	}))
+	}
+	if handoverFrom != "" {
+		connFields["handoverDrain"] = true
+	}
+	connData, err := json.Marshal(connectionIdentityFields(status, connFields))
 	if err == nil {
 		fmt.Fprintf(w, "event: connection_state\ndata: %s\n\n", connData)
 		flusher.Flush()

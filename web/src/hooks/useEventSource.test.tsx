@@ -165,7 +165,8 @@ test('a change the old stream had queued before the new one subscribed still arr
     expect(old.close).toHaveBeenCalledOnce()
     act(() => old.send('k8s_event', { name: 'after-close' }))
     expect(eventReceived).toHaveBeenCalledOnce()
-    expect(connectionState).toHaveBeenLastCalledWith({ state: 'connected', context: 'c' }, { handover: true })
+    // This server did not advertise a barrier, so the legacy close reconciles.
+    expect(connectionState).toHaveBeenLastCalledWith({ state: 'connected', context: 'c' }, { handover: false })
   } finally {
     vi.useRealTimers()
   }
@@ -357,6 +358,103 @@ test('a cluster switch on the new stream ends the drain', () => {
   expect(old.close).toHaveBeenCalled()
   act(() => old.send('context_changed', { context: 'target' }))
   expect(changed).toHaveBeenCalledOnce()
+})
+
+function handOverWithDrainSignal() {
+  const old = TestStream.opened.at(-1)!
+  act(() => old.send('connection_state', { state: 'connected', context: 'c' }))
+  render({ wantsTopology: false })
+  const next = TestStream.opened.at(-1)!
+  expect(old.params.get('stream_id')).toBeTruthy()
+  expect(next.params.get('stream_id')).toBeTruthy()
+  expect(next.params.get('stream_id')).not.toBe(old.params.get('stream_id'))
+  expect(next.params.get('handover_from')).toBe(old.params.get('stream_id'))
+  act(() => next.send('connection_state', { state: 'connected', context: 'c', handoverDrain: true }))
+  return { old, next }
+}
+
+test('a server drain signal closes the old stream after the fallback window without refetching', () => {
+  vi.useFakeTimers()
+  try {
+    const { old, next } = handOverWithDrainSignal()
+    act(() => next.send('topology_status', { requiresNamespaceFilter: false }))
+    act(() => vi.advanceTimersByTime(3000))
+    expect(old.close).not.toHaveBeenCalled()
+
+    act(() => old.send('handover_drained', { for: next.params.get('stream_id') }))
+    expect(old.close).toHaveBeenCalledOnce()
+    expect(connectionState).toHaveBeenLastCalledWith({ state: 'connected', context: 'c' }, { handover: true })
+
+    act(() => vi.advanceTimersByTime(30000))
+    expect(connectionState).toHaveBeenLastCalledWith({ state: 'connected', context: 'c' }, { handover: true })
+    expect(old.close).toHaveBeenCalledOnce()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('a drain barrier received before promotion is applied to the new handover', () => {
+  const old = TestStream.opened[0]
+  act(() => old.send('connection_state', { state: 'connected', context: 'c' }))
+  render({ wantsTopology: false })
+  const next = TestStream.opened.at(-1)!
+
+  act(() => old.send('handover_drained', { for: next.params.get('stream_id') }))
+  act(() => next.send('connection_state', { state: 'connected', context: 'c', handoverDrain: true }))
+  expect(old.close).not.toHaveBeenCalled()
+  act(() => next.send('topology_status', { requiresNamespaceFilter: false }))
+  expect(old.close).toHaveBeenCalledOnce()
+  expect(connectionState).toHaveBeenLastCalledWith({ state: 'connected', context: 'c' }, { handover: true })
+})
+
+test('a server without the drain protocol reconciles at the legacy deadline', () => {
+  vi.useFakeTimers()
+  try {
+    const { old, next } = handOver()
+    act(() => next.send('topology_status', { requiresNamespaceFilter: false }))
+    act(() => vi.advanceTimersByTime(3000))
+    expect(old.close).toHaveBeenCalledOnce()
+    expect(connectionState).toHaveBeenLastCalledWith({ state: 'connected', context: 'c' }, { handover: false })
+
+    act(() => vi.advanceTimersByTime(30000))
+    expect(old.close).toHaveBeenCalledOnce()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('a barrier for an abandoned successor does not complete a later handover', () => {
+  const old = TestStream.opened[0]
+  act(() => old.send('connection_state', { state: 'connected', context: 'c' }))
+  render({ wantsTopology: false })
+  const abandoned = TestStream.opened.at(-1)!
+  render({ wantsTopology: true })
+  const next = TestStream.opened.at(-1)!
+  expect(next.params.get('handover_from')).toBe(old.params.get('stream_id'))
+
+  act(() => old.send('handover_drained', { for: abandoned.params.get('stream_id') }))
+  act(() => next.send('connection_state', { state: 'connected', context: 'c', handoverDrain: true }))
+  act(() => next.send('topology', { nodes: [], edges: [] }))
+  expect(old.close).not.toHaveBeenCalled()
+
+  act(() => old.send('handover_drained', { for: abandoned.params.get('stream_id') }))
+  expect(old.close).not.toHaveBeenCalled()
+  act(() => old.send('handover_drained', { for: next.params.get('stream_id') }))
+  expect(old.close).toHaveBeenCalledOnce()
+  expect(connectionState).toHaveBeenLastCalledWith({ state: 'connected', context: 'c' }, { handover: true })
+})
+
+test('a signaled handover that never drains reconciles at the drain limit', () => {
+  vi.useFakeTimers()
+  try {
+    const { old, next } = handOverWithDrainSignal()
+    act(() => next.send('topology_status', { requiresNamespaceFilter: false }))
+    act(() => vi.advanceTimersByTime(30000))
+    expect(old.close).toHaveBeenCalledOnce()
+    expect(connectionState).toHaveBeenLastCalledWith({ state: 'connected', context: 'c' }, { handover: false })
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 test('k8s_event frames notify onK8sEvent without re-rendering the hook consumer', () => {

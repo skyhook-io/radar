@@ -34,13 +34,21 @@ function getTopologyThrottleMs(nodeCount: number): number {
   if (nodeCount < 500) return 2000   // Large clusters: 2s
   return 3000                         // Very large clusters: 3s
 }
+let streamIDSequence = 0
+
+function newStreamID(): string {
+  streamIDSequence += 1
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${streamIDSequence}`
+}
+
 const INITIAL_RECONNECT_DELAY_MS = 3000
 const MAX_RECONNECT_DELAY_MS = 30000 // Cap at 30 seconds
 // After a handover the previous stream keeps delivering change events until
 // the new one is reading its own (its first status or graph frame, written
-// after any initial build) and at least this long, since a change it queued
-// before the new stream subscribed can still be in flight behind a large frame.
-// Changes sent to both arrive twice meanwhile; applying one is idempotent.
+// after any initial build). Older servers have no drain barrier, so their
+// handover falls back to a reconnect at this deadline instead of assuming
+// the old queue drained. Changes sent to both arrive twice meanwhile;
+// applying one is idempotent.
 const HANDOVER_DRAIN_MS = 3000
 // A drain still waiting this long ends as a reconnect: refetch everything.
 const HANDOVER_DRAIN_LIMIT_MS = 30000
@@ -48,8 +56,11 @@ const HANDOVER_DRAIN_LIMIT_MS = 30000
 interface Drain {
   source: EventSource
   successor: EventSource
+  successorID: string
   elapsed: boolean
   successorReading: boolean
+  serverDrained: boolean
+  signalSupported: boolean
   timers: number[]
 }
 
@@ -76,6 +87,9 @@ export function useEventSource(
   // handed over from without missing anything.
   const liveSourceRef = useRef<EventSource | null>(null)
   const drainRef = useRef<Drain | null>(null)
+  const liveStreamIDRef = useRef('')
+  const pendingStreamIDRef = useRef('')
+  const preDrainedRef = useRef<{ source: EventSource; successorID: string } | null>(null)
   const reconnectTimeoutRef = useRef<number | null>(null)
   const waitingForTopologyAfterSwitch = useRef(false)
   const reconnectDelayRef = useRef(INITIAL_RECONNECT_DELAY_MS) // Exponential backoff
@@ -176,8 +190,14 @@ export function useEventSource(
   }, [stopDrain])
   const finishDrainIfDone = useCallback(() => {
     const drain = drainRef.current
-    if (drain?.elapsed && drain.successorReading) stopDrain()
-  }, [stopDrain])
+    if (!drain || !drain.successorReading) return
+    if (!drain.signalSupported) {
+      // A server without the barrier cannot prove its old queue drained.
+      if (drain.elapsed) cutDrain()
+      return
+    }
+    if (drain.serverDrained) stopDrain()
+  }, [stopDrain, cutDrain])
 
   const open = useCallback((handover: boolean) => {
     if (reconnectTimeoutRef.current) {
@@ -186,7 +206,11 @@ export function useEventSource(
     }
     pendingSourceRef.current?.close()
     pendingSourceRef.current = null
+    pendingStreamIDRef.current = ''
     const replacing = handover && eventSourceRef.current !== null && liveSourceRef.current === eventSourceRef.current
+    const handoverFrom = replacing ? liveStreamIDRef.current : ''
+    const streamID = newStreamID()
+    preDrainedRef.current = null
     if (!replacing) {
       stopDrain()
       setConnecting(true)
@@ -197,9 +221,11 @@ export function useEventSource(
       clearPendingTopology()
     }
 
-    const params = streamParamsRef.current
-    const wantsGraph = new URLSearchParams(params).get('topology') === '1'
-    const url = `${getApiBase()}/events/stream${params ? `?${params}` : ''}`
+    const params = new URLSearchParams(streamParamsRef.current)
+    params.set('stream_id', streamID)
+    if (handoverFrom) params.set('handover_from', handoverFrom)
+    const wantsGraph = params.get('topology') === '1'
+    const url = `${getApiBase()}/events/stream?${params.toString()}`
 
     // Mirror the fetch credentials mode: 'include' sets withCredentials so
     // cookies flow cross-origin (embedded in Radar Hub); 'omit' turns them
@@ -208,8 +234,10 @@ export function useEventSource(
     const es = new EventSource(url, { withCredentials: getCredentialsMode() === 'include' })
     if (replacing) {
       pendingSourceRef.current = es
+      pendingStreamIDRef.current = streamID
     } else {
       eventSourceRef.current = es
+      liveStreamIDRef.current = streamID
     }
     let connectionStateSeen = false
     // Set at promotion: whether the old stream was still delivering, so
@@ -223,9 +251,22 @@ export function useEventSource(
         handedOver = previous !== null && liveSourceRef.current === previous && drainRef.current === null
         eventSourceRef.current = es
         pendingSourceRef.current = null
+        pendingStreamIDRef.current = ''
+        liveStreamIDRef.current = streamID
         stopDrain()
         if (previous && handedOver) {
-          const drain: Drain = { source: previous, successor: es, elapsed: false, successorReading: false, timers: [] }
+          const preDrained = preDrainedRef.current
+          const drain: Drain = {
+            source: previous,
+            successor: es,
+            successorID: streamID,
+            elapsed: false,
+            successorReading: false,
+            serverDrained: preDrained?.source === previous && preDrained.successorID === streamID,
+            signalSupported: false,
+            timers: [],
+          }
+          preDrainedRef.current = null
           drain.timers.push(
             window.setTimeout(() => {
               drain.elapsed = true
@@ -264,6 +305,34 @@ export function useEventSource(
         if (current() || draining()) handle(event)
       })
     }
+    // The server queues this barrier behind every frame already waiting for
+    // the old stream. Receiving it proves the browser received them, so the
+    // old stream can close without refetching every query. The payload names
+    // the successor that crossed the barrier; ignore a barrier left by an
+    // abandoned replacement. It can arrive before the successor's opening
+    // frame promotes it, so remember it until then.
+    es.addEventListener('handover_drained', (event: MessageEvent) => {
+      let successorID: string
+      try {
+        successorID = (JSON.parse(event.data) as { for?: string }).for ?? ''
+      } catch {
+        return
+      }
+      const drain = drainRef.current
+      if (drain?.source === es) {
+        if (successorID !== drain.successorID) return
+        drain.serverDrained = true
+        finishDrainIfDone()
+        return
+      }
+      if (
+        pendingSourceRef.current !== null &&
+        eventSourceRef.current === es &&
+        successorID === pendingStreamIDRef.current
+      ) {
+        preDrainedRef.current = { source: es, successorID }
+      }
+    })
 
     const retryLater = () => {
       setConnected(false)
@@ -297,6 +366,7 @@ export function useEventSource(
         console.error('SSE error before handover:', error)
         es.close()
         pendingSourceRef.current = null
+        pendingStreamIDRef.current = ''
         eventSourceRef.current?.close()
         eventSourceRef.current = null
         stopDrain()
@@ -441,7 +511,13 @@ export function useEventSource(
         // every query as it would after a reconnect.
         const handover = handedOver && !connectionStateSeen
         connectionStateSeen = true
-        const data = JSON.parse(event.data) as ConnectionState
+        const payload = JSON.parse(event.data) as ConnectionState & { handoverDrain?: boolean }
+        const { handoverDrain, ...data } = payload
+        const drain = drainRef.current
+        if (drain?.successor === es && handoverDrain) {
+          drain.signalSupported = true
+          finishDrainIfDone()
+        }
         lastConnectionStateRef.current = data
         optionsRef.current?.onConnectionStateChange?.(data, { handover })
         liveSourceRef.current = es
