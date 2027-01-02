@@ -225,9 +225,6 @@ jobs:
           RADAR_TEST_PROMTOOL_IMAGE: prom/prometheus:v3.5.0
         run: go test -tags radar_fastsync -ldflags=-w ./internal/prometheus -run '^(TestPVCScopePromQL|TestCNPGDiskGrowthPromQL)$' -count=1
 
-      - name: Build
-        run: go build -o explorer ./cmd/explorer
-
   # gofmt and vet in their own job, so they run alongside the tests instead of
   # before them in the slowest job.
 
@@ -269,6 +266,11 @@ jobs:
       # are not in it.
       - name: Vet
         run: go vet ./...
+
+      # Here rather than beside the tests, which compile with radar_fastsync:
+      # a build without it there would compile most of the tree again.
+      - name: Build
+        run: go build -o explorer ./cmd/explorer
 
       - name: Save Go build cache
         if: env.GO_CACHE_SAVE == 'true'

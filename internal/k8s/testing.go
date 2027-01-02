@@ -144,8 +144,9 @@ func InitLoadTestResourceCache(client kubernetes.Interface) error {
 // can walk the full progressive contract: kind_sync_pending -> kind_sync_timed_out
 // -> served after a late sync. Call ResetResourceCache to clean up.
 //
-// Only the delayed kinds are promoted. With no delays it waits for services
-// alone, for a test that holds a kind back by failing its list.
+// Only the delayed kinds are promoted, unless syncTimeout passes first. With no
+// delays it waits for services alone, for a test that holds a kind back by
+// failing its list.
 //
 // This is intended for integration tests only.
 func InitTestPromotedSyncingCache(client kubernetes.Interface, syncTimeout, deferredSyncTimeout time.Duration, syncDelays map[string]time.Duration) error {

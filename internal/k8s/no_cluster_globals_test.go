@@ -23,7 +23,9 @@ func TestNoClusterGlobals(t *testing.T) {
 	}
 	// Resolve constructor results (including multi-result initializers) and
 	// import aliases using the same dependency versions the test was built with.
-	out, err := exec.Command("go", append([]string{"list", "-deps", "-export", "-f", "{{.ImportPath}} {{.Export}}"}, dirs...)...).Output()
+	// CI builds the tests with this tag; without it go list compiles most of the
+	// tree a second time.
+	out, err := exec.Command("go", append([]string{"list", "-tags", "radar_fastsync", "-deps", "-export", "-f", "{{.ImportPath}} {{.Export}}"}, dirs...)...).Output()
 	if err != nil {
 		t.Fatal(err)
 	}
