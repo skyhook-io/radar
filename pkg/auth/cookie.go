@@ -50,11 +50,12 @@ type Session struct {
 
 // cookiePayload is the data stored in the session cookie
 type cookiePayload struct {
-	Username  string   `json:"u"`
-	Groups    []string `json:"g,omitempty"`
-	ExpiresAt int64    `json:"e"`
-	IDToken   string   `json:"t,omitempty"` // raw OIDC id_token for RP-Initiated Logout
-	SID       string   `json:"s,omitempty"` // session ID for backchannel logout revocation
+	Username    string   `json:"u"`
+	DisplayName string   `json:"d,omitempty"` // UI label only, from the optional OIDC display-name claim
+	Groups      []string `json:"g,omitempty"`
+	ExpiresAt   int64    `json:"e"`
+	IDToken     string   `json:"t,omitempty"` // raw OIDC id_token for RP-Initiated Logout
+	SID         string   `json:"s,omitempty"` // session ID for backchannel logout revocation
 }
 
 // NewSessionID generates a random 16-byte hex session ID.
@@ -84,11 +85,12 @@ func CreateSessionCookie(user *User, sid, idToken, secret string, ttl time.Durat
 	}
 
 	payload := cookiePayload{
-		Username:  user.Username,
-		Groups:    user.Groups,
-		ExpiresAt: time.Now().Add(ttl).Unix(),
-		IDToken:   idToken,
-		SID:       sid,
+		Username:    user.Username,
+		DisplayName: user.DisplayName,
+		Groups:      user.Groups,
+		ExpiresAt:   time.Now().Add(ttl).Unix(),
+		IDToken:     idToken,
+		SID:         sid,
 	}
 
 	value := buildCookieValue(payload, secret)
@@ -240,8 +242,9 @@ func parseCookieValue(cookieValue, secret, remoteAddr string) *Session {
 
 	return &Session{
 		User: &User{
-			Username: p.Username,
-			Groups:   p.Groups,
+			Username:    p.Username,
+			DisplayName: p.DisplayName,
+			Groups:      p.Groups,
 		},
 		SID:       p.SID,
 		IDToken:   p.IDToken,
